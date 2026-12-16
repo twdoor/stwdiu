@@ -151,20 +151,17 @@ impl Workspace {
             && self.flush(cx)
         {
             let book = self.panes[slot].document().unwrap().to_owned();
-            if self.mobile.is_some() {
-                let row = choice.outline_row;
-                return self.change_mobile_book(window, cx, move |vault, book| {
-                    vault.assign_outline_row(book, chapter, row)
-                });
-            }
-            match self.vault.as_mut().unwrap().assign_outline_row(
-                &book,
-                chapter,
-                choice.outline_row,
-            ) {
-                Ok(()) => self.back_to_chapters(slot, window, cx),
-                Err(error) => self.set_status(error, cx),
-            }
+            let row = choice.outline_row;
+            self.mutate_vault(
+                window,
+                cx,
+                move |vault| vault.assign_outline_row(&book, chapter, row),
+                move |view, (), window, cx| {
+                    if view.mobile.is_none() {
+                        view.back_to_chapters(slot, window, cx);
+                    }
+                },
+            );
         }
     }
 
@@ -372,7 +369,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let colors = &cx.theme().colors;
-        let touch = self.mobile.is_some();
+        let touch = self.touch_ui();
         let size = if touch {
             ControlSize::Lg
         } else {
@@ -666,7 +663,7 @@ impl Workspace {
                     }
                     view.show_form(slot, form, window, cx);
                 })
-                .when(empty || self.mobile.is_some(), |button| {
+                .when(empty || self.touch_ui(), |button| {
                     button.size(ControlSize::Lg)
                 })
                 .when(empty && form == Form::NewChapter, |button| button.primary());
@@ -703,7 +700,7 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let colors = &cx.theme().colors;
         let pane = &self.panes[slot];
-        let touch = self.mobile.is_some();
+        let touch = self.touch_ui();
         let reorder = order.is_some() && !touch;
         let current = chapter.path.is_some() && chapter.path == pane.selected_editor;
         let missing = chapter.path.is_none();

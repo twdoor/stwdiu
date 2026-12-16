@@ -238,7 +238,7 @@ impl Workspace {
                             }, |header| {
                                 header.child(icon_button("browse-vault-files", "Files", IconName::FolderOpen, cx,
                                     move |view, window, cx| view.show_form(slot, Form::Files, window, cx))
-                                    .size(if self.mobile.is_some() { ControlSize::Lg } else { ControlSize::Sm }))
+                                    .size(if self.touch_ui() { ControlSize::Lg } else { ControlSize::Sm }))
                             }),
                     )
                     .when(!recent.is_empty(), |body| {
@@ -563,7 +563,7 @@ impl Workspace {
                             )
                             .rounded(corner_radius(cx))
                             .py_1()
-                            .min_h(px(if self.mobile.is_some() { 46. } else { 30. }))
+                            .min_h(px(if self.touch_ui() { 46. } else { 30. }))
                             .role(gpui::Role::Button)
                             .tab_index(0)
                             .focus_visible(|style| style.bg(colors.active))
@@ -605,7 +605,7 @@ impl Workspace {
             .role(gpui::Role::Button)
             .tab_index(0)
             .min_w_0()
-            .when(self.mobile.is_some(), |tile| tile.min_h(px(44.)))
+            .when(self.touch_ui(), |tile| tile.min_h(px(44.)))
             .p_2()
             .gap_2()
             .rounded(corner_radius(cx))

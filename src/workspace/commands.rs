@@ -216,7 +216,7 @@ impl Workspace {
     }
 
     pub(super) fn action_label(&self, action: &Action) -> String {
-        if self.mobile.is_some() && *action == Action::NewVault {
+        if !self.platform().raw_paths && *action == Action::NewVault {
             return "New vault in the folder picker".into();
         }
         if let Action::Template(id) = action
@@ -232,42 +232,103 @@ impl Workspace {
         label
     }
 
-    fn action_available(&self, slot: usize, action: &Action) -> bool {
-        if self.mobile.is_some() {
-            return self.mobile_action_available(action);
-        }
-        self.shared_action_available(slot, action)
-    }
-
-    pub(super) fn shared_action_available(&self, slot: usize, action: &Action) -> bool {
+    pub(super) fn action_available(&self, slot: usize, action: &Action) -> bool {
         use Action::*;
+        if let Some(phone) = &self.mobile {
+            if phone.loading
+                || self.form.is_some_and(|(_, form)| form != Form::Commands)
+                || phone.forgetting.is_some()
+                || phone.links_open
+            {
+                return false;
+            }
+        }
+        let platform = self.platform();
+        match action {
+            Palette | Settings | Shortcuts | Appearance | Browse | NewVault => return true,
+            Open => return platform.raw_paths,
+            _ => {}
+        }
         let Some(vault) = &self.vault else {
-            return matches!(
-                action,
-                Palette | Settings | Shortcuts | Appearance | Browse | Open | NewVault
-            );
+            return false;
         };
         let pane = &self.panes[slot];
+        let editing = if self.mobile.is_some() {
+            self.mobile_editing()
+        } else {
+            pane.writing_input().is_some()
+        };
         match action {
-            Palette | Settings | Shortcuts | Appearance | Browse | Open | NewVault | Sidebar
-            | Save | Files | Refresh | Home | Library | NewText | NewManuscript | NewOutline
-            | NewEntry | NewWiki | NewFolder => true,
-            Template(id) => self.templates.local().any(|(_, t)| t.id == *id),
-            Split => self.can_split,
-            Swap => self.show_split(),
-            Back => !pane.history.is_empty(),
-            Forward => !pane.forward.is_empty(),
-            NewCategory => self.wiki_context(slot).is_some(),
-            Bold | Italic | Strike | Highlight | Code | Quote | Bullets | Link => {
-                pane.writing_input().is_some()
+            Palette | Settings | Shortcuts | Appearance | Browse | Open | NewVault => unreachable!(),
+            Library => self.mobile.as_ref().map_or(true, |phone| {
+                phone.library.current != crate::mobile_storage::Location::Library
+            }),
+            Back => self
+                .mobile
+                .as_ref()
+                .map_or(!pane.history.is_empty(), |phone| {
+                    phone.library.current != crate::mobile_storage::Location::Library
+                }),
+            Forward => self
+                .mobile
+                .as_ref()
+                .map_or(!pane.forward.is_empty(), |phone| !phone.forward.is_empty()),
+            Sidebar => self.mobile.as_ref().map_or(true, |phone| phone.indexed),
+            Split => self
+                .mobile
+                .as_ref()
+                .map_or(self.can_split, |phone| phone.indexed && pane.document().is_some()),
+            Swap => self.show_split() || self.mobile_split(),
+            Home => self.mobile.as_ref().map_or(true, |phone| {
+                !matches!(
+                    phone.library.current,
+                    crate::mobile_storage::Location::Home { .. }
+                )
+            }),
+            Files => self.mobile.as_ref().map_or(true, |phone| {
+                !matches!(
+                    phone.library.current,
+                    crate::mobile_storage::Location::Folder { .. }
+                )
+            }),
+            Refresh | NewText | NewManuscript | NewOutline | NewWiki | NewFolder => true,
+            Save => {
+                if self.mobile.is_some() {
+                    editing
+                } else {
+                    true
+                }
             }
-            Undo | Redo => pane.writing_input().is_some() || self.is_manuscript(slot),
-            Rename => pane.document().is_some(),
-            Move => pane.document().is_some_and(|path| !vault.is_export(path)),
+            Bold | Italic | Strike | Highlight | Code | Quote | Bullets => editing,
+            Link => editing,
+            Undo | Redo => editing || self.is_manuscript(slot),
+            NewEntry => self.mobile.is_none() || self.mobile_entry_folder().is_some(),
+            NewCategory => {
+                if self.mobile.is_some() {
+                    self.mobile_entry_folder().is_some()
+                } else {
+                    self.wiki_context(slot).is_some()
+                }
+            }
+            Rename => self
+                .mobile
+                .as_ref()
+                .map_or(pane.document().is_some(), |phone| {
+                    !phone.in_chapter()
+                        && pane.document().is_some_and(|path| !vault.is_export(path))
+                }),
+            Move => {
+                self.mobile
+                    .as_ref()
+                    .is_none_or(|phone| !phone.in_chapter())
+                    && pane.document().is_some_and(|path| !vault.is_export(path))
+            }
+            Template(id) => self.templates.local().any(|(_, t)| t.id == *id),
             NewSection => pane.document().is_some_and(|path| {
                 vault.entries[path].kind == Kind::Outline && !pane.editors.contains_key(path)
             }),
             Chapters => self.is_manuscript(slot),
+            Attach | LinkOutline if self.mobile.is_some() => self.can_attach_chapter(slot),
             NewChapter | Attach | SplitChapter | Duplicate | ApplyOrder | Import | LinkOutline => {
                 self.is_manuscript(slot)
                     && pane.document().is_some_and(|path| {
@@ -466,7 +527,7 @@ impl Workspace {
             .selected
             .min(results.len().saturating_sub(1));
         let has_files = self.vault.is_some() && !commands_only;
-        let mobile = self.mobile.is_some();
+        let sheet = self.platform().sheet_forms;
         let viewport = f32::from(window.viewport_size().height);
 
         let file = results
@@ -514,7 +575,7 @@ impl Workspace {
                     ),
                 ));
 
-        let control = if mobile {
+        let control = if sheet {
             ControlSize::Lg
         } else {
             ControlSize::Sm
@@ -557,7 +618,7 @@ impl Workspace {
                 .id("command-results")
                 .role(Role::ListBox)
                 .when_else(
-                    mobile,
+                    sheet,
                     |list| list.flex_1().min_h_0(),
                     |list| {
                         list.max_h(px((viewport * 0.55)
@@ -581,7 +642,7 @@ impl Workspace {
                     self.command_row(slot, index, selected == index, result, cx)
                 }));
 
-        if mobile {
+        if sheet {
             return column()
                 .flex_1()
                 .min_h_0()
@@ -675,7 +736,7 @@ impl Workspace {
             .role(Role::ListBoxOption)
             .aria_label(label.clone())
             .aria_selected(selected)
-            .h(px(if self.mobile.is_some() { 52. } else { 38. }))
+            .h(px(if self.touch_ui() { 52. } else { 38. }))
             .flex_shrink_0()
             .pr_2()
             .rounded(corner_radius(cx))

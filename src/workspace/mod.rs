@@ -22,6 +22,7 @@ mod markdown_view;
 mod mobile;
 mod outline_view;
 mod pairs;
+mod platform;
 mod references;
 mod search;
 mod settings;
@@ -1190,6 +1191,35 @@ impl Workspace {
         }
     }
 
+    /// Plan a vault mutation once in memory, commit it through the active store
+    /// (local filesystem or Android SAF), apply the confirmed patch, and run `done`.
+    pub(super) fn mutate_vault<T: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Vault) -> Result<T> + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.linked_mobile() {
+            return self.edit_mobile(window, cx, edit, done);
+        }
+        let Some(vault) = self.vault.as_mut() else {
+            return self.set_status(anyhow::anyhow!("Open a vault first"), cx);
+        };
+        let (patch, value) = match vault.plan(edit) {
+            Ok(planned) => planned,
+            Err(error) => return self.set_status(error, cx),
+        };
+        if let Err(error) = crate::vault::VaultStore::commit(
+            &crate::vault::LocalFsStore::new(&vault.root),
+            &patch,
+        ) {
+            return self.set_status(error, cx);
+        }
+        patch.apply(vault);
+        done(self, value, window, cx);
+    }
+
     fn flush(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.flush_inline(cx) {
             return false;
@@ -1562,21 +1592,19 @@ impl Workspace {
                 let Some(path) = self.panes[slot].document().map(Path::to_owned) else {
                     return;
                 };
-                match self.vault.as_mut().unwrap().convert_export(&path) {
-                    Ok(()) => self.close_form(window, cx),
-                    Err(error) => self.set_status(error, cx),
-                }
+                self.mutate_vault(
+                    window,
+                    cx,
+                    move |vault| vault.convert_export(&path),
+                    |view, (), window, cx| view.close_form(window, cx),
+                );
             }
             Form::WikiTags
             | Form::WikiAlias(_)
             | Form::WikiFact(_)
             | Form::CategoryDescription
             | Form::CategoryFact => {
-                let result = self.submit_wiki_field(slot, form, &input, cx);
-                match result {
-                    Ok(()) => self.close_form(window, cx),
-                    Err(error) => self.set_status(error, cx),
-                }
+                self.submit_wiki_field(slot, form, &input, window, cx);
             }
             Form::Folder => match folder_path(&input) {
                 Ok(path) => {
@@ -1605,10 +1633,23 @@ impl Workspace {
             }
             Form::RenameDocument => {
                 if let Some(path) = self.pending_document.clone() {
-                    match self.rename_document(&path, &input, cx) {
-                        Ok(()) => self.close_form(window, cx),
-                        Err(error) => self.set_status(error, cx),
+                    if !self.save_pane(0, cx) || !self.save_pane(1, cx) {
+                        self.set_status(anyhow::anyhow!("Save pending edits before renaming"), cx);
+                        return;
                     }
+                    let title = input.clone();
+                    let sync_path = path.clone();
+                    self.mutate_vault(
+                        window,
+                        cx,
+                        move |vault| vault.rename_document(&path, &title),
+                        move |view, (), window, cx| {
+                            view.sync_renamed_editor(&sync_path, cx);
+                            view.status = None;
+                            view.close_form(window, cx);
+                            cx.notify();
+                        },
+                    );
                 }
             }
             Form::ImageAlt => match self.save_image_alt(&input, window, cx) {
@@ -2144,102 +2185,121 @@ impl Workspace {
         let Some(current) = self.panes[slot].document().map(Path::to_owned) else {
             return;
         };
-        if self.mobile.is_some() && form != Form::InsertLink {
-            return self.mobile_link_documents(form, path, window, cx);
+        if form == Form::InsertLink {
+            let Some(editor) = self.panes[slot].editor() else {
+                return;
+            };
+            let Some(input) = self.panes[slot].writing_input().cloned() else {
+                return;
+            };
+            let field = input.read(cx);
+            let label = &field.text()[field.selection()];
+            match self
+                .vault
+                .as_ref()
+                .unwrap()
+                .link_with_selection(&editor.path, &path, label)
+            {
+                Ok(link) => {
+                    input.update(cx, |input, cx| input.insert(&link, cx));
+                    self.status = None;
+                    self.close_form(window, cx);
+                    if let Some(phone) = self.mobile.as_mut() {
+                        phone.links_open = false;
+                    }
+                }
+                Err(error) => self.set_status(error, cx),
+            }
+            return;
         }
-        let result = match form {
-            Form::Attach(node) => {
+        match form {
+            Form::Attach(_) => {
                 if !self.can_attach_chapter(slot)
                     || !self.save_pane(slot, cx)
                     || !self.save_pane(1 - slot, cx)
                 {
                     return;
                 }
-                if let Some(index) = node {
-                    let link = self.vault.as_ref().unwrap().wikilink(&current, &path);
-                    link.and_then(|link| {
-                        self.update_outline(slot, cx, |outline, source| {
-                            outline.attach(source, index, &link)
-                        })
-                    })
-                } else {
-                    let result = self.vault.as_mut().unwrap().attach(&current, &path);
-                    if result.is_ok()
-                        && self.panes[slot]
-                            .editor()
-                            .is_some_and(|editor| editor.path == current)
-                    {
-                        self.panes[slot].close_editor();
-                        self.begin_writing(slot, window, cx);
-                    }
-                    result
-                }
             }
-            Form::RelinkChapter(index) => {
+            Form::RelinkChapter(_) => {
                 if !self.flush(cx) {
                     return;
                 }
-                self.vault
-                    .as_mut()
-                    .unwrap()
-                    .relink_chapter(&current, index, &path)
             }
             Form::LinkOutline => {
                 if !self.save_pane(slot, cx) || !self.save_pane(1 - slot, cx) {
                     return;
                 }
-                let vault = self.vault.as_mut().unwrap();
-                if vault.entries[&current].kind == Kind::Outline {
-                    vault.attach(&path, &current)
-                } else {
-                    vault.attach(&current, &path)
-                }
-            }
-            Form::InsertLink => {
-                let Some(editor) = self.panes[slot].editor() else {
-                    return;
-                };
-                let Some(input) = self.panes[slot].writing_input().cloned() else {
-                    return;
-                };
-                let field = input.read(cx);
-                let label = &field.text()[field.selection()];
-                self.vault
-                    .as_ref()
-                    .unwrap()
-                    .link_with_selection(&editor.path, &path, label)
-                    .map(|link| {
-                        input.update(cx, |input, cx| input.insert(&link, cx));
-                    })
             }
             _ => return,
-        };
-        match result {
-            Ok(()) => {
-                self.status = None;
-                self.close_form(window, cx);
-                if form == Form::InsertLink
-                    && let Some(phone) = self.mobile.as_mut()
+        }
+        let parent = current.clone();
+        self.mutate_vault(
+            window,
+            cx,
+            move |vault| match form {
+                Form::Attach(Some(index)) => {
+                    let link = vault.wikilink(&parent, &path)?;
+                    let previous = &vault.entries[&parent].text;
+                    let text = Outline::read(vault, &parent).attach(previous, index, &link)?;
+                    let words = (text != *previous).then(|| {
+                        activity::writing_words(&text) - activity::writing_words(previous)
+                    });
+                    vault.save_outline(&parent, text)?;
+                    Ok(words)
+                }
+                Form::RelinkChapter(index) => {
+                    vault.relink_chapter(&parent, index, &path)?;
+                    Ok(None)
+                }
+                Form::LinkOutline if vault.entries[&parent].kind == Kind::Outline => {
+                    vault.attach(&path, &parent)?;
+                    Ok(None)
+                }
+                _ => {
+                    vault.attach(&parent, &path)?;
+                    Ok(None)
+                }
+            },
+            move |view, words, window, cx| {
+                view.status = None;
+                view.close_form(window, cx);
+                if matches!(form, Form::Attach(Some(_))) {
+                    if let Some(other) = view.panes[1 - slot].document().map(Path::to_owned) {
+                        view.sync_renamed_editor(&other, cx);
+                    }
+                    view.panes[slot].outline_closed.clear();
+                    if let Some(words) = words {
+                        view.record_vault_work(words, cx);
+                    }
+                }
+                if view.mobile.is_some() {
+                    return;
+                }
+                if matches!(form, Form::Attach(None))
+                    && view.panes[slot]
+                        .editor()
+                        .is_some_and(|editor| editor.path == current)
                 {
-                    phone.links_open = false;
+                    view.panes[slot].close_editor();
+                    view.begin_writing(slot, window, cx);
                 }
                 if matches!(form, Form::LinkOutline | Form::Attach(_)) {
                     for pane in 0..2 {
-                        self.sync_index_editor(pane, cx);
-                        self.sync_manuscript_editors(pane, window, cx);
+                        view.sync_index_editor(pane, cx);
+                        view.sync_manuscript_editors(pane, window, cx);
                     }
                 }
                 if matches!(form, Form::RelinkChapter(_)) {
-                    self.sync_index_editor(slot, cx);
-                    self.sync_manuscript_editors(slot, window, cx);
-                    self.show_form(slot, Form::Contents, window, cx);
+                    view.sync_index_editor(slot, cx);
+                    view.sync_manuscript_editors(slot, window, cx);
+                    view.show_form(slot, Form::Contents, window, cx);
                 }
-                if matches!(form, Form::Attach(_)) && self.panes[slot].editor().is_none() {
-                    self.begin_writing(slot, window, cx);
+                if matches!(form, Form::Attach(_)) && view.panes[slot].editor().is_none() {
+                    view.begin_writing(slot, window, cx);
                 }
-            }
-            Err(error) => self.set_status(error, cx),
-        }
+            },
+        );
     }
 
     fn follow(

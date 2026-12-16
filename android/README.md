@@ -1,6 +1,6 @@
 # Twome for Android
 
-Twome starts with a private draft. Tap the **library icon** at the top left to open your vaults. The next launch restores your last screen and, when editing, your cursor position.
+Twome starts with a private draft inside its on-device vault. Tap the **library icon** at the top left to open the on-device vault overview or connect shared folders. The next launch restores your last screen and, when editing, your cursor position.
 
 ## Write by touch
 
@@ -110,12 +110,12 @@ Desktop and Android share one Rust workspace and one lockfile. The default membe
 
 ### Where to change a workflow
 
-- Both platforms render the [vault overview](../src/workspace/home.rs) and [Command panel](../src/workspace/commands.rs). Change collection ordering, file ranking and command labels there. The [mobile navigation code](../src/workspace/mobile/navigation.rs) filters commands by what the current screen and Android storage can support.
-- The [workspace](../src/workspace/mod.rs) handles form input, link insertion and outline edits. Both platforms use the same [wiki fields](../src/workspace/wiki.rs) and [document templates](../src/templates.rs). The [mobile view](../src/workspace/mobile/view.rs) presents fields full-screen and keeps the controls above the keyboard.
+- Both platforms render the [vault overview](../src/workspace/home.rs) and [Command panel](../src/workspace/commands.rs). Change collection ordering, file ranking, command labels and availability there.
+- The [workspace](../src/workspace/mod.rs) handles form input, link insertion and outline edits, with shared form specs and platform capabilities in [platform.rs](../src/workspace/platform.rs). Both platforms use the same [wiki fields](../src/workspace/wiki.rs) and [document templates](../src/templates.rs). The [mobile view](../src/workspace/mobile/view.rs) presents fields full-screen and keeps the controls above the keyboard.
 - Both platforms use the [Markdown renderer and input layer](../src/workspace/markdown_view.rs). The pane caches parsed text for the current page, including its chapters. [Touch selection](../src/workspace/mobile/selection.rs) handles finger drags and selection handles.
 - [Mobile storage](../src/mobile_storage.rs) stages the active file and checks for external edits. The [Android provider bridge](app/src/main/java/org/twome/twome/VaultDocuments.java) uses document IDs from folder listings to scan a vault. On local storage it reuses those IDs to read the current file contents when opening a document. Saves resolve the path again and check the original contents. [Mobile navigation](../src/workspace/mobile.rs) waits for the provider to confirm a write before changing files.
 - The [SQLite index](../src/mobile_storage/index.rs) lives at `files/linked/<id>/index.sqlite` in private app storage. It includes the text, parsed links, titles, word counts and wiki category data. Confirmed edits update individual rows. The index can be rebuilt from the linked folder. Recovery uses the separate working and original copies.
-- Both platforms use the [manuscript page](../src/workspace/documents.rs), [chapter navigator](../src/workspace/chapter_navigator.rs) and [structured outline](../src/workspace/outline_view.rs). The [mobile overview](../src/workspace/mobile/overview.rs) adds the header and chapter navigation while editing. The [edit queue](../src/workspace/mobile/edits.rs) runs desktop vault operations in a [temporary working folder](../src/mobile_storage/changes.rs) and publishes only the changed files. [Session storage](../src/mobile_storage/session.rs) keeps the per-device records separate from document saves.
+- Both platforms use the [manuscript page](../src/workspace/documents.rs), [chapter navigator](../src/workspace/chapter_navigator.rs) and [structured outline](../src/workspace/outline_view.rs). The [mobile overview](../src/workspace/mobile/overview.rs) adds the header and chapter navigation while editing. Both desktop and Android plan structural edits into a pure [`VaultPatch`](../src/vault/store.rs) and commit it through a `VaultStore` (`LocalFsStore` on local storage, or [`SafStore`](../src/mobile_storage/changes.rs) on Android's provider queue). [Session storage](../src/mobile_storage/session.rs) keeps the per-device records separate from document saves.
 
 ### Platform build
 

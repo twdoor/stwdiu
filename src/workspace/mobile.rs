@@ -83,11 +83,11 @@ pub(super) struct Mobile {
     window: AnyWindowHandle,
     provider: Arc<dyn VaultProvider>,
     sessions: mobile_storage::Sessions,
-    library: Library,
+    pub(super) library: Library,
     pub(super) viewport: Size<Pixels>,
     items: Vec<FolderItem>,
-    loading: bool,
-    indexed: bool,
+    pub(super) loading: bool,
+    pub(super) indexed: bool,
     completion_scan: Option<Arc<AtomicBool>>,
     index_check: Option<Arc<AtomicBool>>,
     cancel_scan: Option<Arc<AtomicBool>>,
@@ -95,16 +95,22 @@ pub(super) struct Mobile {
     edit_tools: bool,
     drag: Option<selection::Drag>,
     chapter: Option<ChapterPosition>,
-    forward: Vec<Location>,
+    pub(super) forward: Vec<Location>,
     other: Option<OtherPage>,
     active_right: bool,
     positions: HashMap<PathBuf, (ScrollHandle, HashSet<usize>)>,
-    forgetting: Option<u64>,
+    pub(super) forgetting: Option<u64>,
     working: Option<WorkingFile>,
     saving: bool,
     save_again: bool,
     after_save: Option<Destination>,
     sync_error: Option<String>,
+}
+
+impl Mobile {
+    pub(super) fn in_chapter(&self) -> bool {
+        self.chapter.is_some()
+    }
 }
 
 impl Workspace {
@@ -174,6 +180,10 @@ impl Workspace {
 
     fn phone_mut(&mut self) -> &mut Mobile {
         self.mobile.as_mut().unwrap()
+    }
+
+    pub(super) fn local_vault_root(&self) -> PathBuf {
+        self.phone().files.join("Vault")
     }
 
     pub(super) fn linked_mobile(&self) -> bool {
@@ -409,6 +419,58 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if id == 0 {
+            let root = self.local_vault_root();
+            if let Err(error) = fs::create_dir_all(&root).context("Create the local vault") {
+                return self.set_status(error, cx);
+            }
+            if self.vault.as_ref().is_none_or(|v| v.root != root)
+                && !self.open_folder(&root, window, cx)
+            {
+                return;
+            }
+            self.phone_mut().indexed = true;
+            let directory = if path.as_os_str().is_empty() {
+                root
+            } else {
+                root.join(&path)
+            };
+            let mut items = Vec::new();
+            match fs::read_dir(&directory) {
+                Ok(entries) => {
+                    for entry in entries.flatten() {
+                        let Ok(kind) = entry.file_type() else {
+                            continue;
+                        };
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        let entry_path = Path::new(&name);
+                        let folder = kind.is_dir();
+                        if !name.starts_with('.')
+                            && crate::vault::visible_path(&name).is_ok()
+                            && (folder || crate::vault::is_markdown(entry_path))
+                        {
+                            items.push(FolderItem {
+                                name,
+                                folder,
+                                version: None,
+                            });
+                        }
+                    }
+                }
+                Err(error) => return self.set_status(error.into(), cx),
+            }
+            items.sort_by_cached_key(|entry| (!entry.folder, entry.name.to_lowercase()));
+            items.dedup_by(|a, b| a.name == b.name && a.folder == b.folder);
+            self.leave_mobile_document(window, cx);
+            self.file_browser.selected.clear();
+            self.file_browser.folder = path.clone();
+            self.phone_mut().items = items;
+            self.remember_mobile(Location::Folder { id, path }, cx);
+            if let Some(form) = form {
+                self.show_form(0, form, window, cx);
+            }
+            return;
+        }
         let tree = match self.phone().library.folder(id) {
             Ok(folder) => folder.tree.clone(),
             Err(error) => return self.set_status(error, cx),
@@ -440,27 +502,57 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if id == 0 {
-            let root = self.phone().files.join("Vault");
+            let root = self.local_vault_root();
             if let Err(error) = fs::create_dir_all(&root).context("Create the local vault") {
                 return self.set_status(error, cx);
             }
-            if self.open_folder(&root, window, cx) {
-                if path == Path::new("Texts/Draft.md")
-                    && let Some(vault) = self.vault.as_mut()
-                    && !vault.entries.contains_key(&path)
-                    && let Err(error) =
-                        vault.create_initialized(Kind::Text, Path::new("Texts"), "Draft", "")
-                {
+            let same_vault = self.vault.as_ref().is_some_and(|v| v.root == root)
+                && self.phone().library.current.id() == Some(0);
+            if !same_vault && !self.open_folder(&root, window, cx) {
+                return;
+            }
+            self.phone_mut().indexed = true;
+            let mut location = Location::Overview {
+                id,
+                path: path.clone(),
+            };
+            let mut history = if self.panes[1].picker.is_some() {
+                History::Beside
+            } else if same_vault {
+                History::Push(None)
+            } else {
+                History::Start
+            };
+            if let Some(text) = create {
+                let (_, initial) = self.creation_options(Path::new(""), cx);
+                let words = crate::workspace::activity::writing_words(&initial);
+                if let Err(error) = self.vault.as_mut().unwrap().create_file(&path, text) {
                     return self.set_status(error, cx);
                 }
-                self.display_mobile(
-                    Location::Editor { id, path },
-                    None,
-                    History::Start,
-                    window,
-                    cx,
-                );
+                self.record_vault_work(words, cx);
+                let vault = self.vault.as_ref().unwrap();
+                let entry = &vault.entries[&path];
+                if self.templates.view(entry).live() {
+                    location = Location::Editor {
+                        id,
+                        path: path.clone(),
+                    };
+                    if let History::Push(caret) = &mut history {
+                        *caret = Some(vault.editor_text(&path, &entry.text).len());
+                    }
+                }
+                if self.form.is_some() {
+                    self.close_form(window, cx);
+                }
+            } else if path == Path::new("Texts/Draft.md")
+                && let Some(vault) = self.vault.as_mut()
+                && !vault.entries.contains_key(&path)
+                && let Err(error) =
+                    vault.create_initialized(Kind::Text, Path::new("Texts"), "Draft", "")
+            {
+                return self.set_status(error, cx);
             }
+            self.display_mobile(location, None, history, window, cx);
             return;
         }
         let history = if self.panes[1].picker.is_some() {
@@ -485,6 +577,22 @@ impl Workspace {
         else {
             return;
         };
+        if id == 0 {
+            if create.is_some() {
+                return self.open_mobile(0, path.clone(), create, window, cx);
+            }
+            if self.vault.is_none() {
+                let root = self.local_vault_root();
+                if let Err(error) = fs::create_dir_all(&root) {
+                    return self.set_status(error.into(), cx);
+                }
+                if !self.open_folder(&root, window, cx) {
+                    return;
+                }
+                self.phone_mut().indexed = true;
+            }
+            return self.display_mobile(location, None, history, window, cx);
+        }
         let creation = create.as_ref().map(|_| {
             let (_, initial) = self.creation_options(Path::new(""), cx);
             crate::workspace::activity::writing_words(&initial)
@@ -788,7 +896,12 @@ impl Workspace {
     }
 
     fn go_mobile(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
-        if self.phone().loading || !self.flush(cx) || self.phone().sync_error.is_some() {
+        if self.phone().loading || !self.flush(cx) {
+            return;
+        }
+        // Keep the user on a conflicting document for in-vault navigation,
+        // but allow returning to Library (e.g. to re-grant a revoked folder).
+        if self.phone().sync_error.is_some() && !matches!(destination, Destination::Library) {
             return;
         }
         window.focus(&self.focus, cx);
@@ -898,6 +1011,13 @@ impl Workspace {
             }
         };
         if id == 0 {
+            if matches!(history, History::Refresh) {
+                let root = self.local_vault_root();
+                if !self.open_folder(&root, window, cx) {
+                    return;
+                }
+                self.phone_mut().indexed = true;
+            }
             self.display_mobile(target, None, history, window, cx);
         } else {
             self.stage_mobile(target, None, history, window, cx);

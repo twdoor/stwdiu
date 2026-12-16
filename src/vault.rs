@@ -2,7 +2,7 @@ use std::{
     cell::{OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
-    io::{ErrorKind, Write},
+    io::ErrorKind,
     ops::Range,
     path::{Component, Path, PathBuf},
     rc::Rc,
@@ -25,8 +25,10 @@ use crate::{
 
 mod files;
 mod manuscripts;
+pub(crate) mod store;
 
 pub(crate) use manuscripts::{ManuscriptItem, PlannedChapter};
+pub(crate) use store::{LocalFsStore, VaultPatch, VaultStore};
 use manuscripts::{has_chapter_list, manuscript_chapter_link};
 
 const BYOK_EXPORT: &str = "<!-- twome: byok export -->";
@@ -308,9 +310,7 @@ fn markdown_input_offset(edits: &[MarkdownEdit], offset: usize) -> usize {
 #[derive(Clone)]
 pub struct Vault {
     pub root: PathBuf,
-    // A provider operation runs the normal vault code in an isolated directory.
-    // Its clones share the directory until the operation has finished.
-    scratch: Option<Rc<tempfile::TempDir>>,
+    recorder: store::ActiveRecorder,
     pub entries: BTreeMap<PathBuf, Entry>,
     pub skipped: usize,
     exports: HashMap<PathBuf, ExportBook>,
@@ -334,7 +334,7 @@ impl Vault {
 
         Ok(Self {
             root,
-            scratch: None,
+            recorder: Default::default(),
             entries: BTreeMap::new(),
             skipped: 0,
             folders: BTreeSet::new(),
@@ -348,13 +348,6 @@ impl Vault {
             editor_references: Default::default(),
             reference_revision: Default::default(),
         })
-    }
-
-    pub(crate) fn scratch(parent: &Path) -> Result<Self> {
-        let dir = tempfile::tempdir_in(parent)?;
-        let mut vault = Self::empty(dir.path())?;
-        vault.scratch = Some(Rc::new(dir));
-        Ok(vault)
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -517,50 +510,53 @@ impl Vault {
     }
 
     pub fn convert_export(&mut self, path: &Path) -> Result<()> {
-        let export = self
-            .exports
-            .get(path)
-            .context("This manuscript is already linked")?;
-        let mut text = templates::builtin(Kind::Manuscript)
-            .start(&self.entries[path].title)
-            .replace(
-                "<!-- twome: manuscript -->",
-                &format!("<!-- twome: manuscript -->\n{BYOK_EXPORT}"),
-            );
-        self.remember_snapshots(path, &mut text);
-        let outline_change = export.outline.as_ref().map(|outline| {
-            let structure = Outline::read(self, outline);
-            let updated = structure.with_row_ids(&self.entries[outline].text);
-            self.chapter_change(outline, updated)
-        });
-        if let Some(change) = &outline_change {
-            let link = self.wikilink(path, &change.path)?;
-            set_outline_field(&mut text, &link);
-        }
-        let plan = outline_change
-            .as_ref()
-            .map(|change| Outline::parse(self, &change.path, &change.after));
-        for chapter in self.chapters(path) {
-            let Some(chapter_path) = chapter.path else {
-                continue;
-            };
-            let id = plan
+        self.run(|this| {
+            let export = this
+                .exports
+                .get(path)
+                .context("This manuscript is already linked")?;
+            let mut text = templates::builtin(Kind::Manuscript)
+                .start(&this.entries[path].title)
+                .replace(
+                    "<!-- twome: manuscript -->",
+                    &format!("<!-- twome: manuscript -->\n{BYOK_EXPORT}"),
+                );
+            this.remember_snapshots(path, &mut text);
+            let outline_change = export.outline.as_ref().map(|outline| {
+                let structure = Outline::read(this, outline);
+                let updated = structure.with_row_ids(&this.entries[outline].text);
+                this.chapter_change(outline, updated)
+            });
+            if let Some(change) = &outline_change {
+                let link = this.wikilink(path, &change.path)?;
+                set_outline_field(&mut text, &link);
+            }
+            let plan = outline_change
                 .as_ref()
-                .zip(outline_change.as_ref())
-                .and_then(|(plan, change)| {
-                    self.match_outline_row(plan, &change.after, &chapter_path)
-                });
-            let link = manuscript_chapter_link(path, &chapter_path, &chapter.title, id.as_deref());
-            insert_manuscript_link(&mut text, &link);
-        }
-        if let Some(title) = text_title(&self.entries[path].text) {
-            text = with_document_title(&text, &title);
-        }
-        let mut changes = vec![self.chapter_change(path, text)];
-        changes.extend(outline_change);
-        self.save_chapter_changes(&changes)?;
-        self.exports.remove(path);
-        Ok(())
+                .map(|change| Outline::parse(this, &change.path, &change.after));
+            for chapter in this.chapters(path) {
+                let Some(chapter_path) = chapter.path else {
+                    continue;
+                };
+                let id = plan
+                    .as_ref()
+                    .zip(outline_change.as_ref())
+                    .and_then(|(plan, change)| {
+                        this.match_outline_row(plan, &change.after, &chapter_path)
+                    });
+                let link =
+                    manuscript_chapter_link(path, &chapter_path, &chapter.title, id.as_deref());
+                insert_manuscript_link(&mut text, &link);
+            }
+            if let Some(title) = text_title(&this.entries[path].text) {
+                text = with_document_title(&text, &title);
+            }
+            let mut changes = vec![this.chapter_change(path, text)];
+            changes.extend(outline_change);
+            this.save_chapter_changes(&changes)?;
+            this.reindex_exports_recorded();
+            Ok(())
+        })
     }
 
     fn remember_snapshots(&self, book: &Path, text: &mut String) {
@@ -1327,33 +1323,25 @@ impl Vault {
         initial: &str,
         outline: Option<&Path>,
     ) -> Result<PathBuf> {
-        let kind = template.view.kind();
-        let (path, text) = self.prepare_document(template, directory, name, initial)?;
-        if let Some(outline) = outline {
-            ensure!(
-                kind == Kind::Manuscript
-                    && self
-                        .entries
-                        .get(outline)
-                        .is_some_and(|entry| entry.kind == Kind::Outline),
-                "Choose an existing outline"
-            );
-        }
-        self.create_file(&path, text)?;
-        if let Some(outline) = outline
-            && let Err(error) = self.link_manuscript_outline(&path, outline)
-        {
-            return self.recover_new_file(&path, error);
-        }
-        if kind == Kind::Wiki {
-            self.wiki_folders.extend(
-                path.ancestors()
-                    .skip(1)
-                    .take_while(|folder| wiki_root(folder).is_some())
-                    .map(Path::to_owned),
-            );
-        }
-        Ok(path)
+        self.run(|this| {
+            let kind = template.view.kind();
+            let (path, text) = this.prepare_document(template, directory, name, initial)?;
+            if let Some(outline) = outline {
+                ensure!(
+                    kind == Kind::Manuscript
+                        && this
+                            .entries
+                            .get(outline)
+                            .is_some_and(|entry| entry.kind == Kind::Outline),
+                    "Choose an existing outline"
+                );
+            }
+            this.create_file(&path, text)?;
+            if let Some(outline) = outline {
+                this.link_manuscript_outline(&path, outline)?;
+            }
+            Ok(path)
+        })
     }
 
     pub fn create_wiki(&mut self, name: &str, description: &str) -> Result<PathBuf> {
@@ -1379,30 +1367,28 @@ impl Vault {
         name: &str,
         description: &str,
     ) -> Result<PathBuf> {
-        let name = visible_path(name)?;
-        ensure!(name.components().count() == 1, "Enter one folder name");
-        let category = WikiCategory {
-            description: description.trim().to_owned(),
-            facts: Vec::new(),
-        };
-        let metadata = (!category.description.is_empty())
-            .then(|| toml::to_string(&category))
-            .transpose()?;
-        let path = parent.join(name);
-        let absolute = self.safe_file(&path, true)?;
-        fs::create_dir(&absolute).with_context(|| format!("Create {}", absolute.display()))?;
-        if let Some(raw) = metadata {
-            if let Err(error) = atomic_write(&absolute.join(WIKI_CATEGORY_FILE), &raw, None) {
-                fs::remove_dir(&absolute).with_context(|| {
-                    format!("{error:#}. Could not remove {}", absolute.display())
-                })?;
-                return Err(error);
+        self.run(|this| {
+            let name = visible_path(name)?;
+            ensure!(name.components().count() == 1, "Enter one folder name");
+            let category = WikiCategory {
+                description: description.trim().to_owned(),
+                facts: Vec::new(),
+            };
+            let metadata = (!category.description.is_empty())
+                .then(|| toml::to_string(&category))
+                .transpose()?;
+            let path = parent.join(name);
+            ensure!(
+                !this.folders.contains(&path) && !this.entries.contains_key(&path),
+                "{} already exists",
+                path.display()
+            );
+            this.record_folder(path.clone(), true);
+            if let Some(raw) = metadata {
+                this.record_category(path.clone(), category, raw);
             }
-            self.wiki_categories.insert(path.clone(), (category, raw));
-        }
-        self.folders.extend(path.ancestors().map(Path::to_owned));
-        self.wiki_folders.insert(path.clone());
-        Ok(path)
+            Ok(path)
+        })
     }
 
     pub fn wikis(&self) -> impl Iterator<Item = &PathBuf> {
@@ -1464,20 +1450,15 @@ impl Vault {
     }
 
     pub fn save_wiki_category(&mut self, folder: &Path, category: WikiCategory) -> Result<()> {
-        ensure!(
-            self.wiki_folders.contains(folder),
-            "The wiki category is missing"
-        );
-        let path = self.safe_file(&folder.join(WIKI_CATEGORY_FILE), false)?;
-        let raw = toml::to_string(&category)?;
-        let expected = self
-            .wiki_categories
-            .get(folder)
-            .map(|(_, raw)| raw.as_str());
-        atomic_write(&path, &raw, expected)?;
-        self.wiki_categories
-            .insert(folder.to_owned(), (category, raw));
-        Ok(())
+        self.run(|this| {
+            ensure!(
+                this.wiki_folders.contains(folder),
+                "The wiki category is missing"
+            );
+            let raw = toml::to_string(&category)?;
+            this.record_category(folder.to_owned(), category, raw);
+            Ok(())
+        })
     }
 
     pub fn wiki_fact_target(&self, path: &Path, value: &str) -> Option<PathBuf> {
@@ -1650,16 +1631,11 @@ impl Vault {
     }
 
     pub fn store_image(&mut self, extension: &str, bytes: &[u8]) -> Result<PathBuf> {
-        let attachments = Path::new("Attachments");
-        let destination = self.safe_file(&attachments.join("image"), true)?;
-        let mut file = tempfile::Builder::new()
-            .prefix("image-")
-            .suffix(&format!(".{extension}"))
-            .tempfile_in(destination.parent().unwrap())?;
-        file.write_all(bytes)?;
-        let (_, path) = file.keep()?;
-        self.folders.insert(attachments.to_owned());
-        Ok(attachments.join(path.file_name().unwrap()))
+        self.run(|this| {
+            let path = store::unique_asset_path(extension);
+            this.record_asset(path.clone(), bytes.to_vec());
+            Ok(path)
+        })
     }
 
     pub fn image_link(from: &Path, image: &Path, alt: &str) -> String {
@@ -1676,41 +1652,39 @@ impl Vault {
     }
 
     pub fn wiki_cover(&self, path: &Path) -> Option<PathBuf> {
-        self.safe_file(&self.wiki_cover_path(path)?, false).ok()
+        store::safe_file(&self.root, &self.wiki_cover_path(path)?, false).ok()
     }
 
     pub fn set_wiki_cover(&mut self, path: &Path, extension: &str, bytes: &[u8]) -> Result<()> {
-        ensure!(
-            self.entries
-                .get(path)
-                .is_some_and(|entry| entry.kind == Kind::Wiki),
-            "Open a wiki entry"
-        );
-        let asset = self.store_image(extension, bytes)?;
-        let mut source = self.entries[path].text.clone();
-        let newline = if source.contains("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        let url = explicit_relative_url(path, &asset);
-        let line = format!("![Cover]({url} \"twome:cover\"){newline}");
-        if let Some((span, _)) = wiki_cover_line(&source) {
-            source.replace_range(span, &line);
-        } else {
-            let at = wiki_prefix_end(&source);
-            let separator = if at > 0 && !source[..at].ends_with('\n') {
-                newline
+        self.run(|this| {
+            ensure!(
+                this.entries
+                    .get(path)
+                    .is_some_and(|entry| entry.kind == Kind::Wiki),
+                "Open a wiki entry"
+            );
+            let asset = this.store_image(extension, bytes)?;
+            let mut source = this.entries[path].text.clone();
+            let newline = if source.contains("\r\n") {
+                "\r\n"
             } else {
-                ""
+                "\n"
             };
-            source.insert_str(at, &format!("{separator}{line}{newline}"));
-        }
-        if let Err(error) = self.save(path, source) {
-            let _ = fs::remove_file(self.root.join(asset));
-            return Err(error);
-        }
-        Ok(())
+            let url = explicit_relative_url(path, &asset);
+            let line = format!("![Cover]({url} \"twome:cover\"){newline}");
+            if let Some((span, _)) = wiki_cover_line(&source) {
+                source.replace_range(span, &line);
+            } else {
+                let at = wiki_prefix_end(&source);
+                let separator = if at > 0 && !source[..at].ends_with('\n') {
+                    newline
+                } else {
+                    ""
+                };
+                source.insert_str(at, &format!("{separator}{line}{newline}"));
+            }
+            this.save(path, source)
+        })
     }
 
     pub fn remove_wiki_cover(&mut self, path: &Path) -> Result<()> {
@@ -1736,39 +1710,42 @@ impl Vault {
     }
 
     pub(crate) fn create_file(&mut self, path: &Path, text: String) -> Result<()> {
-        let absolute = self.safe_file(path, true)?;
-        atomic_write(&absolute, &text, None)?;
-        self.index_entry(path.to_owned(), text);
-        self.folders
-            .extend(path.ancestors().skip(1).map(Path::to_owned));
-        if self.entries[path].kind == Kind::Wiki {
-            self.index_wiki();
-        }
-        Ok(())
+        self.run(|this| {
+            ensure!(
+                !this.entries.contains_key(path),
+                "{} already exists",
+                path.display()
+            );
+            this.record_entry(path.to_owned(), text);
+            if this.entries[path].kind == Kind::Wiki {
+                this.reindex_wiki_recorded();
+            }
+            Ok(())
+        })
     }
 
     pub fn save(&mut self, path: &Path, text: String) -> Result<()> {
-        let old = self
-            .entries
-            .get(path)
-            .context("The file is no longer indexed")?;
-        if old.text == text {
-            return Ok(());
-        }
-        let was_wiki = old.kind == Kind::Wiki;
-        let is_wiki = Kind::detect(path, &text) == Kind::Wiki;
-        let wiki_names_changed = was_wiki != is_wiki
-            || (is_wiki
-                && (wiki_title(&text) != wiki_title(&old.text)
-                    || text_title(&text) != text_title(&old.text)
-                    || !wiki_aliases(&text).eq(wiki_aliases(&old.text))));
-        let absolute = self.safe_file(path, false)?;
-        atomic_write(&absolute, &text, Some(&old.text))?;
-        self.index_entry(path.to_owned(), text);
-        if wiki_names_changed {
-            self.index_wiki();
-        }
-        Ok(())
+        self.run(|this| {
+            let old = this
+                .entries
+                .get(path)
+                .context("The file is no longer indexed")?;
+            if old.text == text {
+                return Ok(());
+            }
+            let was_wiki = old.kind == Kind::Wiki;
+            let is_wiki = Kind::detect(path, &text) == Kind::Wiki;
+            let wiki_names_changed = was_wiki != is_wiki
+                || (is_wiki
+                    && (wiki_title(&text) != wiki_title(&old.text)
+                        || text_title(&text) != text_title(&old.text)
+                        || !wiki_aliases(&text).eq(wiki_aliases(&old.text))));
+            this.record_entry(path.to_owned(), text);
+            if wiki_names_changed {
+                this.reindex_wiki_recorded();
+            }
+            Ok(())
+        })
     }
 
     pub fn chapter_folder(manuscript: &Path) -> &Path {
@@ -1787,11 +1764,11 @@ impl Vault {
         title: &str,
         initial: &str,
     ) -> Result<PathBuf> {
-        let chapter = self.create_initialized(Kind::Text, folder, title, initial)?;
-        if let Err(error) = self.attach(manuscript, &chapter) {
-            return self.recover_new_file(&chapter, error);
-        }
-        Ok(chapter)
+        self.run(|this| {
+            let chapter = this.create_initialized(Kind::Text, folder, title, initial)?;
+            this.attach(manuscript, &chapter)?;
+            Ok(chapter)
+        })
     }
 
     pub fn create_outline_chapter(
@@ -1802,51 +1779,48 @@ impl Vault {
         title: &str,
         initial: &str,
     ) -> Result<PathBuf> {
-        let chapter = self.create_initialized(Kind::Text, folder, title, initial)?;
-        let result = (|| {
-            let link = self.wikilink(outline, &chapter)?;
-            let plan = Outline::read(self, outline);
-            let text = plan.attach(&self.entries[outline].text, row, &link)?;
-            self.save_outline(outline, text)
-        })();
-        if let Err(error) = result {
-            return self.recover_new_file(&chapter, error);
-        }
-        Ok(chapter)
+        self.run(|this| {
+            let chapter = this.create_initialized(Kind::Text, folder, title, initial)?;
+            let link = this.wikilink(outline, &chapter)?;
+            let plan = Outline::read(this, outline);
+            let text = plan.attach(&this.entries[outline].text, row, &link)?;
+            this.save_outline(outline, text)?;
+            Ok(chapter)
+        })
     }
 
     pub fn attach(&mut self, parent: &Path, child: &Path) -> Result<()> {
-        ensure!(
-            !self.is_export(parent),
-            "Convert the exported manuscript to chapter links first"
-        );
+        self.run(|this| {
+            ensure!(
+                !this.is_export(parent),
+                "Convert the exported manuscript to chapter links first"
+            );
 
-        let entry = self
-            .entries
-            .get(parent)
-            .context("The parent file is missing")?;
-        let child_entry = self
-            .entries
-            .get(child)
-            .context("The linked file is missing")?;
-        ensure!(parent != child, "A document cannot attach to itself");
-        let link = self.wikilink(parent, child)?;
-        let text = &entry.text;
-        match (entry.kind, child_entry.kind) {
-            (Kind::Manuscript, Kind::Text) => return self.attach_manuscript_chapter(parent, child),
-            (Kind::Manuscript, Kind::Outline) => {
-                return self.link_manuscript_outline(parent, child);
+            let entry = this
+                .entries
+                .get(parent)
+                .context("The parent file is missing")?;
+            let child_entry = this
+                .entries
+                .get(child)
+                .context("The linked file is missing")?;
+            ensure!(parent != child, "A document cannot attach to itself");
+            let link = this.wikilink(parent, child)?;
+            let text = &entry.text;
+            match (entry.kind, child_entry.kind) {
+                (Kind::Manuscript, Kind::Text) => this.attach_manuscript_chapter(parent, child),
+                (Kind::Manuscript, Kind::Outline) => this.link_manuscript_outline(parent, child),
+                (Kind::Outline, Kind::Text) => {
+                    ensure!(
+                        !this.outline_chapters(parent).contains(&child.to_owned()),
+                        "This chapter is already in the outline"
+                    );
+                    let text = Outline::read(this, parent).add(text, None, &link)?;
+                    this.save_outline(parent, text)
+                }
+                _ => bail!("These documents cannot be attached here"),
             }
-            (Kind::Outline, Kind::Text) => {
-                ensure!(
-                    !self.outline_chapters(parent).contains(&child.to_owned()),
-                    "This chapter is already in the outline"
-                );
-                let text = Outline::read(self, parent).add(text, None, &link)?;
-                return self.save_outline(parent, text);
-            }
-            _ => bail!("These documents cannot be attached here"),
-        }
+        })
     }
 
     fn chapter_change(&self, path: &Path, after: String) -> ChapterChange {
@@ -1858,18 +1832,12 @@ impl Vault {
     }
 
     fn save_chapter_changes(&mut self, changes: &[ChapterChange]) -> Result<()> {
-        for (index, change) in changes.iter().enumerate() {
-            if let Err(error) = self.save(&change.path, change.after.clone()) {
-                for saved in changes[..index].iter().rev() {
-                    self.save(&saved.path, saved.before.clone())
-                        .with_context(|| {
-                            format!("{error:#}. Could not restore {}", saved.path.display())
-                        })?;
-                }
-                return Err(error);
+        self.run(|this| {
+            for change in changes {
+                this.save(&change.path, change.after.clone())?;
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn link_between(&self, from: &Path, to: &Path) -> Result<String> {
@@ -1884,100 +1852,98 @@ impl Vault {
         head: String,
         tail: String,
     ) -> Result<ChapterCreation> {
-        if !self.is_export(manuscript) {
-            self.materialize_chapters(manuscript)?;
-        }
-        let chapters = self.chapters(manuscript);
-        let index = chapters
-            .iter()
-            .position(|item| item.path.as_deref() == Some(chapter))
-            .context("The chapter is no longer linked from the manuscript")?;
-        let folder = chapter.parent().unwrap_or(Path::new(""));
-        let mut number = index + 2;
-        let (title, new_path) = loop {
-            let title = format!("Chapter {number}");
-            let path = folder.join(format!("{title}.md"));
-            if self.chapter_path_available(&path) {
-                break (title, path);
+        self.run(|this| {
+            if !this.is_export(manuscript) {
+                this.materialize_chapters(manuscript)?;
             }
-            number += 1;
-        };
+            let chapters = this.chapters(manuscript);
+            let index = chapters
+                .iter()
+                .position(|item| item.path.as_deref() == Some(chapter))
+                .context("The chapter is no longer linked from the manuscript")?;
+            let folder = chapter.parent().unwrap_or(Path::new(""));
+            let mut number = index + 2;
+            let (title, new_path) = loop {
+                let title = format!("Chapter {number}");
+                let path = folder.join(format!("{title}.md"));
+                if this.chapter_path_available(&path) {
+                    break (title, path);
+                }
+                number += 1;
+            };
 
-        let mut changes = if chapters[index].line.is_empty() {
-            let outline = self
-                .outline(manuscript)
-                .context("Convert the exported manuscript to chapter links first")?;
-            let structure = Outline::read(self, &outline);
-            let row = structure
-                .chapter_row(chapter)
-                .context("The chapter has no row in the linked outline")?;
-            let source = &self.entries[&outline].text;
-            let link = full_wikilink(&outline, &new_path, &title);
-            let updated = structure.add_after(source, row, &format!("{title} {link}"))?;
-            vec![self.chapter_change(&outline, updated)]
-        } else {
-            let mut source = self.entries[manuscript].text.clone();
-            let mut changes = Vec::new();
-            for outline in self.outlines(manuscript) {
-                let (change, _) = self.attach_chapter_to_outline(&outline, &new_path, &title)?;
-                changes.push(change);
-            }
-            let link = full_wikilink(manuscript, &new_path, &title);
-            insert_chapter_after_line(&mut source, chapters[index].line.clone(), &link);
-            changes.push(self.chapter_change(manuscript, source));
-            changes
-        };
-        changes.push(self.chapter_change(chapter, head.clone()));
-        self.create_linked_chapter(&changes, &new_path, tail.clone())?;
-        changes.rotate_right(1);
-        changes[0].before = format!("{head}{tail}");
-        Ok(ChapterCreation {
-            path: new_path,
-            changes,
-            text: tail,
+            let mut changes = if chapters[index].line.is_empty() {
+                let outline = this
+                    .outline(manuscript)
+                    .context("Convert the exported manuscript to chapter links first")?;
+                let structure = Outline::read(this, &outline);
+                let row = structure
+                    .chapter_row(chapter)
+                    .context("The chapter has no row in the linked outline")?;
+                let source = &this.entries[&outline].text;
+                let link = full_wikilink(&outline, &new_path, &title);
+                let updated = structure.add_after(source, row, &format!("{title} {link}"))?;
+                vec![this.chapter_change(&outline, updated)]
+            } else {
+                let mut source = this.entries[manuscript].text.clone();
+                let mut changes = Vec::new();
+                for outline in this.outlines(manuscript) {
+                    let (change, _) = this.attach_chapter_to_outline(&outline, &new_path, &title)?;
+                    changes.push(change);
+                }
+                let link = full_wikilink(manuscript, &new_path, &title);
+                insert_chapter_after_line(&mut source, chapters[index].line.clone(), &link);
+                changes.push(this.chapter_change(manuscript, source));
+                changes
+            };
+            changes.push(this.chapter_change(chapter, head.clone()));
+            this.create_linked_chapter(&changes, &new_path, tail.clone())?;
+            changes.rotate_right(1);
+            changes[0].before = format!("{head}{tail}");
+            Ok(ChapterCreation {
+                path: new_path,
+                changes,
+                text: tail,
+            })
         })
     }
 
     pub fn undo_chapter_creation(&mut self, creation: &ChapterCreation) -> Result<()> {
-        self.unchanged_file(&creation.path, &creation.text)?;
-        for change in &creation.changes {
-            self.unchanged_file(&change.path, &change.after)?;
-        }
-        ensure!(
-            !self.entries.iter().any(|(path, entry)| {
-                !creation.touches(path)
-                    && entry.links.iter().any(|link| {
-                        self.resolve_link(path, link).as_deref() == Some(creation.path.as_path())
-                    })
-            }),
-            "The new chapter is linked from another document"
-        );
-        for (index, change) in creation.changes.iter().enumerate() {
-            if let Err(error) = self.save(&change.path, change.before.clone()) {
-                return self.rollback_chapter_undo(&creation.changes[..index], error);
+        self.run(|this| {
+            this.expect_entry(&creation.path, &creation.text)?;
+            for change in &creation.changes {
+                this.expect_entry(&change.path, &change.after)?;
             }
-        }
-        if let Err(error) = self
-            .unchanged_file(&creation.path, &creation.text)
-            .and_then(|path| fs::remove_file(path).map_err(Into::into))
-        {
-            return self.rollback_chapter_undo(&creation.changes, error);
-        }
-        if self
-            .entries
-            .remove(&creation.path)
-            .is_some_and(|entry| entry.kind == Kind::Wiki)
-        {
-            self.index_wiki();
-        }
-        Ok(())
+            ensure!(
+                !this.entries.iter().any(|(path, entry)| {
+                    !creation.touches(path)
+                        && entry.links.iter().any(|link| {
+                            this.resolve_link(path, link).as_deref()
+                                == Some(creation.path.as_path())
+                        })
+                }),
+                "The new chapter is linked from another document"
+            );
+            for change in &creation.changes {
+                this.save(&change.path, change.before.clone())?;
+            }
+            if this
+                .record_remove_entry(&creation.path)
+                .is_some_and(|entry| entry.kind == Kind::Wiki)
+            {
+                this.reindex_wiki_recorded();
+            }
+            Ok(())
+        })
     }
 
     pub fn redo_chapter_creation(&mut self, creation: &ChapterCreation) -> Result<()> {
-        for change in &creation.changes {
-            self.unchanged_file(&change.path, &change.before)?;
-        }
-        self.create_linked_chapter(&creation.changes, &creation.path, creation.text.clone())
+        self.run(|this| {
+            for change in &creation.changes {
+                this.expect_entry(&change.path, &change.before)?;
+            }
+            this.create_linked_chapter(&creation.changes, &creation.path, creation.text.clone())
+        })
     }
 
     pub fn remove_manuscript_chapter(
@@ -1985,72 +1951,59 @@ impl Vault {
         book: &Path,
         chapter: &Path,
     ) -> Result<ChapterListEdit> {
-        ensure!(
-            !self.is_export(book),
-            "Convert the manuscript to chapter links first"
-        );
-        self.materialize_chapters(book)?;
-        let book_source = &self.entries[book].text;
-        let mut updated = book_source.clone();
-        for item in self.explicit_chapters(book).into_iter().rev() {
-            if item.path.as_deref() == Some(chapter) {
-                updated.replace_range(item.line, "");
+        self.run(|this| {
+            ensure!(
+                !this.is_export(book),
+                "Convert the manuscript to chapter links first"
+            );
+            this.materialize_chapters(book)?;
+            let book_source = &this.entries[book].text;
+            let mut updated = book_source.clone();
+            for item in this.explicit_chapters(book).into_iter().rev() {
+                if item.path.as_deref() == Some(chapter) {
+                    updated.replace_range(item.line, "");
+                }
             }
-        }
-        let mut changes = Vec::new();
-        if updated != *book_source {
-            changes.push(self.chapter_change(book, updated));
-        }
-        ensure!(
-            !changes.is_empty(),
-            "This chapter is no longer in the manuscript"
-        );
-        self.save_chapter_changes(&changes)?;
-        Ok(ChapterListEdit { changes })
+            let mut changes = Vec::new();
+            if updated != *book_source {
+                changes.push(this.chapter_change(book, updated));
+            }
+            ensure!(
+                !changes.is_empty(),
+                "This chapter is no longer in the manuscript"
+            );
+            this.save_chapter_changes(&changes)?;
+            Ok(ChapterListEdit { changes })
+        })
     }
 
     pub fn apply_chapter_list_edit(&mut self, edit: &ChapterListEdit, redo: bool) -> Result<()> {
-        if redo {
-            for change in &edit.changes {
-                self.unchanged_file(&change.path, &change.before)?;
+        self.run(|this| {
+            if redo {
+                for change in &edit.changes {
+                    this.expect_entry(&change.path, &change.before)?;
+                }
+                this.save_chapter_changes(&edit.changes)
+            } else {
+                let mut changes = Vec::new();
+                for change in &edit.changes {
+                    this.expect_entry(&change.path, &change.after)?;
+                    changes.push(this.chapter_change(&change.path, change.before.clone()));
+                }
+                this.save_chapter_changes(&changes)
             }
-            self.save_chapter_changes(&edit.changes)
-        } else {
-            let mut changes = Vec::new();
-            for change in &edit.changes {
-                self.unchanged_file(&change.path, &change.after)?;
-                changes.push(self.chapter_change(&change.path, change.before.clone()));
-            }
-            self.save_chapter_changes(&changes)
-        }
+        })
     }
 
-    fn unchanged_file(&self, path: &Path, expected: &str) -> Result<PathBuf> {
-        let absolute = self.safe_file(path, false)?;
+    fn expect_entry(&self, path: &Path, expected: &str) -> Result<()> {
         ensure!(
             self.entries
                 .get(path)
-                .is_some_and(|entry| entry.text == expected)
-                && fs::symlink_metadata(&absolute)?.is_file()
-                && fs::read_to_string(&absolute)? == expected,
+                .is_some_and(|entry| entry.text == expected),
             "{} changed since the operation started",
             path.display()
         );
-        Ok(absolute)
-    }
-
-    fn rollback_chapter_undo(
-        &mut self,
-        changes: &[ChapterChange],
-        error: anyhow::Error,
-    ) -> Result<()> {
-        for change in changes.iter().rev() {
-            self.save(&change.path, change.after.clone())
-                .with_context(|| {
-                    format!("{error:#}. Could not restore {}", change.path.display())
-                })?;
-        }
-        Err(error)
+        Ok(())
     }
 
     fn chapter_path_available(&self, path: &Path) -> bool {
@@ -2064,76 +2017,7 @@ impl Vault {
         text: String,
     ) -> Result<()> {
         self.create_file(path, text)?;
-        if let Err(error) = self.save_chapter_changes(changes) {
-            if changes
-                .iter()
-                .any(|change| self.entries[&change.path].text != change.before)
-            {
-                return Err(error.context(format!(
-                    "The new chapter was retained at {}",
-                    path.display()
-                )));
-            }
-            return self.recover_new_file(path, error);
-        }
-        Ok(())
-    }
-
-    fn recover_new_file<T>(&mut self, path: &Path, error: anyhow::Error) -> Result<T> {
-        let cleanup = (|| {
-            let absolute = self.safe_file(path, false)?;
-            ensure!(
-                fs::read_to_string(&absolute)? == self.entries[path].text,
-                "The new file was changed"
-            );
-            fs::remove_file(absolute)?;
-            self.entries.remove(path);
-            self.invalidate_references();
-            Ok::<_, anyhow::Error>(())
-        })();
-        if let Err(cleanup) = cleanup {
-            bail!(
-                "{error:#}. Could not remove {}: {cleanup:#}",
-                path.display()
-            );
-        }
-        Err(error)
-    }
-
-    fn safe_file(&self, path: &Path, create_parent: bool) -> Result<PathBuf> {
-        let create_parent = create_parent || self.scratch.is_some();
-        let parent = path.parent().context("Missing file folder")?;
-        let mut folder = self.root.clone();
-        for part in parent.components() {
-            let Component::Normal(part) = part else {
-                bail!("Invalid file path")
-            };
-            folder.push(part);
-            match fs::symlink_metadata(&folder) {
-                Ok(metadata) => ensure!(
-                    metadata.is_dir() && !metadata.is_symlink(),
-                    "Unsafe folder {}",
-                    folder.display()
-                ),
-                Err(error) if create_parent && error.kind() == ErrorKind::NotFound => {
-                    fs::create_dir(&folder)
-                        .with_context(|| format!("Create {}", folder.display()))?
-                }
-                Err(error) => {
-                    return Err(error).with_context(|| format!("Open {}", folder.display()));
-                }
-            }
-        }
-        let absolute = folder.join(path.file_name().context("Missing file name")?);
-        // Materialize only the originals a structural edit touches. The live
-        // editor's working copies, including unsent changes, stay independent.
-        if self.scratch.is_some()
-            && let Some(entry) = self.entries.get(path)
-            && !absolute.try_exists()?
-        {
-            fs::write(&absolute, &entry.text)?;
-        }
-        Ok(absolute)
+        self.save_chapter_changes(changes)
     }
 }
 
@@ -2173,47 +2057,6 @@ pub(crate) fn visible_path(name: &str) -> Result<&Path> {
         "Use visible names inside the vault"
     );
     Ok(path)
-}
-
-fn atomic_write(path: &Path, text: &str, expected: Option<&str>) -> Result<()> {
-    write_file(path, text, expected, None)
-}
-
-fn write_file(
-    path: &Path,
-    text: &str,
-    expected: Option<&str>,
-    permissions: Option<&fs::Permissions>,
-) -> Result<()> {
-    let write = || -> Result<()> {
-        let mut temporary =
-            tempfile::NamedTempFile::new_in(path.parent().context("Missing parent folder")?)?;
-        temporary.write_all(text.as_bytes())?;
-        if let Some(expected) = expected {
-            let metadata = fs::symlink_metadata(path)?;
-            ensure!(
-                metadata.is_file() && !metadata.is_symlink(),
-                "The original is no longer a regular file"
-            );
-            ensure!(
-                fs::read_to_string(path)? == expected,
-                "The file changed outside Twome. Your edits are still in the editor"
-            );
-            temporary
-                .as_file()
-                .set_permissions(metadata.permissions())?;
-            temporary.as_file().sync_all()?;
-            temporary.persist(path)?;
-        } else {
-            if let Some(permissions) = permissions {
-                temporary.as_file().set_permissions(permissions.clone())?;
-            }
-            temporary.as_file().sync_all()?;
-            temporary.persist_noclobber(path)?;
-        }
-        Ok(())
-    };
-    write().with_context(|| format!("Save {}", path.display()))
 }
 
 pub(crate) fn markdown(text: &str) -> impl Iterator<Item = (Event<'_>, Range<usize>)> {

@@ -539,15 +539,13 @@ impl Workspace {
         if !self.flush(cx) {
             return;
         }
-        match self
-            .vault
-            .as_mut()
-            .unwrap()
-            .duplicate_manuscript(&book, name)
-        {
-            Ok(draft) => self.open_document(slot, draft, window, cx),
-            Err(error) => self.set_status(error, cx),
-        }
+        let name = name.to_owned();
+        self.mutate_vault(
+            window,
+            cx,
+            move |vault| vault.duplicate_manuscript(&book, &name),
+            move |view, draft, window, cx| view.open_document(slot, draft, window, cx),
+        );
     }
 
     pub(super) fn update_manuscript_from_outline(
@@ -563,26 +561,23 @@ impl Workspace {
         if !self.flush(cx) {
             return;
         }
-        if self.mobile.is_some() {
-            return self.change_mobile_book(window, cx, move |vault, book| {
+        self.mutate_vault(
+            window,
+            cx,
+            move |vault| {
                 if import {
-                    vault.import_outline_chapters(book)
+                    vault.import_outline_chapters(&book)
                 } else {
-                    vault.apply_outline_order(book)
+                    vault.apply_outline_order(&book)
                 }
-            });
-        }
-        let vault = self.vault.as_mut().unwrap();
-        let result = if import {
-            vault.import_outline_chapters(&book)
-        } else {
-            vault.apply_outline_order(&book)
-        };
-        match result {
-            Ok(()) => {
-                self.sync_index_editor(slot, cx);
-                self.sync_manuscript_editors(slot, window, cx);
-                self.status = Some(
+            },
+            move |view, (), window, cx| {
+                if view.mobile.is_some() {
+                    return;
+                }
+                view.sync_index_editor(slot, cx);
+                view.sync_manuscript_editors(slot, window, cx);
+                view.status = Some(
                     if import {
                         "Imported chapters from the outline"
                     } else {
@@ -591,9 +586,8 @@ impl Workspace {
                     .into(),
                 );
                 cx.notify();
-            }
-            Err(error) => self.set_status(error, cx),
-        }
+            },
+        );
     }
 
     pub(super) fn reorder_chapter(
@@ -610,19 +604,19 @@ impl Workspace {
         if !self.can_reorder_chapters(slot) || !self.flush(cx) {
             return;
         }
-        if self.mobile.is_some() {
-            return self.change_mobile_book(window, cx, move |vault, book| {
-                vault.move_chapter(book, from, to)
-            });
-        }
-        match self.vault.as_mut().unwrap().move_chapter(&book, from, to) {
-            Ok(()) => {
-                self.sync_index_editor(slot, cx);
-                self.sync_manuscript_editors(slot, window, cx);
+        self.mutate_vault(
+            window,
+            cx,
+            move |vault| vault.move_chapter(&book, from, to),
+            move |view, (), window, cx| {
+                if view.mobile.is_some() {
+                    return;
+                }
+                view.sync_index_editor(slot, cx);
+                view.sync_manuscript_editors(slot, window, cx);
                 cx.notify();
-            }
-            Err(error) => self.set_status(error, cx),
-        }
+            },
+        );
     }
 
     pub(super) fn folder_choices(&self, cx: &Context<Self>) -> impl IntoElement {

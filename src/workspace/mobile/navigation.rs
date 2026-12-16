@@ -27,14 +27,11 @@ pub(super) enum HomeStart {
 impl Workspace {
     pub(in crate::workspace) fn mobile_vault_name(&self) -> Option<String> {
         let phone = self.mobile.as_ref()?;
-        Some(
-            phone
-                .library
-                .folder(phone.library.current.id()?)
-                .ok()?
-                .name
-                .clone(),
-        )
+        let id = phone.library.current.id()?;
+        if id == 0 {
+            return Some("On this device".into());
+        }
+        Some(phone.library.folder(id).ok()?.name.clone())
     }
 
     pub(super) fn last_mobile_vault(&self) -> Option<u64> {
@@ -88,6 +85,34 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.stop_index_check();
+        if id == 0 {
+            let root = self.local_vault_root();
+            if let Err(error) = fs::create_dir_all(&root) {
+                return self.set_status(error.into(), cx);
+            }
+            if !self.open_folder(&root, window, cx) {
+                return;
+            }
+            self.phone_mut().indexed = true;
+            self.show_mobile_home(0, window, cx);
+            match start {
+                HomeStart::Overview | HomeStart::Refresh(None) => {}
+                HomeStart::Folder(path) | HomeStart::Refresh(Some(path)) => {
+                    self.browse_mobile(0, path, window, cx)
+                }
+                HomeStart::Resume => {
+                    if let Some(path) = self.active_vault_history().and_then(|history| {
+                        let vault = self.vault.as_ref()?;
+                        history.recent_documents().into_iter().find(|p| {
+                            vault.entries.contains_key(p) && !vault.exported_copies.contains(p)
+                        })
+                    }) {
+                        self.resume_mobile(&path, window, cx);
+                    }
+                }
+            }
+            return;
+        }
         let folder = match self.phone().library.folder(id) {
             Ok(folder) => folder,
             Err(error) => return self.set_status(error, cx),
@@ -361,7 +386,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn mobile_entry_folder(&self) -> Option<&Path> {
+    pub(in crate::workspace) fn mobile_entry_folder(&self) -> Option<&Path> {
         let current = match &self.phone().library.current {
             Location::Folder { path, .. } => Some(path.as_path()),
             Location::Overview { path, .. } | Location::Editor { path, .. } => path.parent(),
@@ -399,51 +424,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.go_mobile(Destination::Beside(path), window, cx);
-    }
-
-    pub(in crate::workspace) fn mobile_action_available(&self, action: &Action) -> bool {
-        use Action::*;
-        let phone = self.phone();
-        if phone.loading
-            || self.form.is_some_and(|(_, form)| form != Form::Commands)
-            || phone.forgetting.is_some()
-            || phone.links_open
-        {
-            return false;
-        }
-        let linked = self.linked_mobile();
-        match action {
-            Palette | Settings | Shortcuts | Appearance => true,
-            Browse | NewVault => true,
-            Open => false, // A raw desktop folder path cannot grant Android access.
-            Sidebar => linked && phone.indexed,
-            Forward => linked && !phone.forward.is_empty(),
-            Split => linked && phone.indexed && self.panes[0].document().is_some(),
-            Swap => phone.other.is_some(),
-            Library => phone.library.current != Location::Library,
-            Home => linked && !matches!(phone.library.current, Location::Home { .. }),
-            Files => linked && !matches!(phone.library.current, Location::Folder { .. }),
-            Refresh => linked,
-            NewText | NewManuscript | NewOutline | NewWiki | NewFolder => linked,
-            NewCategory => linked && self.mobile_entry_folder().is_some(),
-            Rename | Move => {
-                linked
-                    && phone.chapter.is_none()
-                    && self.panes[0]
-                        .document()
-                        .is_some_and(|path| !self.vault.as_ref().unwrap().is_export(path))
-            }
-            NewEntry => linked && self.mobile_entry_folder().is_some(),
-            Back => phone.library.current != Location::Library,
-            Attach | LinkOutline => self.can_attach_chapter(0),
-            Template(_) | NewSection | NewChapter | Duplicate | SplitChapter | ApplyOrder
-            | Import | Chapters => linked && self.shared_action_available(0, action),
-            Link => linked && self.mobile_editing(),
-            Undo | Redo => self.mobile_editing() || self.is_manuscript(0),
-            Save | Bold | Italic | Strike | Highlight | Code | Quote | Bullets => {
-                self.mobile_editing()
-            }
-        }
     }
 
     // Shared commands that operate on a text input run unchanged. Route all
@@ -533,6 +513,36 @@ impl Workspace {
         let Some(id) = current.id() else { return };
         let name = self.form_input.read(cx).text().trim();
         if matches!(form, Form::NewWiki | Form::NewFolder | Form::NewCategory) {
+            if id == 0 {
+                let name = name.to_owned();
+                let (_, description) = self.creation_options(Path::new(""), cx);
+                let description = description.trim().to_owned();
+                let words = crate::workspace::activity::writing_words(&description);
+                let parent = self.mobile_entry_folder().map(Path::to_owned);
+                self.mutate_vault(
+                    window,
+                    cx,
+                    move |vault| match form {
+                        Form::NewFolder => vault.create_folder(&name),
+                        Form::NewWiki => vault.create_wiki(&name, &description),
+                        Form::NewCategory => {
+                            let parent = parent.ok_or_else(|| {
+                                anyhow::anyhow!("Open a wiki before adding a category")
+                            })?;
+                            vault.create_wiki_category(&parent, &name, &description)
+                        }
+                        _ => unreachable!(),
+                    },
+                    move |view, path, window, cx| {
+                        view.close_form(window, cx);
+                        if form != Form::NewFolder && words > 0 {
+                            view.record_vault_work(words, cx);
+                        }
+                        view.browse_mobile(0, path, window, cx);
+                    },
+                );
+                return;
+            }
             let folder = match crate::vault::visible_path(name) {
                 Ok(path) if form == Form::NewFolder => path.to_owned(),
                 Ok(path) if path.file_name() == Some(path.as_os_str()) => {

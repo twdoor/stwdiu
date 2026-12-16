@@ -146,7 +146,7 @@ impl Workspace {
                     action.danger,
                     cx,
                 )
-                .when(self.mobile.is_some(), |item| item.min_h(px(46.)))
+                .when(self.touch_ui(), |item| item.min_h(px(46.)))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.context_menu = None;
                     run(view, window, cx);

@@ -222,87 +222,89 @@ impl Vault {
         book: &Path,
         target: &PlannedChapter,
     ) -> Result<OpenedChapter> {
-        ensure!(
-            !self.is_export(book),
-            "Convert the manuscript to chapter links first"
-        );
-        self.materialize_chapters(book)?;
-        let chapters = self.chapters(book);
-        let planned = self
-            .manuscript_items(book, &chapters)
-            .into_iter()
-            .find_map(|item| {
-                let ManuscriptItem::Planned(plan) = item else {
-                    return None;
-                };
-                let same_row = match target.row_id.as_deref() {
-                    Some(id) => plan.row_id.as_deref() == Some(id),
-                    None => plan.row == target.row,
-                };
-                (plan.outline == target.outline
-                    && same_row
-                    && plan.title == target.title
-                    && plan.attachment == target.attachment)
-                    .then_some(plan)
-            })
-            .context("The planned chapter changed")?;
-        let next = chapters.get(planned.before);
-        let folder = next
-            .and_then(|chapter| chapter.path.as_deref())
-            .and_then(Path::parent)
-            .unwrap_or_else(|| Self::chapter_folder(book));
-        let path = match planned.attachment.clone() {
-            Some(path) => path,
-            None => self.planned_chapter_path(folder, &planned.title)?,
-        };
-        let previous = &self.entries[&planned.outline].text;
-        let mut outline = Outline::read(self, &planned.outline).with_row_ids(previous);
-        let structure = Outline::parse(self, &planned.outline, &outline);
-        let row_id = structure.rows[planned.row]
-            .id
-            .as_deref()
-            .context("The outline row changed")?;
-        let link = manuscript_chapter_link(
-            book,
-            &path,
-            &planned.title,
-            (self.outline(book).as_ref() == Some(&planned.outline)).then_some(row_id),
-        );
-        let mut manuscript = self.entries[book].text.clone();
-        if let Some(next) = next {
-            let prefix = chapter_list_prefix(chapter_line(&manuscript, next)).unwrap_or("- ");
-            let newline = if manuscript.contains("\r\n") {
-                "\r\n"
-            } else {
-                "\n"
+        self.run(|this| {
+            ensure!(
+                !this.is_export(book),
+                "Convert the manuscript to chapter links first"
+            );
+            this.materialize_chapters(book)?;
+            let chapters = this.chapters(book);
+            let planned = this
+                .manuscript_items(book, &chapters)
+                .into_iter()
+                .find_map(|item| {
+                    let ManuscriptItem::Planned(plan) = item else {
+                        return None;
+                    };
+                    let same_row = match target.row_id.as_deref() {
+                        Some(id) => plan.row_id.as_deref() == Some(id),
+                        None => plan.row == target.row,
+                    };
+                    (plan.outline == target.outline
+                        && same_row
+                        && plan.title == target.title
+                        && plan.attachment == target.attachment)
+                        .then_some(plan)
+                })
+                .context("The planned chapter changed")?;
+            let next = chapters.get(planned.before);
+            let folder = next
+                .and_then(|chapter| chapter.path.as_deref())
+                .and_then(Path::parent)
+                .unwrap_or_else(|| Self::chapter_folder(book));
+            let path = match planned.attachment.clone() {
+                Some(path) => path,
+                None => this.planned_chapter_path(folder, &planned.title)?,
             };
-            let line = format!("{prefix}{link}{newline}");
-            manuscript.insert_str(next.line.start, &line);
-        } else {
-            insert_manuscript_link(&mut manuscript, &link);
-        }
-        let mut changes = vec![self.chapter_change(book, manuscript)];
-        if planned.attachment.is_none() {
-            let link = full_wikilink(&planned.outline, &path, &planned.title);
-            outline = structure.attach(&outline, planned.row, &link)?;
-        }
-        if outline != *previous {
-            changes.push(self.chapter_change(&planned.outline, outline));
-        }
-        if planned.attachment.is_some() {
-            self.save_chapter_changes(&changes)?;
-            Ok(OpenedChapter::Attached {
-                path,
-                change: ChapterListEdit { changes },
-            })
-        } else {
-            self.create_linked_chapter(&changes, &path, String::new())?;
-            Ok(OpenedChapter::Created(ChapterCreation {
-                path,
-                changes,
-                text: String::new(),
-            }))
-        }
+            let previous = &this.entries[&planned.outline].text;
+            let mut outline = Outline::read(this, &planned.outline).with_row_ids(previous);
+            let structure = Outline::parse(this, &planned.outline, &outline);
+            let row_id = structure.rows[planned.row]
+                .id
+                .as_deref()
+                .context("The outline row changed")?;
+            let link = manuscript_chapter_link(
+                book,
+                &path,
+                &planned.title,
+                (this.outline(book).as_ref() == Some(&planned.outline)).then_some(row_id),
+            );
+            let mut manuscript = this.entries[book].text.clone();
+            if let Some(next) = next {
+                let prefix = chapter_list_prefix(chapter_line(&manuscript, next)).unwrap_or("- ");
+                let newline = if manuscript.contains("\r\n") {
+                    "\r\n"
+                } else {
+                    "\n"
+                };
+                let line = format!("{prefix}{link}{newline}");
+                manuscript.insert_str(next.line.start, &line);
+            } else {
+                insert_manuscript_link(&mut manuscript, &link);
+            }
+            let mut changes = vec![this.chapter_change(book, manuscript)];
+            if planned.attachment.is_none() {
+                let link = full_wikilink(&planned.outline, &path, &planned.title);
+                outline = structure.attach(&outline, planned.row, &link)?;
+            }
+            if outline != *previous {
+                changes.push(this.chapter_change(&planned.outline, outline));
+            }
+            if planned.attachment.is_some() {
+                this.save_chapter_changes(&changes)?;
+                Ok(OpenedChapter::Attached {
+                    path,
+                    change: ChapterListEdit { changes },
+                })
+            } else {
+                this.create_linked_chapter(&changes, &path, String::new())?;
+                Ok(OpenedChapter::Created(ChapterCreation {
+                    path,
+                    changes,
+                    text: String::new(),
+                }))
+            }
+        })
     }
 
     pub(super) fn chapter_link(&self, book: &Path, chapter: &Path, row: Option<&str>) -> String {
@@ -400,73 +402,75 @@ impl Vault {
     }
 
     pub(super) fn attach_manuscript_chapter(&mut self, book: &Path, chapter: &Path) -> Result<()> {
-        self.materialize_chapters(book)?;
-        let chapters = self.explicit_chapters(book);
-        ensure!(
-            chapters
-                .iter()
-                .all(|item| item.path.as_deref() != Some(chapter)),
-            "This chapter is already in the manuscript"
-        );
-        let mut source = self.entries[book].text.clone();
-        let mut changes = Vec::new();
-        let mut linked_books = BTreeMap::new();
-        let mut row = None;
-        for (index, path) in self.outlines(book).into_iter().enumerate() {
-            let (change, id) =
-                self.attach_chapter_to_outline(&path, chapter, &self.entries[chapter].title)?;
-            if index == 0
-                && chapters
-                    .iter()
-                    .all(|item| chapter_row_id(&source, item) != Some(&id))
-            {
-                row = Some(id.clone());
-            }
-            for other in self.outline_manuscripts(&path).filter(|other| {
-                other.as_path() != book
-                    && !self.is_export(other)
-                    && has_chapter_list(&self.entries[*other].text)
-            }) {
-                let primary = self.outline(other).as_deref() == Some(path.as_path());
-                linked_books
-                    .entry(other.clone())
-                    .and_modify(|previous| {
-                        if primary {
-                            *previous = Some(id.clone());
-                        }
-                    })
-                    .or_insert_with(|| primary.then(|| id.clone()));
-            }
-            changes.push(change);
-        }
-        insert_manuscript_link(
-            &mut source,
-            &self.chapter_link(book, chapter, row.as_deref()),
-        );
-        for (other, id) in linked_books {
-            let chapters = self.explicit_chapters(&other);
-            if chapters
-                .iter()
-                .any(|item| item.path.as_deref() == Some(chapter))
-            {
-                continue;
-            }
-            let mut source = self.entries[&other].text.clone();
-            if id.as_deref().is_some_and(|id| {
+        self.run(|this| {
+            this.materialize_chapters(book)?;
+            let chapters = this.explicit_chapters(book);
+            ensure!(
                 chapters
                     .iter()
-                    .any(|item| chapter_row_id(&source, item) == Some(id))
-            }) {
-                continue;
+                    .all(|item| item.path.as_deref() != Some(chapter)),
+                "This chapter is already in the manuscript"
+            );
+            let mut source = this.entries[book].text.clone();
+            let mut changes = Vec::new();
+            let mut linked_books = BTreeMap::new();
+            let mut row = None;
+            for (index, path) in this.outlines(book).into_iter().enumerate() {
+                let (change, id) =
+                    this.attach_chapter_to_outline(&path, chapter, &this.entries[chapter].title)?;
+                if index == 0
+                    && chapters
+                        .iter()
+                        .all(|item| chapter_row_id(&source, item) != Some(&id))
+                {
+                    row = Some(id.clone());
+                }
+                for other in this.outline_manuscripts(&path).filter(|other| {
+                    other.as_path() != book
+                        && !this.is_export(other)
+                        && has_chapter_list(&this.entries[*other].text)
+                }) {
+                    let primary = this.outline(other).as_deref() == Some(path.as_path());
+                    linked_books
+                        .entry(other.clone())
+                        .and_modify(|previous| {
+                            if primary {
+                                *previous = Some(id.clone());
+                            }
+                        })
+                        .or_insert_with(|| primary.then(|| id.clone()));
+                }
+                changes.push(change);
             }
             insert_manuscript_link(
                 &mut source,
-                &self.chapter_link(&other, chapter, id.as_deref()),
+                &this.chapter_link(book, chapter, row.as_deref()),
             );
-            changes.push(self.chapter_change(&other, source));
-        }
-        changes.push(self.chapter_change(book, source));
-        self.save_chapter_changes(&changes)
+            for (other, id) in linked_books {
+                let chapters = this.explicit_chapters(&other);
+                if chapters
+                    .iter()
+                    .any(|item| item.path.as_deref() == Some(chapter))
+                {
+                    continue;
+                }
+                let mut source = this.entries[&other].text.clone();
+                if id.as_deref().is_some_and(|id| {
+                    chapters
+                        .iter()
+                        .any(|item| chapter_row_id(&source, item) == Some(id))
+                }) {
+                    continue;
+                }
+                insert_manuscript_link(
+                    &mut source,
+                    &this.chapter_link(&other, chapter, id.as_deref()),
+                );
+                changes.push(this.chapter_change(&other, source));
+            }
+            changes.push(this.chapter_change(book, source));
+            this.save_chapter_changes(&changes)
+        })
     }
 
     pub(super) fn attach_chapter_to_outline(
@@ -510,48 +514,50 @@ impl Vault {
     }
 
     pub(super) fn link_manuscript_outline(&mut self, book: &Path, outline: &Path) -> Result<()> {
-        self.materialize_chapters(book)?;
-        let previous = self.outline(book);
-        let primary = previous.as_deref().is_none_or(|path| path == outline);
-        let source = &self.entries[book].text;
-        let updated_outline =
-            Outline::read(self, outline).with_row_ids(&self.entries[outline].text);
-        let plan = Outline::parse(self, outline, &updated_outline);
-        let chapters = self.explicit_chapters(book);
-        let mut matched = HashSet::new();
-        let mut updated = if previous.is_none() {
-            let lines = chapters.iter().map(|chapter| {
-                let row = chapter
-                    .path
-                    .as_ref()
-                    .and_then(|path| self.match_outline_row(&plan, &updated_outline, path))
-                    .filter(|id| matched.insert(id.clone()));
-                with_row_id(chapter_line(source, chapter), row.as_deref())
-            });
-            put_lines_in_slots(source, &chapters, lines)
-        } else {
-            source.clone()
-        };
-        if !self.outlines(book).iter().any(|path| path == outline) {
-            let link = self.wikilink(book, outline)?;
-            if let Some(range) = outline_field(&updated) {
-                let separator = if updated[range.clone()].ends_with('=') {
-                    " "
-                } else {
-                    ", "
-                };
-                updated.insert_str(range.end, &format!("{separator}{link}"));
-            } else if section(&updated, "Outline").is_some() {
-                insert_in_section(&mut updated, "Outline", &format!("- {link}"));
+        self.run(|this| {
+            this.materialize_chapters(book)?;
+            let previous = this.outline(book);
+            let primary = previous.as_deref().is_none_or(|path| path == outline);
+            let source = &this.entries[book].text;
+            let updated_outline =
+                Outline::read(this, outline).with_row_ids(&this.entries[outline].text);
+            let plan = Outline::parse(this, outline, &updated_outline);
+            let chapters = this.explicit_chapters(book);
+            let mut matched = HashSet::new();
+            let mut updated = if previous.is_none() {
+                let lines = chapters.iter().map(|chapter| {
+                    let row = chapter
+                        .path
+                        .as_ref()
+                        .and_then(|path| this.match_outline_row(&plan, &updated_outline, path))
+                        .filter(|id| matched.insert(id.clone()));
+                    with_row_id(chapter_line(source, chapter), row.as_deref())
+                });
+                put_lines_in_slots(source, &chapters, lines)
             } else {
-                set_outline_field(&mut updated, &link);
+                source.clone()
+            };
+            if !this.outlines(book).iter().any(|path| path == outline) {
+                let link = this.wikilink(book, outline)?;
+                if let Some(range) = outline_field(&updated) {
+                    let separator = if updated[range.clone()].ends_with('=') {
+                        " "
+                    } else {
+                        ", "
+                    };
+                    updated.insert_str(range.end, &format!("{separator}{link}"));
+                } else if section(&updated, "Outline").is_some() {
+                    insert_in_section(&mut updated, "Outline", &format!("- {link}"));
+                } else {
+                    set_outline_field(&mut updated, &link);
+                }
             }
-        }
-        updated = self.add_outline_chapters(book, updated, &plan, primary, None);
-        self.save_chapter_changes(&[
-            self.chapter_change(book, updated),
-            self.chapter_change(outline, updated_outline),
-        ])
+            updated = this.add_outline_chapters(book, updated, &plan, primary, None);
+            this.save_chapter_changes(&[
+                this.chapter_change(book, updated),
+                this.chapter_change(outline, updated_outline),
+            ])
+        })
     }
 
     fn add_outline_chapters(
@@ -595,12 +601,14 @@ impl Vault {
     }
 
     pub fn import_outline_chapters(&mut self, book: &Path) -> Result<()> {
-        let outlines = self.outlines(book);
-        ensure!(!outlines.is_empty(), "Link an outline first");
-        for outline in outlines {
-            self.link_manuscript_outline(book, &outline)?;
-        }
-        Ok(())
+        self.run(|this| {
+            let outlines = this.outlines(book);
+            ensure!(!outlines.is_empty(), "Link an outline first");
+            for outline in outlines {
+                this.link_manuscript_outline(book, &outline)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn save_outline(&mut self, path: &Path, text: String) -> Result<()> {
@@ -645,147 +653,155 @@ impl Vault {
         chapter: usize,
         row: Option<usize>,
     ) -> Result<()> {
-        self.materialize_chapters(book)?;
-        let outline = self.outline(book).context("Link an outline first")?;
-        let source = &self.entries[book].text;
-        let chapters = self.explicit_chapters(book);
-        let chapter = chapters.get(chapter).context("The chapter list changed")?;
-        let updated_outline =
-            Outline::read(self, &outline).with_row_ids(&self.entries[&outline].text);
-        let structure = Outline::parse(self, &outline, &updated_outline);
-        let id = row
-            .map(|row| {
-                structure
-                    .rows
-                    .get(row)
-                    .and_then(|row| row.id.as_deref())
-                    .context("The outline row changed")
-            })
-            .transpose()?;
-        ensure!(
-            id.is_none()
-                || chapters
-                    .iter()
-                    .all(|other| other.line == chapter.line || chapter_row_id(source, other) != id),
-            "Another chapter in this manuscript already uses that row"
-        );
-        let line = chapter_line(source, chapter);
-        let mut updated = source.clone();
-        updated.replace_range(
-            chapter.line.start..chapter.line.start + line.trim_end().len(),
-            &with_row_id(line, id),
-        );
-        self.save_chapter_changes(&[
-            self.chapter_change(book, updated),
-            self.chapter_change(&outline, updated_outline),
-        ])
+        self.run(|this| {
+            this.materialize_chapters(book)?;
+            let outline = this.outline(book).context("Link an outline first")?;
+            let source = &this.entries[book].text;
+            let chapters = this.explicit_chapters(book);
+            let chapter = chapters.get(chapter).context("The chapter list changed")?;
+            let updated_outline =
+                Outline::read(this, &outline).with_row_ids(&this.entries[&outline].text);
+            let structure = Outline::parse(this, &outline, &updated_outline);
+            let id = row
+                .map(|row| {
+                    structure
+                        .rows
+                        .get(row)
+                        .and_then(|row| row.id.as_deref())
+                        .context("The outline row changed")
+                })
+                .transpose()?;
+            ensure!(
+                id.is_none()
+                    || chapters.iter().all(|other| {
+                        other.line == chapter.line || chapter_row_id(source, other) != id
+                    }),
+                "Another chapter in this manuscript already uses that row"
+            );
+            let line = chapter_line(source, chapter);
+            let mut updated = source.clone();
+            updated.replace_range(
+                chapter.line.start..chapter.line.start + line.trim_end().len(),
+                &with_row_id(line, id),
+            );
+            this.save_chapter_changes(&[
+                this.chapter_change(book, updated),
+                this.chapter_change(&outline, updated_outline),
+            ])
+        })
     }
 
     pub fn apply_outline_order(&mut self, book: &Path) -> Result<()> {
-        self.materialize_chapters(book)?;
-        let outline = self.outline(book).context("Link an outline first")?;
-        let source = &self.entries[book].text;
-        let plan = Outline::read(self, &outline);
-        let chapters = self.explicit_chapters(book);
-        let mut lines: Vec<_> = chapters
-            .iter()
-            .map(|chapter| {
-                let id = chapter_row_id(source, chapter);
-                let order = id.and_then(|id| {
-                    plan.rows
-                        .iter()
-                        .position(|row| row.id.as_deref() == Some(id))
-                });
-                (
-                    order,
-                    chapter_line(source, chapter)
-                        .trim_end_matches(['\r', '\n'])
-                        .to_owned(),
-                )
-            })
-            .collect();
+        self.run(|this| {
+            this.materialize_chapters(book)?;
+            let outline = this.outline(book).context("Link an outline first")?;
+            let source = &this.entries[book].text;
+            let plan = Outline::read(this, &outline);
+            let chapters = this.explicit_chapters(book);
+            let mut lines: Vec<_> = chapters
+                .iter()
+                .map(|chapter| {
+                    let id = chapter_row_id(source, chapter);
+                    let order = id.and_then(|id| {
+                        plan.rows
+                            .iter()
+                            .position(|row| row.id.as_deref() == Some(id))
+                    });
+                    (
+                        order,
+                        chapter_line(source, chapter)
+                            .trim_end_matches(['\r', '\n'])
+                            .to_owned(),
+                    )
+                })
+                .collect();
 
-        // Keep drafts without a matched outline row in their current slots.
-        let mut matched: Vec<_> = lines
-            .iter()
-            .filter_map(|(order, line)| Some(((*order)?, line.clone())))
-            .collect();
-        ensure!(
-            !matched.is_empty(),
-            "No manuscript chapters match outline rows"
-        );
-        matched.sort_by_key(|(order, _)| *order);
-        let mut ordered = matched.into_iter();
-        for (order, line) in &mut lines {
-            if order.is_some() {
-                *line = ordered.next().unwrap().1;
+            // Keep drafts without a matched outline row in their current slots.
+            let mut matched: Vec<_> = lines
+                .iter()
+                .filter_map(|(order, line)| Some(((*order)?, line.clone())))
+                .collect();
+            ensure!(
+                !matched.is_empty(),
+                "No manuscript chapters match outline rows"
+            );
+            matched.sort_by_key(|(order, _)| *order);
+            let mut ordered = matched.into_iter();
+            for (order, line) in &mut lines {
+                if order.is_some() {
+                    *line = ordered.next().unwrap().1;
+                }
             }
-        }
-        let updated =
-            put_lines_in_slots(source, &chapters, lines.into_iter().map(|(_, line)| line));
-        self.save(book, updated)
+            let updated =
+                put_lines_in_slots(source, &chapters, lines.into_iter().map(|(_, line)| line));
+            this.save(book, updated)
+        })
     }
 
     pub fn move_chapter(&mut self, book: &Path, from: usize, to: usize) -> Result<()> {
-        self.materialize_chapters(book)?;
-        ensure!(
-            !self.is_export(book),
-            "Convert the manuscript to chapter links first"
-        );
-        let source = &self.entries[book].text;
-        let chapters = self.explicit_chapters(book);
-        ensure!(
-            from < chapters.len() && to < chapters.len(),
-            "The chapter list changed"
-        );
-        let mut lines: Vec<_> = chapters
-            .iter()
-            .map(|chapter| {
-                chapter_line(source, chapter)
-                    .trim_end_matches(['\r', '\n'])
-                    .to_owned()
-            })
-            .collect();
-        let line = lines.remove(from);
-        lines.insert(to, line);
-        let updated = put_lines_in_slots(source, &chapters, lines);
-        self.save(book, updated)
+        self.run(|this| {
+            this.materialize_chapters(book)?;
+            ensure!(
+                !this.is_export(book),
+                "Convert the manuscript to chapter links first"
+            );
+            let source = &this.entries[book].text;
+            let chapters = this.explicit_chapters(book);
+            ensure!(
+                from < chapters.len() && to < chapters.len(),
+                "The chapter list changed"
+            );
+            let mut lines: Vec<_> = chapters
+                .iter()
+                .map(|chapter| {
+                    chapter_line(source, chapter)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_owned()
+                })
+                .collect();
+            let line = lines.remove(from);
+            lines.insert(to, line);
+            let updated = put_lines_in_slots(source, &chapters, lines);
+            this.save(book, updated)
+        })
     }
 
     pub fn relink_chapter(&mut self, book: &Path, index: usize, chapter: &Path) -> Result<()> {
-        self.materialize_chapters(book)?;
-        ensure!(
-            !self.is_export(book),
-            "Convert the manuscript to chapter links first"
-        );
-        ensure!(
-            self.entries
-                .get(chapter)
-                .is_some_and(|entry| entry.kind == Kind::Text),
-            "Choose a text file"
-        );
-        let source = &self.entries[book].text;
-        let chapters = self.explicit_chapters(book);
-        ensure!(
-            chapters
-                .iter()
-                .all(|item| item.path.as_deref() != Some(chapter)),
-            "This chapter is already in the manuscript"
-        );
-        let slot = chapters
-            .get(index)
-            .filter(|item| item.path.is_none())
-            .context("The chapter list changed")?;
-        let link = written_links(chapter_line(source, slot))
-            .into_iter()
-            .next()
-            .context("The chapter link changed")?;
-        let mut updated = source.clone();
-        updated.replace_range(
-            slot.line.start + link.span.start..slot.line.start + link.span.end,
-            &full_wikilink(book, chapter, &self.entries[chapter].title),
-        );
-        self.save(book, updated)
+        self.run(|this| {
+            this.materialize_chapters(book)?;
+            ensure!(
+                !this.is_export(book),
+                "Convert the manuscript to chapter links first"
+            );
+            ensure!(
+                this.entries
+                    .get(chapter)
+                    .is_some_and(|entry| entry.kind == Kind::Text),
+                "Choose a text file"
+            );
+            let source = &this.entries[book].text;
+            let chapters = this.explicit_chapters(book);
+            ensure!(
+                chapters
+                    .iter()
+                    .all(|item| item.path.as_deref() != Some(chapter)),
+                "This chapter is already in the manuscript"
+            );
+            let slot = chapters
+                .get(index)
+                .filter(|item| item.path.is_none())
+                .context("The chapter list changed")?;
+            let link = written_links(chapter_line(source, slot))
+                .into_iter()
+                .next()
+                .context("The chapter link changed")?;
+            let mut updated = source.clone();
+            updated.replace_range(
+                slot.line.start + link.span.start..slot.line.start + link.span.end,
+                &full_wikilink(book, chapter, &this.entries[chapter].title),
+            );
+            this.save(book, updated)
+        })
     }
 
 }

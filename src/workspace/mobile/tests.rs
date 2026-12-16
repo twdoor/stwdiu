@@ -1348,14 +1348,14 @@ fn new_wiki_entries_use_the_chosen_folder_and_shared_template(cx: &mut TestAppCo
     let handle = open_story(cx, files.path(), &provider);
     handle
         .update(cx, |view, window, cx| {
-            assert!(!view.mobile_action_available(&Action::NewEntry));
+            assert!(!view.action_available(0, &Action::NewEntry));
             view.navigate(0, Page::Wiki(path.into()), window, cx);
         })
         .unwrap();
     cx.run_until_parked();
     handle
         .update(cx, |view, window, cx| {
-            assert!(view.mobile_action_available(&Action::NewEntry));
+            assert!(view.action_available(0, &Action::NewEntry));
             view.run_action(0, Action::NewEntry, window, cx);
         })
         .unwrap();
@@ -1410,7 +1410,7 @@ fn linked_creation_and_split_keep_the_book_and_outline_in_sync(cx: &mut TestAppC
     handle
         .update(cx, |view, window, cx| {
             assert_eq!(view.manuscript_editor(0).unwrap().path, sunrise);
-            assert!(view.mobile_action_available(&crate::actions::Action::SplitChapter));
+            assert!(view.action_available(0, &crate::actions::Action::SplitChapter));
             view.split_current_chapter(0, window, cx);
         })
         .unwrap();
@@ -1670,7 +1670,7 @@ fn phone_split_waits_for_edits_and_restores_each_history(cx: &mut TestAppContext
     handle
         .update(cx, |view, window, cx| {
             assert_eq!(view.panes[0].document(), Some(Path::new(BOOK)));
-            assert!(view.mobile_action_available(&Action::Forward));
+            assert!(view.action_available(0, &Action::Forward));
             view.run_action(0, Action::Forward, window, cx);
         })
         .unwrap();
@@ -2565,6 +2565,76 @@ fn revoked_grant_keeps_an_interrupted_draft_recoverable_without_exposing_the_ind
                 view.panes[0].editor().unwrap().input.read(cx).text(),
                 "Before shutdown"
             );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn on_device_vault_supports_full_overview_files_manuscripts_and_wikis(cx: &mut TestAppContext) {
+    use crate::actions::Action;
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let handle = cx.open_window(size(px(360.), px(640.)), |window, cx| {
+        Workspace::mobile(
+            files.path().to_owned(),
+            Arc::new(FakeProvider::default()),
+            window,
+            cx,
+        )
+    });
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.action_available(0, &Action::Home));
+            assert!(view.action_available(0, &Action::NewManuscript));
+            assert!(view.action_available(0, &Action::Link));
+            view.run_action(0, Action::Home, window, cx);
+            assert_eq!(view.phone().library.current, Location::Home { id: 0 });
+            assert_eq!(view.mobile_vault_name().as_deref(), Some("On this device"));
+            view.show_form(0, Form::NewWiki, window, cx);
+            view.form_input.update(cx, |f, cx| f.set_text("Lore", cx));
+            view.submit_form(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, window, cx| {
+            assert_eq!(
+                view.phone().library.current,
+                Location::Folder {
+                    id: 0,
+                    path: PathBuf::from("Wikis/Lore"),
+                }
+            );
+            view.show_form(0, Form::new_document(Kind::Manuscript), window, cx);
+            view.form_input
+                .update(cx, |f, cx| f.set_text("Novel", cx));
+            view.submit_form(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, window, cx| {
+            let book = PathBuf::from("Manuscripts/Novel.md");
+            assert_eq!(
+                view.phone().library.current,
+                Location::Overview {
+                    id: 0,
+                    path: book.clone(),
+                }
+            );
+            assert!(files.path().join("Vault").join(&book).exists());
+            view.show_form(0, Form::NewChapter, window, cx);
+            view.form_input
+                .update(cx, |f, cx| f.set_text("Opening", cx));
+            view.submit_form(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, _, _| {
+            let chapter = PathBuf::from("Texts/Opening.md");
+            assert_eq!(view.mobile_editor_path(), Some(chapter.as_path()));
+            assert!(files.path().join("Vault").join(&chapter).exists());
         })
         .unwrap();
 }

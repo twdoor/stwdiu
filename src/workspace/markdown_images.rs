@@ -50,11 +50,11 @@ impl Workspace {
             .or_else(|| file.as_deref().map(named_image));
         let Some(image) = image else { return };
         cx.stop_propagation();
-        let result = image.and_then(|(image, alt)| {
-            if self.linked_mobile() {
+        match image {
+            Ok((image, alt)) => {
                 let input = input.clone();
                 let path = path.to_owned();
-                self.edit_mobile(
+                self.mutate_vault(
                     window,
                     cx,
                     move |vault| {
@@ -63,22 +63,13 @@ impl Workspace {
                     },
                     move |view, link, window, cx| {
                         Self::insert_image_link(&input, &link, cx);
-                        view.focus_pane(0, window, cx);
+                        if view.mobile.is_some() {
+                            view.focus_pane(0, window, cx);
+                        }
                     },
                 );
-                return Ok(());
             }
-            let vault = self
-                .vault
-                .as_mut()
-                .context("Open a vault to paste images")?;
-            let destination = vault.store_image(image.format.extension(), &image.bytes)?;
-            let link = Vault::image_link(path, &destination, &alt);
-            Self::insert_image_link(input, &link, cx);
-            Ok(())
-        });
-        if let Err(error) = result {
-            self.set_status(error, cx);
+            Err(error) => self.set_status(error, cx),
         }
     }
 

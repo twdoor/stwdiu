@@ -219,7 +219,7 @@ impl Workspace {
                         cx,
                     )),
             )
-            .when(self.mobile.is_some(), |settings| {
+            .when(self.platform().import_templates, |settings| {
                 settings.child(column().gap_2()
                     .child(small_label("Local templates", colors.accent))
                     .children(self.templates.local().map(|(_, template)| {

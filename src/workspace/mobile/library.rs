@@ -142,11 +142,18 @@ impl Workspace {
                 })
                 .children(shelves)
                 .child(
-                    div()
+                    row()
                         .mt_5()
                         .mb_1()
-                        .text_color(colors.fg_muted)
-                        .child("On this device"),
+                        .justify_between()
+                        .child(div().text_color(colors.fg_muted).child("On this device"))
+                        .child(
+                            Button::new("open-local-vault", "Open vault")
+                                .icon(IconName::FolderOpen)
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.load_mobile_home(0, HomeStart::Overview, window, cx)
+                                })),
+                        ),
                 )
                 .children(drafts);
         column().flex_1().min_h_0().child(header).child(content)
@@ -286,7 +293,7 @@ impl Workspace {
     pub(super) fn folder_page(&self, id: u64, directory: &Path, cx: &Context<Self>) -> Div {
         let phone = self.phone();
         let colors = &cx.theme().colors;
-        let name = phone.library.folder(id).unwrap().name.clone();
+        let name = self.mobile_vault_name().unwrap_or_default();
         let path = directory.to_owned();
         let wiki = crate::vault::wiki_root(directory).is_some();
         let subtitle = if directory.as_os_str().is_empty() {

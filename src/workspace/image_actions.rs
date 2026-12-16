@@ -427,39 +427,29 @@ impl Workspace {
             cx,
             move |view, replacement, window, cx| {
                 image.validate(&view.markdown_source(image.slot, &image.page, cx)?)?;
-                if view.linked_mobile() {
-                    view.edit_mobile(
-                        window,
-                        cx,
-                        move |vault| {
-                            vault.store_image(replacement.format.extension(), &replacement.bytes)
-                        },
-                        move |view, asset, window, cx| {
-                            let markup = image
-                                .markup(&image.alt, &explicit_relative_url(&image.page, &asset));
-                            if let Err(error) =
-                                view.change_inline_image(&image, Some(&markup), window, cx)
+                view.mutate_vault(
+                    window,
+                    cx,
+                    move |vault| {
+                        vault.store_image(replacement.format.extension(), &replacement.bytes)
+                    },
+                    move |view, asset, window, cx| {
+                        let markup = image
+                            .markup(&image.alt, &explicit_relative_url(&image.page, &asset));
+                        if let Err(error) =
+                            view.change_inline_image(&image, Some(&markup), window, cx)
+                        {
+                            if !view.linked_mobile()
+                                && let Some(vault) = &view.vault
                             {
-                                view.set_status(error, cx);
-                            } else if view.panes[image.slot].editors.contains_key(&image.page) {
-                                view.focus_pane(image.slot, window, cx);
+                                let _ = std::fs::remove_file(vault.root.join(&asset));
                             }
-                        },
-                    );
-                    return Ok(());
-                }
-                let vault = view.vault.as_mut().context("Open a vault first")?;
-                let asset =
-                    vault.store_image(replacement.format.extension(), &replacement.bytes)?;
-                let absolute = vault.root.join(&asset);
-                let markup = image.markup(&image.alt, &explicit_relative_url(&image.page, &asset));
-                if let Err(error) = view.change_inline_image(&image, Some(&markup), window, cx) {
-                    let _ = std::fs::remove_file(absolute);
-                    return Err(error);
-                }
-                if view.panes[image.slot].editors.contains_key(&image.page) {
-                    view.focus_pane(image.slot, window, cx);
-                }
+                            view.set_status(error, cx);
+                        } else if view.panes[image.slot].editors.contains_key(&image.page) {
+                            view.focus_pane(image.slot, window, cx);
+                        }
+                    },
+                );
                 Ok(())
             },
         );
@@ -472,26 +462,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        if self.linked_mobile() {
-            let vault = self.vault.as_ref().context("Open a vault first")?;
-            let expected = expected
-                .and_then(|file| file.strip_prefix(&vault.root).ok())
-                .map(Path::to_owned);
-            let page = page.to_owned();
-            self.edit_mobile(
-                window,
-                cx,
-                move |vault| {
-                    ensure!(
-                        vault.wiki_cover_path(&page) == expected,
-                        "The cover changed. Open its menu again."
-                    );
-                    vault.remove_wiki_cover(&page)
-                },
-                |_, (), _, _| {},
-            );
-            return Ok(());
-        }
         if let Some(slot) = self
             .panes
             .iter()
@@ -502,13 +472,26 @@ impl Workspace {
                 "Save pending edits before removing the cover"
             );
         }
-        let vault = self.vault.as_mut().context("Open a vault first")?;
-        ensure!(
-            vault.wiki_cover(page).as_deref() == expected,
-            "The cover changed. Open its menu again."
+        let vault = self.vault.as_ref().context("Open a vault first")?;
+        let expected = expected
+            .and_then(|file| file.strip_prefix(&vault.root).ok())
+            .map(Path::to_owned);
+        let page = page.to_owned();
+        let sync_page = page.clone();
+        self.mutate_vault(
+            window,
+            cx,
+            move |vault| {
+                ensure!(
+                    vault.wiki_cover_path(&page) == expected,
+                    "The cover changed. Open its menu again."
+                );
+                vault.remove_wiki_cover(&page)
+            },
+            move |view, (), _, cx| {
+                view.sync_renamed_editor(&sync_page, cx);
+            },
         );
-        vault.remove_wiki_cover(page)?;
-        self.sync_renamed_editor(page, cx);
         Ok(())
     }
 }

@@ -32,6 +32,7 @@ if [[ ! -f "$stamp" || ! -f "$mobile/$emoji" || $(cat "$stamp") != "$version_key
         curl -fsSL --retry 3 "https://codeload.github.com/itsbalamurali/gpui-mobile/tar.gz/$rev" -o "$archive"
     fi
     echo "$sha  $archive" | sha256sum --check
+    rm -rf "$mobile"
     mkdir -p "$mobile"
     tar -xzf "$archive" --strip-components=1 -C "$mobile" \
         "gpui-mobile-$rev"/{src,LICENSE-APACHE,"$emoji"}

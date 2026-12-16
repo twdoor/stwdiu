@@ -67,7 +67,7 @@ mod changes;
 mod index;
 mod session;
 mod templates_import;
-pub(crate) use changes::Changes;
+pub(crate) use changes::SafStore;
 pub(crate) use index::{Check, Index};
 pub(crate) use session::Sessions;
 pub(crate) use templates_import::import_template;

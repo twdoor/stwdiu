@@ -298,6 +298,7 @@ impl Workspace {
                 .children(error)
                 .child(self.settings_view(height, cx));
         }
+        let spec = self.form_spec(0, form);
         if matches!(
             form,
             Form::New(_)
@@ -309,11 +310,7 @@ impl Workspace {
             let heading = if let Form::New(key) = form {
                 self.creation_heading(key, cx)
             } else {
-                div().child(match form {
-                    Form::NewWiki => "New wiki",
-                    Form::NewCategory => "New wiki category",
-                    _ => "New chapter",
-                })
+                div().child(spec.title)
             };
             return column().flex_1().min_h_0().child(
                 column()
@@ -358,61 +355,23 @@ impl Workspace {
                 .children(error)
                 .child(self.picker_results(0, form, window, cx));
         }
-        let remove = matches!(form, Form::OutlineDelete(_) | Form::DeleteVaultItem { .. });
-        let title: String = match form {
-            Form::DeleteVaultItem { .. } => format!(
-                "Move {} to trash?",
-                self.pending_document
-                    .as_deref()
-                    .unwrap_or(std::path::Path::new(""))
-                    .display()
-            ),
-            Form::RenameShelf(_) => "Rename shelf".into(),
-            Form::CategoryDescription => "Category description".into(),
-            Form::CategoryFact => "Add a default fact".into(),
-            Form::ConvertExport => "Convert exported manuscript".into(),
-            Form::NewFolder => "New folder".into(),
-            Form::DuplicateManuscript => "Duplicate manuscript with chapters".into(),
-            Form::ImageAlt => "Image description".into(),
-            Form::RenameDocument => "Rename document".into(),
-            Form::MoveFiles => "Move to folder".into(),
-            Form::DailyGoal => "Daily word goal".into(),
-            Form::OutlineAdd(None) => "Add section".into(),
-            Form::OutlineAdd(Some(_)) => "Add subsection".into(),
-            Form::OutlineDelete(_) => "Remove outline section?".into(),
-            Form::OutlineTitle(_) => "Rename section".into(),
-            Form::OutlineNote(_) => "Section note".into(),
-            Form::WikiTags => "Tags".into(),
-            Form::WikiAlias(None) => "Add alias".into(),
-            Form::WikiAlias(Some(_)) => "Edit alias".into(),
-            Form::WikiFact(None) => "Add fact".into(),
-            Form::WikiFact(Some(_)) => "Edit fact".into(),
-            _ => unreachable!("unsupported mobile form {form:?}"),
-        };
         column().flex_1().min_h_0().child(
             column()
                 .id("mobile-form")
                 .overflow_y_scroll()
                 .p_5()
                 .gap_4()
-                .child(div().text_size(px(20.)).child(title))
+                .child(div().text_size(px(20.)).child(spec.title))
                 .when_else(
-                    remove || form == Form::ConvertExport,
-                    |page| page.child(if form == Form::ConvertExport {
-                        "Replace the compiled export with links to the original chapters. The numbered export files stay on disk."
-                    } else if matches!(form, Form::DeleteVaultItem {..}) {
-                        "Twome will move this item and its contents into the vault’s .twome/trash folder."
-                    } else { crate::workspace::outline_view::REMOVE_SECTION }),
-                    |page| page.child(input),
+                    spec.confirm_only,
+                    |page| page.children(spec.description.clone()),
+                    |page| {
+                        page.child(input).children(spec.description.as_ref().map(|text| {
+                            div().text_color(colors.fg_muted).child(text.clone())
+                        }))
+                    },
                 )
                 .when(form == Form::MoveFiles, |page| page.child(self.folder_choices(cx)))
-                .when(form == Form::DailyGoal, |page| {
-                    page.child(
-                        div()
-                            .text_color(colors.fg_muted)
-                            .child("Leave blank to clear the goal."),
-                    )
-                })
                 .children(error)
                 .child(
                     row()
@@ -425,27 +384,16 @@ impl Workspace {
                                 ),
                         )
                         .child(
-                            Button::new(
-                                "save-field",
-                                if remove {
-                                    "Remove"
-                                } else if form == Form::ConvertExport {
-                                    "Convert"
-                                } else if form.creation() {
-                                    "Create"
+                            Button::new("save-field", spec.submit_label)
+                                .size(ControlSize::Lg)
+                                .variant(if spec.danger {
+                                    ButtonVariant::Danger
                                 } else {
-                                    "Save"
-                                },
-                            )
-                            .size(ControlSize::Lg)
-                            .variant(if remove {
-                                ButtonVariant::Danger
-                            } else {
-                                ButtonVariant::Primary
-                            })
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.submit_form(window, cx)),
-                            ),
+                                    ButtonVariant::Primary
+                                })
+                                .on_click(
+                                    cx.listener(|view, _, window, cx| view.submit_form(window, cx)),
+                                ),
                         ),
                 ),
         )
@@ -509,7 +457,9 @@ impl Workspace {
         subtitle: impl Into<gpui::SharedString>,
         cx: &Context<Self>,
     ) -> Div {
-        let back = if self.phone().library.current.id() == Some(0) {
+        let back = if self.phone().library.current.id() == Some(0)
+            && self.phone().library.trail.is_empty()
+        {
             IconName::Library
         } else {
             IconName::ArrowLeft
@@ -598,7 +548,7 @@ impl Workspace {
             .flex_shrink_0()
             .gap_1()
             .child(Self::mobile_search_button(cx))
-            .when(phone.working.is_some(), |bar| {
+            .when(self.vault.is_some(), |bar| {
                 bar.child(
                     icon_button("links", "Links", IconName::Link, cx, |view, window, cx| {
                         view.go_mobile(Destination::Links, window, cx);

@@ -1,5 +1,9 @@
 use super::*;
-use crate::{mobile_storage::Changes, outline::Outline};
+use crate::{
+    mobile_storage::SafStore,
+    outline::Outline,
+    vault::{LocalFsStore, VaultStore},
+};
 use std::collections::BTreeSet;
 
 pub(super) type Pending = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
@@ -7,11 +11,11 @@ pub(super) type Pending = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Conte
 impl Workspace {
     // Defer until the current draft has reached the provider. A failed operation
     // leaves the live index, the form and the editor on their original versions.
-    pub(in crate::workspace) fn edit_mobile<T: Send + 'static>(
+    pub(in crate::workspace) fn edit_mobile<T: 'static>(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut Vault) -> Result<T> + Send + 'static,
+        edit: impl FnOnce(&mut Vault) -> Result<T> + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
         self.stop_index_check();
@@ -21,36 +25,41 @@ impl Workspace {
                 let Some(id) = phone.library.current.id() else {
                     return;
                 };
-                let Ok(folder) = phone.library.folder(id).cloned() else {
+                let (patch, value) = match view.vault.as_mut().unwrap().plan(edit) {
+                    Ok(planned) => planned,
+                    Err(error) => {
+                        if view.form.is_some() {
+                            window.focus(&view.form_input.read(cx).focus().clone(), cx);
+                        }
+                        view.set_status(error, cx);
+                        return;
+                    }
+                };
+                if id == 0 {
+                    let root = view.vault.as_ref().unwrap().root.clone();
+                    if let Err(error) = LocalFsStore::new(root).commit(&patch) {
+                        if view.form.is_some() {
+                            window.focus(&view.form_input.read(cx).focus().clone(), cx);
+                        }
+                        view.set_status(error, cx);
+                        return;
+                    }
+                    view.finish_mobile_patch(&patch, value, window, cx, done);
+                    return;
+                }
+                let Ok(folder) = view.phone().library.folder(id).cloned() else {
                     return;
                 };
-                let files = phone.files.clone();
-                let vault = view.vault.as_ref().unwrap();
-                let entries = vault.entries.clone();
-                let folders = vault.folders.clone();
+                let files = view.phone().files.clone();
+                let provider = view.phone().provider.clone();
+                let store = SafStore::new(provider, files, folder);
+                let commit_patch = patch.clone();
                 view.load_mobile(
                     window,
                     cx,
-                    move |provider| {
-                        Changes::execute(provider, &files, &folder, entries, folders, edit)
-                    },
-                    move |view, (changes, value), window, cx| {
-                        changes.apply(view.vault.as_mut().unwrap());
-                        if let Some(path) = view.mobile_editor_path().map(Path::to_owned)
-                            && changes.touches(&path)
-                            && view.vault.as_ref().unwrap().entries.contains_key(&path)
-                        {
-                            view.sync_renamed_editor(&path, cx);
-                        }
-                        if view.form.is_some() {
-                            view.close_form(window, cx);
-                        }
-                        done(view, value, window, cx);
-                        if !view.phone().loading
-                            && let Some(path) = view.mobile_editor_path()
-                        {
-                            view.phone_mut().chapter = view.mobile_chapter_position(path);
-                        }
+                    move |_| store.commit(&commit_patch),
+                    move |view, (), window, cx| {
+                        view.finish_mobile_patch(&patch, value, window, cx, done);
                     },
                 );
             })),
@@ -59,21 +68,30 @@ impl Workspace {
         );
     }
 
-    pub(in crate::workspace) fn change_mobile_book(
+    fn finish_mobile_patch<T>(
         &mut self,
+        patch: &crate::vault::VaultPatch,
+        value: T,
         window: &mut Window,
         cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut Vault, &Path) -> Result<()> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>),
     ) {
-        let Some(book) = self.panes[0].document().map(Path::to_owned) else {
-            return;
-        };
-        self.edit_mobile(
-            window,
-            cx,
-            move |vault| edit(vault, &book),
-            |_, (), _, _| {},
-        );
+        patch.apply(self.vault.as_mut().unwrap());
+        if let Some(path) = self.mobile_editor_path().map(Path::to_owned)
+            && patch.touches(&path)
+            && self.vault.as_ref().unwrap().entries.contains_key(&path)
+        {
+            self.sync_renamed_editor(&path, cx);
+        }
+        if self.form.is_some() {
+            self.close_form(window, cx);
+        }
+        done(self, value, window, cx);
+        if !self.phone().loading
+            && let Some(path) = self.mobile_editor_path()
+        {
+            self.phone_mut().chapter = self.mobile_chapter_position(path);
+        }
     }
 
     pub(in crate::workspace) fn mobile_chapter_target_open(&self, path: &Path) -> bool {
@@ -113,79 +131,6 @@ impl Workspace {
         );
     }
 
-    pub(in crate::workspace) fn mobile_link_documents(
-        &mut self,
-        form: Form,
-        target: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.change_mobile_book(window, cx, move |vault, parent| match form {
-            Form::Attach(Some(index)) => {
-                let link = vault.wikilink(parent, &target)?;
-                let text = Outline::read(vault, parent).attach(
-                    &vault.entries[parent].text,
-                    index,
-                    &link,
-                )?;
-                vault.save_outline(parent, text)
-            }
-            Form::RelinkChapter(index) => vault.relink_chapter(parent, index, &target),
-            Form::LinkOutline if vault.entries[parent].kind == Kind::Outline => {
-                vault.attach(&target, parent)
-            }
-            _ => vault.attach(parent, &target),
-        });
-    }
-
-    pub(in crate::workspace) fn save_mobile_category(
-        &mut self,
-        folder: PathBuf,
-        category: crate::vault::WikiCategory,
-        words: i64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.stop_index_check();
-        let Some(id) = self.phone().library.current.id() else {
-            return;
-        };
-        let linked = self.phone().library.folder(id).unwrap();
-        let tree = linked.tree.clone();
-        let root = linked.root(&self.phone().files);
-        let expected = self
-            .vault
-            .as_ref()
-            .unwrap()
-            .wiki_categories
-            .get(&folder)
-            .map(|(_, raw)| raw.clone());
-        self.load_mobile(
-            window,
-            cx,
-            move |provider| {
-                let item = mobile_storage::save_category(
-                    provider,
-                    &root,
-                    &tree,
-                    &folder,
-                    expected.as_deref(),
-                    category,
-                )?;
-                Ok((folder, item))
-            },
-            move |view, (folder, item), window, cx| {
-                view.vault
-                    .as_mut()
-                    .unwrap()
-                    .wiki_categories
-                    .insert(folder, item);
-                view.record_vault_work(words, cx);
-                view.close_form(window, cx);
-            },
-        );
-    }
-
     fn trash_mobile_item(
         &mut self,
         path: PathBuf,
@@ -193,32 +138,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.stop_index_check();
-        let phone = self.phone();
-        let Some(id) = phone.library.current.id() else {
+        let Some(id) = self.phone().library.current.id() else {
             return;
         };
-        let Ok(linked) = phone.library.folder(id).cloned() else {
-            return;
-        };
-        let files = phone.files.clone();
-        let expected = self
-            .vault
-            .as_ref()
-            .unwrap()
-            .entries
-            .iter()
-            .filter(|(file, _)| file.starts_with(&path))
-            .map(|(file, entry)| (file.clone(), entry.text.clone()))
-            .collect::<Vec<_>>();
-        self.load_mobile(
+        let target = path.clone();
+        self.edit_mobile(
             window,
             cx,
-            move |provider| {
-                mobile_storage::trash(provider, &files, &linked, &path, &expected)?;
-                Ok(path)
-            },
-            move |view, path, window, cx| {
+            move |vault| vault.trash_item(&target, folder),
+            move |view, (), window, cx| {
                 let location = view.phone().library.current.clone();
                 let deleted = |doc: &Path| doc.starts_with(&path);
                 let keep = |location: &Location| match location {
@@ -232,11 +160,9 @@ impl Workspace {
                 if leaving {
                     view.leave_mobile_document(window, cx);
                 }
-                view.vault.as_mut().unwrap().forget_trashed(&path, folder);
                 view.remove_trashed_history(&path);
                 view.save_session();
                 view.publish_mobile_history(None, cx);
-                view.close_form(window, cx);
                 let phone = view.phone_mut();
                 phone.forward.retain(keep);
                 phone.library.trail.retain(keep);
@@ -277,32 +203,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if matches!(form, Form::CategoryDescription | Form::CategoryFact) {
-            if let Some(folder) = self.mobile_wiki_directory().map(Path::to_owned) {
-                let mut category = self
-                    .vault
-                    .as_ref()
-                    .unwrap()
-                    .wiki_category(&folder)
-                    .cloned()
-                    .unwrap_or_default();
-                match Self::edit_category(&mut category, form, input) {
-                    Ok(words) => self.save_mobile_category(folder, category, words, window, cx),
-                    Err(error) => self.set_status(error, cx),
-                }
-            }
-            return true;
-        }
         let name = input.to_owned();
         if let Form::DeleteVaultItem { folder, .. } = form {
             if let Some(path) = self.pending_document.clone() {
-                self.go_mobile(
-                    Destination::Change(Box::new(move |view, window, cx| {
-                        view.trash_mobile_item(path, folder, window, cx);
-                    })),
-                    window,
-                    cx,
-                );
+                self.trash_mobile_item(path, folder, window, cx);
             }
             return true;
         }
@@ -336,31 +240,19 @@ impl Workspace {
                     },
                 );
             }
-            Form::ConvertExport => {
-                self.change_mobile_book(window, cx, |vault, path| vault.convert_export(path))
-            }
-            Form::DuplicateManuscript => self.edit_mobile(
-                window,
-                cx,
-                move |vault| vault.duplicate_manuscript(&path, &name),
-                Self::follow_mobile,
-            ),
-            Form::RenameDocument
-            | Form::OutlineTitle(_)
+            Form::OutlineTitle(_)
             | Form::OutlineAdd(_)
             | Form::OutlineAfter(_)
             | Form::OutlineNote(_) => {
-                let target = match form {
-                    Form::RenameDocument => self.pending_document.clone(),
-                    Form::OutlineTitle(row) => {
-                        let outline = Outline::read(self.vault.as_ref().unwrap(), &path);
-                        outline
-                            .rows
-                            .get(row)
-                            .and_then(|item| item.chapters.first())
-                            .cloned()
-                    }
-                    _ => None,
+                let target = if let Form::OutlineTitle(row) = form {
+                    let outline = Outline::read(self.vault.as_ref().unwrap(), &path);
+                    outline
+                        .rows
+                        .get(row)
+                        .and_then(|item| item.chapters.first())
+                        .cloned()
+                } else {
+                    None
                 };
                 if let Some(target) = target {
                     self.edit_mobile(

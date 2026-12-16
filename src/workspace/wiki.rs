@@ -703,7 +703,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let text = self.form_input.read(cx).text().to_owned();
-        match self.submit_wiki_field(slot, Form::CategoryDescription, &text, cx) {
+        let result = (|| -> Result<()> {
+            let folder = self
+                .wiki_context(slot)
+                .context("Open a wiki category")?
+                .0
+                .to_owned();
+            let vault = self.vault.as_mut().unwrap();
+            let mut category = vault.wiki_category(&folder).cloned().unwrap_or_default();
+            let word_delta = Self::edit_category(&mut category, Form::CategoryDescription, &text)?;
+            vault.save_wiki_category(&folder, category)?;
+            self.record_vault_work(word_delta, cx);
+            Ok(())
+        })();
+        match result {
             Ok(()) => {
                 self.form_error = None;
                 true
@@ -747,56 +760,73 @@ impl Workspace {
         slot: usize,
         form: Form,
         input: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<()> {
+    ) {
         if matches!(form, Form::CategoryDescription | Form::CategoryFact) {
-            let folder = self
-                .wiki_context(slot)
-                .context("Open a wiki category")?
-                .0
+            let folder = match self.wiki_context(slot).context("Open a wiki category") {
+                Ok((folder, _)) => folder.to_owned(),
+                Err(error) => return self.set_status(error, cx),
+            };
+            let input = input.to_owned();
+            self.mutate_vault(
+                window,
+                cx,
+                move |vault| {
+                    let mut category = vault.wiki_category(&folder).cloned().unwrap_or_default();
+                    let word_delta = Self::edit_category(&mut category, form, &input)?;
+                    vault.save_wiki_category(&folder, category)?;
+                    Ok(word_delta)
+                },
+                |view, word_delta, window, cx| {
+                    view.record_vault_work(word_delta, cx);
+                    view.close_form(window, cx);
+                },
+            );
+            return;
+        }
+        let result = (|| -> Result<()> {
+            let path = self.panes[slot]
+                .document()
+                .context("Open a wiki entry")?
                 .to_owned();
+            ensure!(self.save_pane(slot, cx), "Save pending edits first");
             let vault = self.vault.as_mut().unwrap();
-            let mut category = vault.wiki_category(&folder).cloned().unwrap_or_default();
-            let word_delta = Self::edit_category(&mut category, form, input)?;
-            vault.save_wiki_category(&folder, category)?;
-            self.record_vault_work(word_delta, cx);
-            return Ok(());
-        }
-        let path = self.panes[slot]
-            .document()
-            .context("Open a wiki entry")?
-            .to_owned();
-        ensure!(self.save_pane(slot, cx), "Save pending edits first");
-        let vault = self.vault.as_mut().unwrap();
-        match form {
-            Form::WikiTags => vault.set_metadata(&path, false, input)?,
-            Form::WikiAlias(index) => {
-                ensure!(
-                    !input.is_empty() && !input.contains(','),
-                    "Enter one alias at a time"
-                );
-                let mut aliases: Vec<_> = vault.aliases(&path).collect();
-                ensure!(
-                    !aliases
-                        .iter()
-                        .enumerate()
-                        .any(|(position, alias)| Some(position) != index
-                            && alias.eq_ignore_ascii_case(input)),
-                    "That alias already exists"
-                );
-                if let Some(index) = index {
-                    *aliases.get_mut(index).context("The alias has changed")? = input.to_owned();
-                } else {
-                    aliases.push(input.to_owned());
+            match form {
+                Form::WikiTags => vault.set_metadata(&path, false, input)?,
+                Form::WikiAlias(index) => {
+                    ensure!(
+                        !input.is_empty() && !input.contains(','),
+                        "Enter one alias at a time"
+                    );
+                    let mut aliases: Vec<_> = vault.aliases(&path).collect();
+                    ensure!(
+                        !aliases
+                            .iter()
+                            .enumerate()
+                            .any(|(position, alias)| Some(position) != index
+                                && alias.eq_ignore_ascii_case(input)),
+                        "That alias already exists"
+                    );
+                    if let Some(index) = index {
+                        *aliases.get_mut(index).context("The alias has changed")? =
+                            input.to_owned();
+                    } else {
+                        aliases.push(input.to_owned());
+                    }
+                    vault.set_metadata(&path, true, &aliases.join(", "))?;
                 }
-                vault.set_metadata(&path, true, &aliases.join(", "))?;
+                Form::WikiFact(index) => vault.set_wiki_fact(&path, index, Some(input))?,
+                _ => unreachable!(),
             }
-            Form::WikiFact(index) => vault.set_wiki_fact(&path, index, Some(input))?,
-            _ => unreachable!(),
+            self.sync_renamed_editor(&path, cx);
+            self.sync_mobile(cx);
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.close_form(window, cx),
+            Err(error) => self.set_status(error, cx),
         }
-        self.sync_renamed_editor(&path, cx);
-        self.sync_mobile(cx);
-        Ok(())
     }
 
     pub(super) fn remove_category_fact(
@@ -806,19 +836,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let vault = self.vault.as_mut().unwrap();
-        let Some(mut category) = vault.wiki_category(folder).cloned() else {
+        let Some(mut category) = self
+            .vault
+            .as_ref()
+            .and_then(|vault| vault.wiki_category(folder))
+            .cloned()
+        else {
             return;
         };
         if index < category.facts.len() {
             category.facts.remove(index);
-            if self.mobile.is_some() {
-                return self.save_mobile_category(folder.to_owned(), category, 0, window, cx);
-            }
-            if let Err(error) = vault.save_wiki_category(folder, category) {
-                self.set_status(error, cx);
-            }
-            cx.notify();
+            let folder = folder.to_owned();
+            self.mutate_vault(
+                window,
+                cx,
+                move |vault| vault.save_wiki_category(&folder, category),
+                |_, (), _, cx| cx.notify(),
+            );
         }
     }
 
@@ -864,7 +898,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> gpui::Div {
         let colors = &cx.theme().colors;
-        let touch = self.mobile.is_some();
+        let touch = self.touch_ui();
         let size = if touch {
             ControlSize::Lg
         } else {
@@ -1130,7 +1164,7 @@ impl Workspace {
         let expected = self
             .vault
             .as_ref()
-            .and_then(|vault| vault.wiki_cover(&path));
+            .and_then(|vault| vault.wiki_cover_path(&path));
         self.pick_image(
             "Choose a wiki cover image",
             window,
@@ -1146,22 +1180,26 @@ impl Workspace {
                         "Save pending edits before changing the cover"
                     );
                 }
-                if view.mobile.is_some() {
-                    view.change_mobile_book(window, cx, move |vault, page| {
-                        vault.set_wiki_cover(page, image.format.extension(), &image.bytes)
-                    });
-                    return Ok(());
-                }
-                let vault = view.vault.as_mut().unwrap();
-                ensure!(
-                    vault.wiki_cover(&path) == expected,
-                    "The cover changed while the picker was open"
+                let target = path.clone();
+                view.mutate_vault(
+                    window,
+                    cx,
+                    move |vault| {
+                        ensure!(
+                            vault.wiki_cover_path(&target) == expected,
+                            "The cover changed while the picker was open"
+                        );
+                        vault.set_wiki_cover(&target, image.format.extension(), &image.bytes)
+                    },
+                    move |view, (), window, cx| {
+                        view.sync_renamed_editor(&path, cx);
+                        if view.mobile.is_none()
+                            && view.panes[slot].document() == Some(path.as_path())
+                        {
+                            view.focus_pane(slot, window, cx);
+                        }
+                    },
                 );
-                vault.set_wiki_cover(&path, image.format.extension(), &image.bytes)?;
-                view.sync_renamed_editor(&path, cx);
-                if view.panes[slot].document() == Some(path.as_path()) {
-                    view.focus_pane(slot, window, cx);
-                }
                 Ok(())
             },
         );
@@ -1195,7 +1233,7 @@ impl Workspace {
         label: impl IntoElement,
         cx: &Context<Self>,
     ) -> gpui::Div {
-        if self.mobile.is_none() && self.form == Some((slot, form)) {
+        if self.platform().inline_forms && self.form == Some((slot, form)) {
             return div()
                 .w_full()
                 .min_w_0()
@@ -1205,11 +1243,11 @@ impl Workspace {
                 .child(self.wiki_inline_input(slot, form, cx));
         }
         let direct_click =
-            self.mobile.is_some() || matches!(form, Form::WikiFact(_) | Form::CategoryDescription);
+            self.touch_ui() || matches!(form, Form::WikiFact(_) | Form::CategoryDescription);
         div().child(
             div()
                 .id(format!("wiki-editable-{form:?}"))
-                .when(self.mobile.is_some(), |field| field.min_h(px(44.)).py_2())
+                .when(self.touch_ui(), |field| field.min_h(px(44.)).py_2())
                 .debug_selector(move || format!("wiki-editable-{form:?}"))
                 .cursor_text()
                 .child(label)
@@ -1230,7 +1268,7 @@ impl Workspace {
         label: &'static str,
         cx: &Context<Self>,
     ) -> gpui::Div {
-        if self.mobile.is_none() && self.form == Some((slot, form)) {
+        if self.platform().inline_forms && self.form == Some((slot, form)) {
             return div()
                 .w_full()
                 .min_w_0()
@@ -1244,7 +1282,7 @@ impl Workspace {
                 cx,
                 move |view, window, cx| view.show_form(slot, form, window, cx),
             )
-            .when(self.mobile.is_some(), |button| button.size(ControlSize::Lg)),
+            .when(self.touch_ui(), |button| button.size(ControlSize::Lg)),
         )
     }
 }

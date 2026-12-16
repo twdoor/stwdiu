@@ -1,56 +1,28 @@
 use super::*;
 
-struct FileWrite {
-    path: PathBuf,
-    before: Option<String>,
-    after: String,
-    permissions: Option<fs::Permissions>,
-}
-
-struct FileRemoval {
-    path: PathBuf,
-    text: String,
-    permissions: fs::Permissions,
-}
-
 impl Vault {
     pub fn trash_item(&mut self, path: &Path, folder: bool) -> Result<()> {
-        let source = if folder {
-            ensure!(
-                !path.as_os_str().is_empty() && self.folders.contains(path),
-                "Choose a folder inside the vault"
-            );
-            let source = self.safe_file(path, false)?;
-            ensure!(
-                fs::symlink_metadata(&source)?.is_dir(),
-                "The original is no longer a folder"
-            );
-            for (file, entry) in self
-                .entries
-                .iter()
-                .filter(|(file, _)| file.starts_with(path))
-            {
-                self.unchanged_file(file, &entry.text)?;
-            }
-            source
-        } else {
-            let entry = self
-                .entries
-                .get(path)
-                .context("The file is no longer indexed")?;
-            self.unchanged_file(path, &entry.text)?
-        };
-        let placeholder = self.safe_file(Path::new(".twome/trash/placeholder"), true)?;
-        let trash = tempfile::Builder::new()
-            .prefix("deleted-")
-            .tempdir_in(placeholder.parent().context("Missing trash directory")?)?;
-        let destination = trash.path().join(path);
-        fs::create_dir_all(destination.parent().context("Missing file folder")?)?;
-        fs::rename(&source, &destination)
-            .with_context(|| format!("Move {} to vault trash", path.display()))?;
-        let _ = trash.keep();
-        self.forget_trashed(path, folder);
-        Ok(())
+        self.run(|this| {
+            let expected = if folder {
+                ensure!(
+                    !path.as_os_str().is_empty() && this.folders.contains(path),
+                    "Choose a folder inside the vault"
+                );
+                this.entries
+                    .iter()
+                    .filter(|(file, _)| file.starts_with(path))
+                    .map(|(file, entry)| (file.clone(), entry.text.clone()))
+                    .collect()
+            } else {
+                let entry = this
+                    .entries
+                    .get(path)
+                    .context("The file is no longer indexed")?;
+                vec![(path.to_owned(), entry.text.clone())]
+            };
+            this.record_trash(path.to_owned(), folder, expected);
+            Ok(())
+        })
     }
 
     pub(crate) fn forget_trashed(&mut self, path: &Path, folder: bool) {
@@ -68,16 +40,16 @@ impl Vault {
     }
 
     pub fn create_folder(&mut self, name: &str) -> Result<PathBuf> {
-        let path = visible_path(name)?.to_owned();
-        let absolute = self.safe_file(&path, true)?;
-        fs::create_dir(&absolute).with_context(|| format!("Create {}", absolute.display()))?;
-        for folder in path.ancestors() {
-            self.folders.insert(folder.to_owned());
-            if wiki_root(folder).is_some() && folder != Path::new("Wikis") {
-                self.wiki_folders.insert(folder.to_owned());
-            }
-        }
-        Ok(path)
+        self.run(|this| {
+            let path = visible_path(name)?.to_owned();
+            ensure!(
+                !this.folders.contains(&path) && !this.entries.contains_key(&path),
+                "{} already exists",
+                path.display()
+            );
+            this.record_folder(path.clone(), true);
+            Ok(path)
+        })
     }
 
     pub fn move_files(
@@ -85,189 +57,167 @@ impl Vault {
         paths: &BTreeSet<PathBuf>,
         folder: &Path,
     ) -> Result<BTreeMap<PathBuf, PathBuf>> {
-        ensure!(!paths.is_empty(), "Select at least one file");
-        ensure!(
-            self.folders.contains(folder),
-            "Choose an existing vault folder"
-        );
-        // Validate the folder itself, including all ancestors.
-        self.safe_file(&folder.join("placeholder"), false)?;
-        let mut moves = BTreeMap::new();
-        let mut destinations = HashSet::new();
-        let mut removals = Vec::new();
-        for path in paths {
-            let entry = self
+        self.run(|this| {
+            ensure!(!paths.is_empty(), "Select at least one file");
+            ensure!(
+                this.folders.contains(folder),
+                "Choose an existing vault folder"
+            );
+            let mut moves = BTreeMap::new();
+            let mut destinations = HashSet::new();
+            for path in paths {
+                let entry = this
+                    .entries
+                    .get(path)
+                    .context("A selected file is missing")?;
+                ensure!(
+                    !this.is_export(path) && !this.exported_copies.contains(path),
+                    "Convert exported manuscripts before moving them"
+                );
+                let destination = folder.join(path.file_name().context("Missing file name")?);
+                if destination == *path {
+                    continue;
+                }
+                ensure!(
+                    wiki_root(folder).is_none() || entry.kind == Kind::Wiki,
+                    "Only wiki entries can move into wiki folders"
+                );
+                ensure!(
+                    destinations.insert(destination.clone())
+                        && !this.entries.contains_key(&destination)
+                        && !this.folders.contains(&destination),
+                    "{} already exists",
+                    destination.display()
+                );
+                moves.insert(path.clone(), destination);
+            }
+            if moves.is_empty() {
+                return Ok(moves);
+            }
+
+            // Snapshot legacy manuscript order before any outline or chapter paths change.
+            let mut before = this.clone();
+            let affected: Vec<_> = this
                 .entries
-                .get(path)
-                .context("A selected file is missing")?;
-            ensure!(
-                !self.is_export(path) && !self.exported_copies.contains(path),
-                "Convert exported manuscripts before moving them"
-            );
-            let destination = folder.join(path.file_name().context("Missing file name")?);
-            if destination == *path {
-                continue;
+                .iter()
+                .filter(|(path, entry)| {
+                    entry.kind == Kind::Manuscript
+                        && !this.is_export(path)
+                        && (moves.contains_key(*path)
+                            || this
+                                .outlines(path)
+                                .iter()
+                                .any(|outline| moves.contains_key(outline))
+                            || this.chapters(path).iter().any(|chapter| {
+                                chapter
+                                    .path
+                                    .as_ref()
+                                    .is_some_and(|chapter| moves.contains_key(chapter))
+                            }))
+                })
+                .map(|(path, _)| path.clone())
+                .collect();
+            for path in affected {
+                before.stage_chapter_list(&path)?;
             }
-            ensure!(
-                wiki_root(folder).is_none() || entry.kind == Kind::Wiki,
-                "Only wiki entries can move into wiki folders"
-            );
-            let absolute = self.safe_file(&destination, false)?;
-            ensure!(
-                destinations.insert(destination.clone()) && !absolute.try_exists()?,
-                "{} already exists",
-                destination.display()
-            );
-            let original = self.unchanged_file(path, &entry.text)?;
-            removals.push(FileRemoval {
-                permissions: fs::symlink_metadata(&original)?.permissions(),
-                path: original,
-                text: entry.text.clone(),
-            });
-            moves.insert(path.clone(), destination);
-        }
-        if moves.is_empty() {
-            return Ok(moves);
-        }
 
-        // Snapshot legacy manuscript order before any outline or chapter paths change.
-        let mut before = self.clone();
-        let affected: Vec<_> = self
-            .entries
-            .iter()
-            .filter(|(path, entry)| {
-                entry.kind == Kind::Manuscript
-                    && !self.is_export(path)
-                    && (moves.contains_key(*path)
-                        || self
-                            .outlines(path)
-                            .iter()
-                            .any(|outline| moves.contains_key(outline))
-                        || self.chapters(path).iter().any(|chapter| {
-                            chapter
-                                .path
-                                .as_ref()
-                                .is_some_and(|chapter| moves.contains_key(chapter))
-                        }))
-            })
-            .map(|(path, _)| path.clone())
-            .collect();
-        for path in affected {
-            before.stage_chapter_list(&path)?;
-        }
+            let mut after = before.clone();
+            for (old, new) in &moves {
+                let entry = after.entries.remove(old).unwrap();
+                after.entries.insert(new.clone(), entry);
+            }
+            after.index_wiki();
 
-        let mut after = before.clone();
-        for (old, new) in &moves {
-            let entry = after.entries.remove(old).unwrap();
-            after.entries.insert(new.clone(), entry);
-        }
-        after.index_wiki();
-
-        let mut writes = Vec::new();
-        for (path, entry) in &before.entries {
-            let destination = moves.get(path).unwrap_or(path);
-            let mut updated = before.relocate_links(path, destination, &after, &moves);
-            let updated = if path != destination {
-                before.remember_snapshots(path, &mut updated);
-                entry.kind.preserve_at(destination, updated)
-            } else {
-                updated
-            };
-            let original = &self.entries[path].text;
-            if path != destination || updated != *original {
-                let permissions = if path != destination {
-                    let old = self.safe_file(path, false)?;
-                    Some(fs::symlink_metadata(old)?.permissions())
+            let mut updates: Vec<(PathBuf, Option<PathBuf>, String)> = Vec::new();
+            for (path, entry) in &before.entries {
+                let destination = moves.get(path).unwrap_or(path);
+                let mut updated = before.relocate_links(path, destination, &after, &moves);
+                let updated = if path != destination {
+                    before.remember_snapshots(path, &mut updated);
+                    entry.kind.preserve_at(destination, updated)
                 } else {
-                    self.unchanged_file(path, original)?;
-                    None
+                    updated
                 };
-                writes.push(FileWrite {
-                    path: self.safe_file(destination, false)?,
-                    before: (path == destination).then(|| original.clone()),
-                    after: updated.clone(),
-                    permissions,
-                });
-                after.index_entry(destination.clone(), updated);
-            }
-        }
-        for export in after.exports.values_mut() {
-            for source in &mut export.sources {
-                if let Some(new) = moves.get(source) {
-                    source.clone_from(new);
+                let original = &this.entries[path].text;
+                if path != destination || updated != *original {
+                    let from = (path != destination).then(|| path.clone());
+                    updates.push((destination.clone(), from, updated.clone()));
+                    after.index_entry(destination.clone(), updated);
                 }
             }
-            if let Some(outline) = &mut export.outline
-                && let Some(new) = moves.get(outline)
-            {
-                outline.clone_from(new);
+            for (destination, from, updated) in updates {
+                if let Some(src) = from {
+                    this.record_permissions_from(destination.clone(), src);
+                }
+                this.record_entry(destination, updated);
             }
-        }
-        after.index_wiki();
-        commit_files(&writes, &removals)?;
-        *self = after;
-        Ok(moves)
+            for old in moves.keys() {
+                this.record_remove_entry(old);
+            }
+            this.reindex_wiki_recorded();
+            this.reindex_exports_recorded();
+            Ok(moves)
+        })
     }
 
     pub fn duplicate_manuscript(&mut self, book: &Path, name: &str) -> Result<PathBuf> {
-        ensure!(
-            self.entries
-                .get(book)
-                .is_some_and(|entry| entry.kind == Kind::Manuscript),
-            "Open a manuscript first"
-        );
-        ensure!(
-            !self.is_export(book),
-            "Convert the manuscript to chapter links first"
-        );
-        let name = visible_path(name)?;
-        ensure!(name.components().count() == 1, "Enter one draft name");
-        let parent = book.parent().unwrap_or(Path::new(""));
-        let folder = parent.join(name);
-        let draft = append_md(&folder);
-        let absolute = self.safe_file(&draft, false)?;
-        ensure!(
-            !absolute.try_exists()?,
-            "{} already exists",
-            draft.display()
-        );
-        let mut before = self.clone();
-        before.stage_chapter_list(book)?;
-        let mut copies = BTreeMap::from([(book.to_owned(), draft.clone())]);
-        // A new draft must not make existing short wikilinks ambiguous.
-        let mut names: HashSet<_> = self
-            .entries
-            .iter()
-            .flat_map(|(path, entry)| [file_title(path).to_lowercase(), entry.title.to_lowercase()])
-            .collect();
-        names.insert(file_title(&draft).to_lowercase());
-        let draft_title = file_title(&draft);
-        for chapter in before.explicit_chapters(book) {
-            let Some(path) = chapter.path else { continue };
-            if copies.contains_key(&path) {
-                continue;
-            }
-            let title = format!("{} - {draft_title}", file_title(&path));
-            let mut filename = title.clone();
-            let mut suffix = 2;
-            while !names.insert(filename.to_lowercase()) {
-                filename = format!("{title} - {suffix}");
-                suffix += 1;
-            }
-            copies.insert(path, folder.join(append_md(Path::new(&filename))));
-        }
-        let mut after = self.clone();
-        for (old, new) in &copies {
-            self.unchanged_file(old, &self.entries[old].text)?;
-            after
+        self.run(|this| {
+            ensure!(
+                this.entries
+                    .get(book)
+                    .is_some_and(|entry| entry.kind == Kind::Manuscript),
+                "Open a manuscript first"
+            );
+            ensure!(
+                !this.is_export(book),
+                "Convert the manuscript to chapter links first"
+            );
+            let name = visible_path(name)?;
+            ensure!(name.components().count() == 1, "Enter one draft name");
+            let parent = book.parent().unwrap_or(Path::new(""));
+            let folder = parent.join(name);
+            let draft = append_md(&folder);
+            ensure!(
+                !this.entries.contains_key(&draft) && !this.folders.contains(&folder),
+                "{} already exists",
+                draft.display()
+            );
+            let mut before = this.clone();
+            before.stage_chapter_list(book)?;
+            let mut copies = BTreeMap::from([(book.to_owned(), draft.clone())]);
+            // A new draft must not make existing short wikilinks ambiguous.
+            let mut names: HashSet<_> = this
                 .entries
-                .insert(new.clone(), before.entries[old].clone());
-        }
+                .iter()
+                .flat_map(|(path, entry)| {
+                    [file_title(path).to_lowercase(), entry.title.to_lowercase()]
+                })
+                .collect();
+            names.insert(file_title(&draft).to_lowercase());
+            let draft_title = file_title(&draft);
+            for chapter in before.explicit_chapters(book) {
+                let Some(path) = chapter.path else { continue };
+                if copies.contains_key(&path) {
+                    continue;
+                }
+                let title = format!("{} - {draft_title}", file_title(&path));
+                let mut filename = title.clone();
+                let mut suffix = 2;
+                while !names.insert(filename.to_lowercase()) {
+                    filename = format!("{title} - {suffix}");
+                    suffix += 1;
+                }
+                copies.insert(path, folder.join(append_md(Path::new(&filename))));
+            }
+            let mut after = this.clone();
+            for (old, new) in &copies {
+                this.record_verify(old.clone(), this.entries[old].text.clone());
+                after
+                    .entries
+                    .insert(new.clone(), before.entries[old].clone());
+            }
 
-        let absolute_folder = self.safe_file(&folder, false)?;
-        fs::create_dir(&absolute_folder).with_context(|| format!("Create {}", folder.display()))?;
-        let result = (|| {
-            let mut writes = Vec::new();
+            let mut new_entries = Vec::new();
             for (old, new) in &copies {
                 let mut text = before.relocate_links(old, new, &after, &copies);
                 if old == book {
@@ -282,37 +232,28 @@ impl Vault {
                     text = with_document_title(&text, &before.entries[old].title);
                 }
                 let text = before.entries[old].kind.preserve_at(new, text);
-                writes.push(FileWrite {
-                    path: self.safe_file(new, false)?,
-                    before: None,
-                    after: text.clone(),
-                    permissions: None,
-                });
+                new_entries.push((new.clone(), text.clone()));
                 after.index_entry(new.clone(), text);
             }
             // Persist legacy row IDs and retain any short link affected by the new manuscript name.
+            let mut updated_existing = Vec::new();
             for (path, entry) in &before.entries {
-                let original = &self.entries[path].text;
+                let original = &this.entries[path].text;
                 let updated = before.relocate_links(path, path, &after, &BTreeMap::new());
                 if entry.text != *original || updated != *original {
-                    writes.push(FileWrite {
-                        path: self.unchanged_file(path, original)?,
-                        before: Some(original.clone()),
-                        after: updated.clone(),
-                        permissions: None,
-                    });
+                    updated_existing.push((path.clone(), updated.clone()));
                     after.index_entry(path.clone(), updated);
                 }
             }
-            commit_files(&writes, &[])
-        })();
-        if let Err(error) = result {
-            let _ = fs::remove_dir(absolute_folder);
-            return Err(error);
-        }
-        after.folders.insert(folder);
-        *self = after;
-        Ok(draft)
+            this.record_folder(folder, false);
+            for (new, text) in new_entries {
+                this.record_entry(new, text);
+            }
+            for (path, updated) in updated_existing {
+                this.record_entry(path, updated);
+            }
+            Ok(draft)
+        })
     }
 
     fn relocate_links(
@@ -460,62 +401,6 @@ fn markdown_link_label(raw: &str) -> Option<&str> {
         }
     }
     None
-}
-
-fn commit_files(writes: &[FileWrite], removals: &[FileRemoval]) -> Result<()> {
-    let mut written = 0;
-    let mut removed = 0;
-    let result = (|| {
-        for write in writes {
-            write_file(
-                &write.path,
-                &write.after,
-                write.before.as_deref(),
-                write.permissions.as_ref(),
-            )?;
-            written += 1;
-        }
-        for file in removals {
-            remove_unchanged(&file.path, &file.text)?;
-            removed += 1;
-        }
-        Ok::<(), anyhow::Error>(())
-    })();
-    let Err(error) = result else { return Ok(()) };
-    let mut rollback_errors = Vec::new();
-    for file in &removals[..removed] {
-        if let Err(error) = write_file(&file.path, &file.text, None, Some(&file.permissions)) {
-            rollback_errors.push(error.to_string());
-        }
-    }
-    // Preserve the new copy if its original location couldn't be restored.
-    if rollback_errors.is_empty() {
-        for write in writes[..written].iter().rev() {
-            let restored = if let Some(before) = &write.before {
-                atomic_write(&write.path, before, Some(&write.after))
-            } else {
-                remove_unchanged(&write.path, &write.after)
-            };
-            if let Err(error) = restored {
-                rollback_errors.push(error.to_string());
-            }
-        }
-    }
-    ensure!(
-        rollback_errors.is_empty(),
-        "{error:#}. Rollback was incomplete: {}",
-        rollback_errors.join(", ")
-    );
-    Err(error)
-}
-
-fn remove_unchanged(path: &Path, expected: &str) -> Result<()> {
-    ensure!(
-        fs::symlink_metadata(path)?.is_file() && fs::read_to_string(path)? == expected,
-        "{} changed outside Twome",
-        path.display()
-    );
-    fs::remove_file(path).with_context(|| format!("Remove {}", path.display()))
 }
 
 #[cfg(test)]

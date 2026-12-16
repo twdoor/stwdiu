@@ -910,20 +910,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        if self.linked_mobile() {
-            let path = path.to_owned();
-            self.edit_mobile(
-                window,
-                cx,
-                move |vault| vault.save_editor_text(&path, source),
-                |_, _, _, _| {},
-            );
-        } else {
-            self.vault
-                .as_mut()
-                .context("Open a vault first")?
-                .save_editor_text(path, source)?;
-        }
+        let path = path.to_owned();
+        self.mutate_vault(
+            window,
+            cx,
+            move |vault| vault.save_editor_text(&path, source),
+            |_, (), _, _| {},
+        );
         Ok(())
     }
 

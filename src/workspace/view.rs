@@ -1330,41 +1330,7 @@ impl Workspace {
         }
         let colors = &cx.theme().colors;
         let creation = form.creation();
-        let title = match form {
-            Form::Folder => "Open a vault".to_owned(),
-            Form::NewVault => "Create a vault".to_owned(),
-            Form::DailyGoal => "Daily word goal".to_owned(),
-            Form::Files => "Files".to_owned(),
-            Form::NewFolder => "New folder".to_owned(),
-            Form::MoveFiles => "Move to folder".to_owned(),
-            Form::DuplicateManuscript => "Duplicate manuscript with chapters".to_owned(),
-            Form::RelinkChapter(_) => "Replace missing chapter link".to_owned(),
-            Form::AssignOutlineRow(_) => "Assign outline row".to_owned(),
-            Form::New(key) => self.templates.get(key).action_label("Create"),
-            Form::NewWiki => "Create wiki".to_owned(),
-            Form::NewCategory => "Create category".to_owned(),
-            Form::NewChapter | Form::NewOutlineChapter(_) => "Create chapter".to_owned(),
-            Form::Contents => "Chapters".to_owned(),
-            Form::LinkOutline => if self.panes[slot].document().is_some_and(|path| {
-                self.vault
-                    .as_ref()
-                    .is_some_and(|vault| vault.entries[path].kind == Kind::Outline)
-            }) {
-                "Link a manuscript"
-            } else {
-                "Link an outline"
-            }
-            .to_owned(),
-            Form::Attach(_) => "Attach an existing chapter".to_owned(),
-            Form::InsertLink => "Insert a link".to_owned(),
-            Form::Settings => "Settings".to_owned(),
-            Form::OutlineDelete(_) => "Remove outline section?".to_owned(),
-            Form::DeleteVaultItem { folder: true, .. } => "Delete folder?".to_owned(),
-            Form::DeleteVaultItem { .. } => "Delete file?".to_owned(),
-            Form::ConvertExport => "Convert exported manuscript".to_owned(),
-            Form::ImageAlt => "Edit image alt text".to_owned(),
-            _ => unreachable!("outline fields render in their rows"),
-        };
+        let spec = self.form_spec(slot, form);
         let picker = form.picks_document();
         let settings = form == Form::Settings;
         let choice = matches!(form, Form::Files | Form::AssignOutlineRow(_));
@@ -1382,26 +1348,11 @@ impl Workspace {
                 cx,
             )),
             Form::MoveFiles => body.child(Field::new(&self.form_input)).child(self.folder_choices(cx)),
-            Form::DailyGoal => body.child(Field::new(&self.form_input)).child(
-                div().text_color(colors.fg_muted).child(
-                    "Press Enter to save. Leave the field blank to clear the goal.",
-                ),
-            ),
-            Form::ConvertExport => body.child(div().text_color(colors.fg_muted).child(
-                "Replace the compiled export with links to the original chapters. The numbered export files stay on disk.",
-            )),
-            Form::OutlineDelete(_) => body.child(div().text_color(colors.fg_muted).child(
-                super::outline_view::REMOVE_SECTION,
-            )),
-            Form::DeleteVaultItem { folder, .. } => body
+            Form::DeleteVaultItem { .. } => body
                 .child(self.pending_document.as_ref().map_or_else(String::new, |path| path.display().to_string()))
-                .child(div().text_color(colors.fg_muted).child(
-                    if folder {
-                        "This folder and everything in it will move to .twome/trash. Links to its files may stop working."
-                    } else {
-                        "The file will move to .twome/trash in this vault. Links to the file may stop working."
-                    },
-                )),
+                .children(spec.description.as_ref().map(|text| div().text_color(colors.fg_muted).child(text.clone()))),
+            _ if spec.confirm_only => body
+                .children(spec.description.as_ref().map(|text| div().text_color(colors.fg_muted).child(text.clone()))),
             _ if form.file_creation() => body.pt_1().child(
                 ScrollArea::new("creation-body")
                     .vertical()
@@ -1409,10 +1360,17 @@ impl Workspace {
                     .child(self.creation_body(form, false, cx)),
             ),
             _ => body
-                .when(form == Form::LinkOutline, |body| body.child(
-                    div().text_color(colors.fg_muted).child("Chapters attached to this outline will be added to the manuscript.")
-                ))
+                .when(form == Form::LinkOutline, |body| {
+                    body.children(spec.description.as_ref().map(|text| {
+                        div().text_color(colors.fg_muted).child(text.clone())
+                    }))
+                })
                 .child(Field::new(&self.form_input))
+                .when(form != Form::LinkOutline, |body| {
+                    body.children(spec.description.as_ref().map(|text| {
+                        div().text_color(colors.fg_muted).child(text.clone())
+                    }))
+                })
                 .when(picker, |body| body.child(self.picker_results(slot, form, window, cx))),
         };
         div()
@@ -1458,7 +1416,7 @@ impl Workspace {
                                 _ => div()
                                     .text_size(px(16.))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(title),
+                                    .child(spec.title),
                             })
                             .child(
                                 row()
@@ -1526,44 +1484,29 @@ impl Workspace {
                                         )
                                     })
                                     .child(
-                                        Button::new(
-                                            "submit-popup",
-                                            match form {
-                                                Form::Folder => "Open",
-                                                Form::NewVault => "Create vault",
-                                                Form::ConvertExport => "Convert",
-                                                Form::ImageAlt => "Save",
-                                                Form::MoveFiles => "Move",
-                                                Form::DuplicateManuscript => "Duplicate",
-                                                Form::OutlineDelete(_) => "Remove",
-                                                Form::DeleteVaultItem { folder: true, .. } => {
-                                                    "Delete folder"
-                                                }
-                                                Form::DeleteVaultItem { .. } => "Delete file",
-                                                _ => "Create",
-                                            },
-                                        )
-                                        .disabled(
-                                            form == Form::NewVault
-                                                && (self
-                                                    .form_input
-                                                    .read(cx)
-                                                    .text()
-                                                    .trim()
-                                                    .is_empty()
-                                                    || self.creation_fields.destination.is_none()),
-                                        )
-                                        .variant(if matches!(form, Form::DeleteVaultItem { .. }) {
-                                            ButtonVariant::Danger
-                                        } else {
-                                            ButtonVariant::Primary
-                                        })
-                                        .size(ControlSize::Sm)
-                                        .on_click(
-                                            cx.listener(|view, _, window, cx| {
+                                        Button::new("submit-popup", spec.submit_label)
+                                            .disabled(
+                                                form == Form::NewVault
+                                                    && (self
+                                                        .form_input
+                                                        .read(cx)
+                                                        .text()
+                                                        .trim()
+                                                        .is_empty()
+                                                        || self
+                                                            .creation_fields
+                                                            .destination
+                                                            .is_none()),
+                                            )
+                                            .variant(if spec.danger {
+                                                ButtonVariant::Danger
+                                            } else {
+                                                ButtonVariant::Primary
+                                            })
+                                            .size(ControlSize::Sm)
+                                            .on_click(cx.listener(|view, _, window, cx| {
                                                 view.submit_form(window, cx)
-                                            }),
-                                        ),
+                                            })),
                                     ),
                             )
                         },
@@ -1596,7 +1539,7 @@ impl Workspace {
             .role(gpui::Role::ListBox)
             .aria_label("Matching documents")
             .when_else(
-                self.mobile.is_some(),
+                self.platform().sheet_forms,
                 |list| list.flex_1().min_h_0(),
                 |list| {
                     list.max_h(px(
@@ -1625,7 +1568,7 @@ impl Workspace {
                     cx,
                 )
                 .role(gpui::Role::ListBoxOption)
-                .when(self.mobile.is_some(), |row| row.min_h(px(52.)))
+                .when(self.touch_ui(), |row| row.min_h(px(52.)))
                 .aria_selected(selected)
                 .rounded(corner_radius(cx))
                 .flex_shrink_0()

@@ -46,7 +46,7 @@ impl Render for DragLabel {
 pub(super) const REMOVE_SECTION: &str = "This removes the section, its notes, and its subsections from the outline. Linked document files stay in the vault.";
 
 fn section_actions(view: &Workspace, slot: usize, index: usize) -> Vec<Action> {
-    let touch = view.mobile.is_some();
+    let touch = view.touch_ui();
     let mut actions = Vec::new();
     if touch {
         let path = view.panes[slot].document().unwrap();
@@ -138,7 +138,7 @@ impl Workspace {
         width: f32,
         cx: &Context<Self>,
     ) -> Div {
-        let touch = self.mobile.is_some();
+        let touch = self.touch_ui();
         let attach = self.can_attach_chapter(slot);
         let compact = touch || width < 430.;
         let indent = |depth: usize| {
