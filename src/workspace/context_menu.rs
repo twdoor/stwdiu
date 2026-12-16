@@ -246,6 +246,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let has_keyboard = self.platform().hardware_keyboard;
         let Some(Content::Writing { slot, selected }) =
             self.context_menu.as_mut().map(|m| &mut m.content)
         else {
@@ -253,9 +254,10 @@ impl Workspace {
         };
         let count = Command::FORMATTING.len();
         // Run a bound shortcut against the same selection as a menu click.
-        if crate::config::keybinds::shortcut(key)
-            .ok()
-            .is_some_and(|s| self.keybinds.get(&s).is_some())
+        if has_keyboard
+            && crate::config::keybinds::shortcut(key)
+                .ok()
+                .is_some_and(|s| self.keybinds.get(&s).is_some())
         {
             self.dismiss_context_menu(window, cx);
             return false;
@@ -287,7 +289,7 @@ impl Workspace {
                 .enumerate()
                 .map(|(index, command)| {
                     let label = self.action_label(command);
-                    let key = self.keybinds.for_action(command).next();
+                    let key = self.action_shortcut(command);
                     styled_item("format", label, command.icon(), false, cx)
                         .when(index == selected, |item| item.bg(colors.active))
                         .when_some(key, |item, key| {

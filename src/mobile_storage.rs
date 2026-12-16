@@ -54,6 +54,16 @@ pub trait VaultProvider: Send + Sync + 'static {
     fn remove(&self, tree: &str, path: &Path, expected: &str) -> Result<()>;
     fn create_folder(&self, tree: &str, path: &Path) -> Result<()>;
     fn forget(&self, tree: &str) -> Result<()>;
+    /// Sync OS status/navigation bars with Twome's active theme (`0xRRGGBB`).
+    fn sync_system_bars(&self, _dark: bool, _bg_rgb: u32) {}
+    /// Recover a pending SAF folder pick if Android killed the process while the picker was open.
+    fn take_pending_pick(&self) -> Result<Option<(String, String)>> {
+        Ok(None)
+    }
+    /// Whether a physical external keyboard is currently connected.
+    fn has_hardware_keyboard(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -73,6 +83,10 @@ pub(crate) use session::Sessions;
 pub(crate) use templates_import::import_template;
 
 impl LinkedFolder {
+    pub fn is_local(&self) -> bool {
+        self.tree.is_empty()
+    }
+
     pub fn cache(&self, files: &Path) -> PathBuf {
         files.join("linked").join(self.id.to_string())
     }
@@ -106,10 +120,7 @@ impl Location {
 
 impl Default for Location {
     fn default() -> Self {
-        Self::Editor {
-            id: 0,
-            path: "Texts/Draft.md".into(),
-        }
+        Self::Library
     }
 }
 
@@ -142,13 +153,45 @@ impl Library {
         replace(&config.join("mobile.toml"), &toml::to_string(self)?)
     }
 
-    pub fn link(&mut self, files: &Path, tree: String, name: String) -> Result<u64> {
-        if let Some(existing) = self.folders.iter_mut().find(|f| f.tree == tree) {
-            existing.name = name;
+    pub fn is_local(&self, id: u64) -> bool {
+        id == 0 || self.folder(id).is_ok_and(LinkedFolder::is_local)
+    }
+
+    pub fn vault_root(&self, files: &Path, id: u64) -> Result<PathBuf> {
+        if id == 0 {
+            Ok(files.join("Vault"))
+        } else {
+            Ok(self.folder(id)?.root(files))
+        }
+    }
+
+    pub fn create_local(&mut self, files: &Path, name: String) -> Result<u64> {
+        let name = name.trim().to_owned();
+        ensure!(!name.is_empty(), "Enter a vault name");
+        let id = self.allocate_id(files)?;
+        let folder = LinkedFolder {
+            id,
+            name,
+            tree: String::new(),
+        };
+        fs::create_dir_all(folder.root(files)).context("Create the on-device vault")?;
+        self.folders.push(folder);
+        Ok(id)
+    }
+
+    pub fn ensure_recovery_vault(&mut self, files: &Path) -> Result<u64> {
+        if let Some(existing) = self
+            .folders
+            .iter()
+            .find(|folder| folder.is_local() && folder.name == "Recovered")
+        {
             return Ok(existing.id);
         }
-        // Zero belongs to the original private draft. Never reuse a removed
-        // folder's working directory, even when two providers show the same name.
+        self.create_local(files, "Recovered".into())
+    }
+
+    fn allocate_id(&mut self, files: &Path) -> Result<u64> {
+        // Never reuse a removed vault's working directory.
         loop {
             self.next_id = self.next_id.checked_add(1).context("No free vault ID")?;
             if !self.folders.iter().any(|folder| folder.id == self.next_id)
@@ -157,15 +200,19 @@ impl Library {
                     .join(self.next_id.to_string())
                     .try_exists()?
             {
-                break;
+                return Ok(self.next_id);
             }
         }
-        self.folders.push(LinkedFolder {
-            id: self.next_id,
-            tree,
-            name,
-        });
-        Ok(self.next_id)
+    }
+
+    pub fn link(&mut self, files: &Path, tree: String, name: String) -> Result<u64> {
+        if let Some(existing) = self.folders.iter_mut().find(|f| f.tree == tree) {
+            existing.name = name;
+            return Ok(existing.id);
+        }
+        let id = self.allocate_id(files)?;
+        self.folders.push(LinkedFolder { id, tree, name });
+        Ok(id)
     }
 
     pub fn folder(&self, id: u64) -> Result<&LinkedFolder> {

@@ -1,3 +1,4 @@
+pub(super) mod drag;
 mod library;
 mod media;
 pub(super) use media::Media;
@@ -7,7 +8,7 @@ mod overview;
 mod selection;
 #[cfg(test)]
 mod tests;
-mod view;
+pub(super) mod view;
 mod writing;
 
 use std::{
@@ -93,7 +94,11 @@ pub(super) struct Mobile {
     cancel_scan: Option<Arc<AtomicBool>>,
     pub(super) links_open: bool,
     edit_tools: bool,
+    pub(super) library_scroll: ScrollHandle,
+    pub(in crate::workspace) last_scroll_doc: Option<PathBuf>,
+    pub(in crate::workspace) last_scroll_y: Pixels,
     drag: Option<selection::Drag>,
+    pub(in crate::workspace) touch_drag: drag::TouchDragState,
     chapter: Option<ChapterPosition>,
     pub(super) forward: Vec<Location>,
     other: Option<OtherPage>,
@@ -104,12 +109,16 @@ pub(super) struct Mobile {
     saving: bool,
     save_again: bool,
     after_save: Option<Destination>,
-    sync_error: Option<String>,
+    pub(in crate::workspace) sync_error: Option<String>,
 }
 
 impl Mobile {
     pub(super) fn in_chapter(&self) -> bool {
         self.chapter.is_some()
+    }
+
+    pub(super) fn has_hardware_keyboard(&self) -> bool {
+        self.provider.has_hardware_keyboard()
     }
 }
 
@@ -145,7 +154,11 @@ impl Workspace {
             cancel_scan: None,
             links_open: false,
             edit_tools: false,
+            library_scroll: ScrollHandle::new(),
+            last_scroll_doc: None,
+            last_scroll_y: gpui::px(0.),
             drag: None,
+            touch_drag: Default::default(),
             chapter: None,
             forward: Vec::new(),
             other: None,
@@ -159,7 +172,17 @@ impl Workspace {
             sync_error: None,
         });
         workspace.tools.amount = 1.;
-        workspace.mobile_library_items(cx);
+        workspace.sync_mobile_system_bars(cx);
+        if let Ok(Some((tree, name))) = workspace.phone().provider.take_pending_pick() {
+            let phone = workspace.phone_mut();
+            match phone.library.link(&phone.files, tree, name) {
+                Ok(id) => {
+                    workspace.load_mobile_home(id, HomeStart::Overview, window, cx);
+                    return workspace;
+                }
+                Err(error) => workspace.set_status(error, cx),
+            }
+        }
         match location {
             Location::Library => {}
             Location::Home { id } => {
@@ -168,29 +191,76 @@ impl Workspace {
             Location::Folder { id, path } => {
                 workspace.load_mobile_home(id, HomeStart::Folder(path), window, cx)
             }
-            Location::Editor { id: 0, path } => workspace.open_mobile(0, path, None, window, cx),
+            Location::Editor { id: 0, path } => {
+                if workspace.phone().files.join("Vault").join(&path).exists() {
+                    workspace.open_mobile(0, path, None, window, cx);
+                }
+            }
             doc => workspace.stage_mobile(doc, None, History::Start, window, cx),
         }
         workspace
     }
 
-    fn phone(&self) -> &Mobile {
+    pub(in crate::workspace) fn is_local_vault(&self, id: u64) -> bool {
+        self.phone().library.is_local(id)
+    }
+
+    pub(super) fn mobile_vault_root(&self, id: u64) -> Result<PathBuf> {
+        let phone = self.phone();
+        phone.library.vault_root(&phone.files, id)
+    }
+
+    pub(in crate::workspace) fn create_mobile_local_vault(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let created = {
+            let phone = self.phone_mut();
+            phone.library.create_local(&phone.files, name.to_owned())
+        };
+        match created {
+            Ok(id) => {
+                if let Err(error) = self.phone().library.save(&self.config_dir) {
+                    self.set_status(error, cx);
+                }
+                self.close_form(window, cx);
+                self.load_mobile_home(id, HomeStart::Overview, window, cx);
+            }
+            Err(error) => self.set_status(error, cx),
+        }
+    }
+
+    pub(in crate::workspace) fn phone(&self) -> &Mobile {
         self.mobile.as_ref().unwrap()
     }
 
-    fn phone_mut(&mut self) -> &mut Mobile {
+    pub(in crate::workspace) fn phone_mut(&mut self) -> &mut Mobile {
         self.mobile.as_mut().unwrap()
     }
 
-    pub(super) fn local_vault_root(&self) -> PathBuf {
-        self.phone().files.join("Vault")
+    pub(super) fn sync_mobile_system_bars(&self, cx: &gpui::App) {
+        let Some(phone) = &self.mobile else {
+            return;
+        };
+        let rgba: gpui::Rgba = ely_core::theme::ActiveTheme::theme(cx).colors.bg.into();
+        let r = (rgba.r.clamp(0., 1.) * 255.).round() as u32;
+        let g = (rgba.g.clamp(0., 1.) * 255.).round() as u32;
+        let b = (rgba.b.clamp(0., 1.) * 255.).round() as u32;
+        phone
+            .provider
+            .sync_system_bars(self.appearance.is_dark(), (r << 16) | (g << 8) | b);
     }
 
     pub(super) fn linked_mobile(&self) -> bool {
-        self.mobile
-            .as_ref()
-            .and_then(|phone| phone.library.current.id())
-            .is_some_and(|id| id != 0)
+        self.mobile.as_ref().is_some_and(|phone| {
+            phone
+                .library
+                .current
+                .id()
+                .is_some_and(|id| !phone.library.is_local(id))
+        })
     }
 
     pub(super) fn mobile_compact(&self) -> bool {
@@ -309,28 +379,6 @@ impl Workspace {
         });
     }
 
-    fn mobile_library_items(&mut self, cx: &mut Context<Self>) {
-        let directory = self.phone().files.join("Vault/Texts");
-        let mut items = vec![FolderItem {
-            name: "Draft.md".into(),
-            folder: false,
-            version: None,
-        }];
-        if let Ok(files) = fs::read_dir(directory) {
-            for file in files.flatten() {
-                if crate::vault::is_markdown(&file.path()) && file.file_name() != "Draft.md" {
-                    items.push(FolderItem {
-                        name: file.file_name().to_string_lossy().into_owned(),
-                        folder: false,
-                        version: None,
-                    });
-                }
-            }
-        }
-        self.phone_mut().items = items;
-        cx.notify();
-    }
-
     fn show_mobile_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_index_check();
         if let Some(scan) = self.phone_mut().completion_scan.take() {
@@ -341,7 +389,7 @@ impl Workspace {
         self.phone_mut().working = None;
         self.phone_mut().indexed = false;
         self.phone_mut().forgetting = None;
-        self.mobile_library_items(cx);
+        self.phone_mut().items.clear();
         self.remember_mobile(Location::Library, cx);
     }
 
@@ -370,10 +418,22 @@ impl Workspace {
         let Ok(folder) = self.phone().library.folder(id) else {
             return;
         };
+        let local = folder.is_local();
         let tree = folder.tree.clone();
         let cache = folder.cache(&self.phone().files);
         let sessions = self.phone().sessions.clone();
         self.phone_mut().forgetting = None;
+        if local {
+            self.forget_vault(&cache.join("work"), cx);
+            self.phone_mut().library.folders.retain(|f| f.id != id);
+            self.remember_mobile(Location::Library, cx);
+            if cache.exists()
+                && let Err(error) = fs::remove_dir_all(cache)
+            {
+                self.set_status(error.into(), cx);
+            }
+            return;
+        }
         self.load_mobile(
             window,
             cx,
@@ -419,8 +479,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if id == 0 {
-            let root = self.local_vault_root();
+        if self.is_local_vault(id) {
+            let root = match self.mobile_vault_root(id) {
+                Ok(root) => root,
+                Err(error) => return self.set_status(error, cx),
+            };
             if let Err(error) = fs::create_dir_all(&root).context("Create the local vault") {
                 return self.set_status(error, cx);
             }
@@ -501,13 +564,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if id == 0 {
-            let root = self.local_vault_root();
+        if self.is_local_vault(id) {
+            let root = match self.mobile_vault_root(id) {
+                Ok(root) => root,
+                Err(error) => return self.set_status(error, cx),
+            };
             if let Err(error) = fs::create_dir_all(&root).context("Create the local vault") {
                 return self.set_status(error, cx);
             }
             let same_vault = self.vault.as_ref().is_some_and(|v| v.root == root)
-                && self.phone().library.current.id() == Some(0);
+                && self.phone().library.current.id() == Some(id);
             if !same_vault && !self.open_folder(&root, window, cx) {
                 return;
             }
@@ -544,13 +610,6 @@ impl Workspace {
                 if self.form.is_some() {
                     self.close_form(window, cx);
                 }
-            } else if path == Path::new("Texts/Draft.md")
-                && let Some(vault) = self.vault.as_mut()
-                && !vault.entries.contains_key(&path)
-                && let Err(error) =
-                    vault.create_initialized(Kind::Text, Path::new("Texts"), "Draft", "")
-            {
-                return self.set_status(error, cx);
             }
             self.display_mobile(location, None, history, window, cx);
             return;
@@ -577,12 +636,15 @@ impl Workspace {
         else {
             return;
         };
-        if id == 0 {
+        if self.is_local_vault(id) {
             if create.is_some() {
-                return self.open_mobile(0, path.clone(), create, window, cx);
+                return self.open_mobile(id, path.clone(), create, window, cx);
             }
             if self.vault.is_none() {
-                let root = self.local_vault_root();
+                let root = match self.mobile_vault_root(id) {
+                    Ok(root) => root,
+                    Err(error) => return self.set_status(error, cx),
+                };
                 if let Err(error) = fs::create_dir_all(&root) {
                     return self.set_status(error.into(), cx);
                 }
@@ -994,9 +1056,7 @@ impl Workspace {
                         ),
                     }
                 } else {
-                    if id == 0 {
-                        self.show_mobile_library(window, cx);
-                    } else if let Location::Overview { path, .. } | Location::Editor { path, .. } =
+                    if let Location::Overview { path, .. } | Location::Editor { path, .. } =
                         location
                     {
                         self.browse_mobile(
@@ -1010,9 +1070,12 @@ impl Workspace {
                 }
             }
         };
-        if id == 0 {
+        if self.is_local_vault(id) {
             if matches!(history, History::Refresh) {
-                let root = self.local_vault_root();
+                let root = match self.mobile_vault_root(id) {
+                    Ok(root) => root,
+                    Err(error) => return self.set_status(error, cx),
+                };
                 if !self.open_folder(&root, window, cx) {
                     return;
                 }
@@ -1066,13 +1129,29 @@ impl Workspace {
         if !self.flush(cx) || self.phone().saving {
             return;
         }
-        let mobile = self.phone();
-        let Some(work) = &mobile.working else { return };
-        match work.recover(&mobile.files.join("Vault")) {
+        let Some(work) = self.phone().working.clone() else {
+            return;
+        };
+        let recovery_id = {
+            let phone = self.phone_mut();
+            phone.library.ensure_recovery_vault(&phone.files)
+        };
+        let id = match recovery_id {
+            Ok(id) => id,
+            Err(error) => return self.set_status(error, cx),
+        };
+        let root = match self.mobile_vault_root(id) {
+            Ok(root) => root,
+            Err(error) => return self.set_status(error, cx),
+        };
+        match work.recover(&root) {
             Ok(path) => {
+                if let Err(error) = self.phone().library.save(&self.config_dir) {
+                    self.set_status(error, cx);
+                }
                 self.phone_mut().library.trail.clear();
                 self.phone_mut().positions.clear();
-                self.open_mobile(0, path, None, window, cx);
+                self.open_mobile(id, path, None, window, cx);
             }
             Err(error) => self.set_status(error, cx),
         }
@@ -1142,6 +1221,7 @@ impl Workspace {
         if self.flush(cx) {
             self.phone_mut().edit_tools = false;
             self.phone_mut().drag = None;
+            self.set_tools_visible(true, cx);
             window.focus(&self.focus, cx);
             cx.notify();
         }

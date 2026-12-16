@@ -1,4 +1,4 @@
-package org.twome.twome;
+package org.twdoor.twome;
 
 import android.content.ContentResolver;
 import android.content.Intent;

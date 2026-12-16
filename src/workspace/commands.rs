@@ -88,7 +88,11 @@ impl Workspace {
             } else {
                 self.action_label(&action)
             };
-            let mut details: Vec<_> = self.keybinds.for_action(&action).collect();
+            let mut details: Vec<_> = if self.platform().hardware_keyboard {
+                self.keybinds.for_action(&action).collect()
+            } else {
+                Vec::new()
+            };
             let rank = if action.matches_topic(&query)
                 || details.iter().any(|key| key.eq_ignore_ascii_case(&query))
             {
@@ -217,7 +221,7 @@ impl Workspace {
 
     pub(super) fn action_label(&self, action: &Action) -> String {
         if !self.platform().raw_paths && *action == Action::NewVault {
-            return "New vault in the folder picker".into();
+            return "New on-device vault".into();
         }
         if let Action::Template(id) = action
             && let Some((_, template)) = self
@@ -245,7 +249,8 @@ impl Workspace {
         }
         let platform = self.platform();
         match action {
-            Palette | Settings | Shortcuts | Appearance | Browse | NewVault => return true,
+            Palette | Settings | Appearance | Browse | NewVault => return true,
+            Shortcuts => return platform.hardware_keyboard,
             Open => return platform.raw_paths,
             _ => {}
         }
@@ -349,6 +354,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.platform().hardware_keyboard {
+            return false;
+        }
         let m = key.modifiers;
         if !(m.control || m.alt || m.platform || (key.key.len() > 1 && key.key.starts_with('f'))) {
             return false;
@@ -528,6 +536,7 @@ impl Workspace {
             .min(results.len().saturating_sub(1));
         let has_files = self.vault.is_some() && !commands_only;
         let sheet = self.platform().sheet_forms;
+        let has_keyboard = self.platform().hardware_keyboard;
         let viewport = f32::from(window.viewport_size().height);
 
         let file = results
@@ -535,7 +544,11 @@ impl Workspace {
             .is_some_and(|result| matches!(result.target, Target::Document(_)));
         let colors = &cx.theme().colors;
         let hint = if results.is_empty() {
-            "Try a title, an action or a shortcut"
+            if has_keyboard {
+                "Try a title, an action or a shortcut"
+            } else {
+                "Try a title or an action"
+            }
         } else if file && self.can_split {
             if cfg!(target_os = "macos") {
                 "Enter to open    ⌘ Enter to open beside"
@@ -563,17 +576,19 @@ impl Workspace {
                         .text_color(colors.fg_muted)
                         .child(hint),
                 )
-                .child(div().debug_selector(|| "command-shortcuts".into()).child(
-                    super::view::button(
-                        "command-shortcuts",
-                        "Shortcuts",
-                        IconName::Keyboard,
-                        cx,
-                        |view, window, cx| {
-                            view.open_settings_tab(Tab::Shortcuts, window, cx);
-                        },
-                    ),
-                ));
+                .when(has_keyboard, |bar| {
+                    bar.child(div().debug_selector(|| "command-shortcuts".into()).child(
+                        super::view::button(
+                            "command-shortcuts",
+                            "Shortcuts",
+                            IconName::Keyboard,
+                            cx,
+                            |view, window, cx| {
+                                view.open_settings_tab(Tab::Shortcuts, window, cx);
+                            },
+                        ),
+                    ))
+                });
 
         let control = if sheet {
             ControlSize::Lg

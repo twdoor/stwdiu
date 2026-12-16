@@ -278,6 +278,26 @@ impl Pane {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OutlineDropPreview {
+    pub slot: usize,
+    pub path: PathBuf,
+    pub from: usize,
+    pub to: usize,
+    pub placement: crate::outline::OutlineDrop,
+    pub label: String,
+    pub target_label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ChapterDropPreview {
+    pub slot: usize,
+    pub book: PathBuf,
+    pub from: usize,
+    pub to: usize,
+    pub title: String,
+}
+
 pub struct Workspace {
     mobile: Option<mobile::Mobile>,
     config_dir: PathBuf,
@@ -326,6 +346,10 @@ pub struct Workspace {
     closing_form: Option<ClosingForm>,
     pending_document: Option<PathBuf>,
     context_menu: Option<context_menu::OpenMenu>,
+    outline_drop: Option<OutlineDropPreview>,
+    outline_ghost_bounds: Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    chapter_drop: Option<ChapterDropPreview>,
+    chapter_ghost_bounds: Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     image_preview: Option<Entity<image_actions::ImageViewer>>,
     pending_image_edit: Option<image_actions::InlineImage>,
     #[cfg(target_os = "linux")]
@@ -574,6 +598,10 @@ impl Workspace {
             closing_form: None,
             pending_document: None,
             context_menu: None,
+            outline_drop: None,
+            outline_ghost_bounds: Default::default(),
+            chapter_drop: None,
+            chapter_ghost_bounds: Default::default(),
             image_preview: None,
             pending_image_edit: None,
             #[cfg(target_os = "linux")]
@@ -591,6 +619,7 @@ impl Workspace {
                 if appearance != self.appearance {
                     appearance.apply(Some(&self.appearance), cx);
                     self.appearance = appearance;
+                    self.sync_mobile_system_bars(cx);
                     cx.notify();
                 }
             }
@@ -1612,6 +1641,9 @@ impl Workspace {
                 }
                 Err(error) => self.set_status(error, cx),
             },
+            Form::NewVault if self.mobile.is_some() => {
+                self.create_mobile_local_vault(&input, window, cx)
+            }
             Form::NewVault => self.create_vault(&input, window, cx),
             Form::DailyGoal => match self.set_daily_goal(&input) {
                 Ok(()) => {

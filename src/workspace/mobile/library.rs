@@ -7,13 +7,15 @@ use ely_core::{
 };
 use gpui::{ClickEvent, Context, Div, Role, div, prelude::*, px};
 
-use super::{Form, HomeStart, Workspace};
+use super::{
+    Form, HomeStart, Workspace,
+    view::{MOBILE_INSET, mobile_sheet},
+};
 use crate::{
     mobile_storage::LinkedFolder,
     workspace::{
         context_menu::Action,
         cover::{BOOK_HEIGHT, BOOK_WIDTH, Book},
-        library::LibraryMenu,
         view::{column, icon, icon_button, row},
     },
 };
@@ -24,12 +26,18 @@ impl Workspace {
         let phone = self.phone();
         let resume = self.last_mobile_vault();
         let header = row()
-            .px_5()
-            .h(px(68.))
+            .px(px(MOBILE_INSET + 4.))
+            .h(px(54.))
             .flex_shrink_0()
             .gap_3()
             .child(icon(IconName::Library, colors.accent))
-            .child(div().flex_1().text_size(px(22.)).child("Library"))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(20.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Library"),
+            )
             .child(
                 icon_button(
                     "settings",
@@ -44,12 +52,26 @@ impl Workspace {
         let actions = row()
             .flex_wrap()
             .gap_2()
-            .mb_2()
+            .mb_3()
             .child(
                 Button::new("open-folder", "Open folder")
                     .icon(IconName::FolderOpen)
                     .size(ControlSize::Lg)
                     .on_click(cx.listener(|view, _, window, cx| view.pick_mobile(window, cx))),
+            )
+            .child(
+                Button::new("new-vault", "New vault")
+                    .icon(IconName::Plus)
+                    .size(ControlSize::Lg)
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.show_form(0, Form::NewVault, window, cx)
+                    })),
+            )
+            .child(
+                Button::new("new-shelf", "New shelf")
+                    .icon(IconName::Library)
+                    .size(ControlSize::Lg)
+                    .on_click(cx.listener(|view, _, window, cx| view.create_shelf(window, cx))),
             )
             .children(resume.map(|id| {
                 Button::new("continue", "Continue writing")
@@ -67,7 +89,7 @@ impl Workspace {
             .enumerate()
             .map(|(index, shelf)| {
                 let folders = phone.library.folders.iter().enumerate();
-                let books = shelf
+                let books: Vec<_> = shelf
                     .vaults
                     .iter()
                     .filter_map(|path| {
@@ -83,8 +105,11 @@ impl Workspace {
                                 .vaults
                                 .iter()
                                 .any(|history| history.path == folder.root(&phone.files))
-                    }));
+                    }))
+                    .collect();
                 column()
+                    .id(("bookshelf", index))
+                    .debug_selector(move || format!("bookshelf-{index}"))
                     .gap_2()
                     .flex_none()
                     .child(
@@ -98,65 +123,54 @@ impl Workspace {
                             )
                             .when(index != 0, |row| row.child(self.shelf_menu(index, cx))),
                     )
-                    .child(row().flex_wrap().gap_4().children(books.map(|(i, folder)| {
-                        self.mobile_vault_book(i, folder, resume == Some(folder.id), cx)
-                    })))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_end()
+                            .gap_x(px(20.))
+                            .gap_y(px(20.))
+                            .pb_3()
+                            .children(books.iter().map(|&(i, folder)| {
+                                self.mobile_vault_book(i, folder, resume == Some(folder.id), cx)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .h(px(2.))
+                            .w_full()
+                            .rounded_full()
+                            .bg(colors.surface),
+                    )
             });
-        let drafts = phone.items.iter().enumerate().map(|(index, item)| {
-            let path = Path::new("Texts").join(&item.name);
-            row()
-                .id(("private", index))
-                .role(Role::Button)
-                .h(px(56.))
-                .flex_shrink_0()
-                .rounded_lg()
-                .bg(colors.surface)
-                .px_3()
-                .gap_3()
-                .child(icon(IconName::FileText, colors.accent))
-                .child(div().flex_1().truncate().child(item.name.clone()))
-                .child(icon(IconName::ChevronRight, colors.fg_muted))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.open_mobile(0, path.clone(), None, window, cx)
-                }))
-        });
-        let content =
-            column()
-                .id("mobile-library")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_4()
-                .gap_2()
-                .bg(colors.sunken)
-                .child(actions)
-                .child(
-                    Button::new("new-shelf", "New shelf")
-                        .icon(IconName::Plus)
-                        .on_click(cx.listener(|view, _, window, cx| view.create_shelf(window, cx))),
-                )
-                .when(phone.library.folders.is_empty(), |list| {
-                    list.child(div().p_4().rounded_lg().bg(colors.surface).child(
-                        "Open a Markdown folder or create one in the Android folder picker.",
-                    ))
-                })
-                .children(shelves)
-                .child(
-                    row()
-                        .mt_5()
-                        .mb_1()
-                        .justify_between()
-                        .child(div().text_color(colors.fg_muted).child("On this device"))
+        let radius = crate::config::corner_radius(cx);
+        let content = column()
+            .id("mobile-library")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&phone.library_scroll)
+            .p_4()
+            .gap_3()
+            .child(actions)
+            .when(phone.library.folders.is_empty(), |list| {
+                list.child(
+                    div()
+                        .p_4()
+                        .rounded(radius)
+                        .bg(colors.surface)
+                        .text_color(colors.fg_muted)
                         .child(
-                            Button::new("open-local-vault", "Open vault")
-                                .icon(IconName::FolderOpen)
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.load_mobile_home(0, HomeStart::Overview, window, cx)
-                                })),
+                            "Open a folder from Android storage or create an on-device vault.",
                         ),
                 )
-                .children(drafts);
-        column().flex_1().min_h_0().child(header).child(content)
+            })
+            .children(shelves);
+        column()
+            .flex_1()
+            .min_h_0()
+            .child(header)
+            .child(mobile_sheet(content, cx))
     }
 
     pub(in crate::workspace) fn confirm_mobile_forget(&mut self, root: &Path) {
@@ -175,7 +189,7 @@ impl Workspace {
         folder: &LinkedFolder,
         current: bool,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> impl IntoElement + use<> {
         let id = folder.id;
         let path = folder.root(&self.phone().files);
         let history = self.session.vaults.iter().find(|h| h.path == path);
@@ -186,68 +200,34 @@ impl Workspace {
             current,
             cx,
         );
-        column()
+        let scroll = self.phone().library_scroll.clone();
+        div()
+            .id(("vault", index))
+            .debug_selector(move || format!("mobile-vault-{index}"))
+            .relative()
+            .role(Role::Button)
+            .aria_label(folder.name.clone())
             .w(px(BOOK_WIDTH))
-            .gap_1()
+            .h(px(BOOK_HEIGHT))
             .flex_shrink_0()
-            .child(
-                div()
-                    .id(("vault", index))
-                    .role(Role::Button)
-                    .aria_label(folder.name.clone())
-                    .h(px(BOOK_HEIGHT))
-                    .w_full()
-                    .child(cover.face(0., cx))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.load_mobile_home(id, HomeStart::Overview, window, cx)
-                    })),
-            )
-            .child(
-                row()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(folder.name.clone()),
-                    )
-                    .child(
-                        crate::workspace::tooltip::IconButton::new(
-                            ("vault-options", index),
-                            IconName::Ellipsis,
-                        )
-                        .tooltip("Vault options")
-                        .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                            if view.session.vaults.iter().any(|h| h.path == path) {
-                                view.show_library_menu(
-                                    LibraryMenu::Book(path.clone()),
-                                    event.position(),
-                                    window,
-                                    cx,
-                                );
-                            } else {
-                                view.confirm_mobile_forget(&path);
-                                cx.notify();
-                            }
-                        }))
-                        .size(ControlSize::Lg),
-                    ),
-            )
+            .rounded(crate::config::corner_radius(cx))
+            .child(cover.face(0., cx))
+            .children(self.touch_book_hold(path, scroll))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.load_mobile_home(id, HomeStart::Overview, window, cx)
+            }))
     }
 
     pub(super) fn mobile_home(&self, id: u64, cx: &Context<Self>) -> Div {
         let vault = self.vault.as_ref().unwrap();
-        let colors = &cx.theme().colors;
         let catalog = self.catalog(vault, true);
         column()
             .flex_1()
             .min_h_0()
             .child(
                 row()
-                    .h(px(50.))
-                    .px_2()
+                    .h(px(54.))
+                    .px(px(MOBILE_INSET))
                     .flex_shrink_0()
                     .gap_1()
                     .child(
@@ -260,7 +240,13 @@ impl Workspace {
                         )
                         .size(ControlSize::Lg),
                     )
-                    .child(div().pl_1().flex_1().child("Overview"))
+                    .child(
+                        div()
+                            .pl_1()
+                            .flex_1()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Overview"),
+                    )
                     .child(
                         icon_button(
                             "refresh",
@@ -275,19 +261,16 @@ impl Workspace {
                     )
                     .child(Self::mobile_search_button(cx)),
             )
-            .child(
-                column()
-                    .flex_1()
-                    .min_h_0()
-                    .bg(colors.sunken)
-                    .child(self.vault_home(
-                        0,
-                        vault,
-                        &catalog,
-                        self.phone().viewport.width.into(),
-                        cx,
-                    )),
-            )
+            .child(mobile_sheet(
+                self.vault_home(
+                    0,
+                    vault,
+                    &catalog,
+                    self.phone().viewport.width.into(),
+                    cx,
+                ),
+                cx,
+            ))
     }
 
     pub(super) fn folder_page(&self, id: u64, directory: &Path, cx: &Context<Self>) -> Div {
@@ -332,15 +315,14 @@ impl Workspace {
                         .size(ControlSize::Lg),
                     ),
             )
-            .child(
+            .child(mobile_sheet(
                 column()
                     .id("mobile-folder")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_4()
-                    .bg(colors.sunken)
-                    .gap_1()
+                    .gap_1p5()
                     .when(wiki, |page| {
                         page.child(
                             self.category_fields(0, directory, self.vault.as_ref().unwrap(), cx)
@@ -431,8 +413,13 @@ impl Workspace {
                             .role(Role::Button)
                             .h(px(54.))
                             .flex_shrink_0()
-                            .rounded_lg()
-                            .bg(colors.surface)
+                            .rounded(crate::config::corner_radius(cx))
+                            .bg(if selected {
+                                colors.accent.opacity(0.16)
+                            } else {
+                                colors.surface
+                            })
+                            .active(|row| row.bg(colors.active))
                             .px_3()
                             .gap_3()
                             .child(icon(
@@ -451,7 +438,6 @@ impl Workspace {
                                 },
                                 colors.accent,
                             ))
-                            .when(selected, |line| line.bg(colors.active))
                             .child(div().flex_1().truncate().child(item.name.clone()))
                             .child(
                                 crate::workspace::tooltip::IconButton::new(
@@ -505,6 +491,7 @@ impl Workspace {
                                 }
                             }))
                     })),
-            )
+                cx,
+            ))
     }
 }

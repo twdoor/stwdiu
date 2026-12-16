@@ -30,9 +30,9 @@ asset=Twome-$arch.AppImage
 
 install -Dm755 "$binary" "$appdir/usr/bin/twome"
 install -Dm755 "$root/packaging/AppRun" "$appdir/AppRun"
-install -Dm644 "$root/packaging/org.twome.Twome.desktop" "$appdir/org.twome.Twome.desktop"
-install -Dm644 "$root/twome_colored.svg" "$appdir/org.twome.Twome.svg"
-ln -s org.twome.Twome.svg "$appdir/.DirIcon"
+install -Dm644 "$root/packaging/org.twdoor.twome.desktop" "$appdir/org.twdoor.twome.desktop"
+install -Dm644 "$root/twome_colored.svg" "$appdir/org.twdoor.twome.svg"
+ln -s org.twdoor.twome.svg "$appdir/.DirIcon"
 
 # Keep bundled libraries scoped to the AppImage with a relative runpath.
 dependencies=$(ldd "$binary")
@@ -46,7 +46,7 @@ for library in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
     patchelf --set-rpath "\$ORIGIN" "$appdir/usr/lib/$library"
 done
 patchelf --set-rpath "\$ORIGIN/../lib" "$appdir/usr/bin/twome"
-desktop-file-validate "$appdir/org.twome.Twome.desktop"
+desktop-file-validate "$appdir/org.twdoor.twome.desktop"
 
 mkdir -p -- "$output"
 ARCH=$arch APPIMAGE_EXTRACT_AND_RUN=1 "$appimagetool" --no-appstream \

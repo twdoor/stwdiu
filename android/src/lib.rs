@@ -13,6 +13,7 @@ fn android_main(app: AndroidApp) {
     init_logger();
     jni::install_panic_hook();
     jni::init_platform(&app);
+    storage::sync_hardware_keyboard();
     let Some(platform) = jni::shared_platform() else {
         log::error!("Could not start the Android platform");
         return;
@@ -30,14 +31,29 @@ fn android_main(app: AndroidApp) {
                 return;
             }
             if let Err(error) = cx.open_window(WindowOptions::default(), move |window, cx| {
-                cx.new(|cx| {
+                let mut seen = storage::hardware_keyboard_epoch();
+                let workspace = cx.new(|cx| {
                     twome::Workspace::mobile(
                         files,
                         std::sync::Arc::new(storage::AndroidFolders),
                         window,
                         cx,
                     )
+                });
+                let weak = workspace.downgrade();
+                cx.spawn(async move |cx| {
+                    loop {
+                        seen = storage::wait_hardware_keyboard_change(seen).await;
+                        if weak
+                            .update(cx, |view, cx| view.sync_hardware_keyboard(cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                 })
+                .detach();
+                workspace
             }) {
                 log::error!("Open Twome: {error:#}");
                 cx.quit();

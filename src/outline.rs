@@ -10,6 +10,13 @@ use regex::Regex;
 
 use crate::vault::Vault;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutlineDrop {
+    Before,
+    Inside,
+    After,
+}
+
 pub(crate) struct Outline {
     pub rows: Vec<OutlineRow>,
 }
@@ -280,6 +287,26 @@ impl Outline {
     }
 
     pub fn move_row(&self, source: &str, from: usize, to: usize) -> Result<String> {
+        let from_row = self.rows.get(from).context("The dragged section changed")?;
+        let to_row = self
+            .rows
+            .get(to)
+            .context("The destination section changed")?;
+        let placement = if from_row.start < to_row.start && from_row.parent == to_row.parent {
+            OutlineDrop::After
+        } else {
+            OutlineDrop::Before
+        };
+        self.move_branch(source, from, to, placement)
+    }
+
+    pub fn move_branch(
+        &self,
+        source: &str,
+        from: usize,
+        to: usize,
+        placement: OutlineDrop,
+    ) -> Result<String> {
         let from = self.rows.get(from).context("The dragged section changed")?;
         let to = self
             .rows
@@ -293,7 +320,10 @@ impl Outline {
             "A section cannot move into its own branch"
         );
         let old_indent = leading_indent(&source[from.start..]);
-        let new_indent = leading_indent(&source[to.start..]);
+        let new_indent = match placement {
+            OutlineDrop::Inside => to.indent,
+            OutlineDrop::Before | OutlineDrop::After => leading_indent(&source[to.start..]),
+        };
         let branch: String = source[from.start..from.end]
             .split_inclusive('\n')
             .map(|line| {
@@ -305,12 +335,14 @@ impl Outline {
                 }
             })
             .collect();
+        let branch = branch.trim_end_matches(['\r', '\n']);
         let mut updated = source.to_owned();
         updated.replace_range(from.start..from.end, "");
-        let target = if from.start < to.start && from.parent == to.parent {
-            to.end
-        } else {
-            to.start
+        let target = match placement {
+            OutlineDrop::Before => to.start,
+            OutlineDrop::After => to.end,
+            // Insert before trailing blank lines so the nested section stays inside its parent.
+            OutlineDrop::Inside => source[..to.end].trim_end_matches(['\r', '\n']).len(),
         };
         let destination = if from.start < target {
             target - (from.end - from.start)
@@ -323,7 +355,13 @@ impl Outline {
         } else {
             ""
         };
-        let trailing = if branch.ends_with('\n') { "" } else { newline };
+        let trailing = if destination == updated.len()
+            || !updated[destination..].starts_with(['\r', '\n'])
+        {
+            newline
+        } else {
+            ""
+        };
         updated.insert_str(destination, &format!("{leading}{branch}{trailing}"));
         Ok(updated)
     }

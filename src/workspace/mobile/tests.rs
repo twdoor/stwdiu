@@ -1,10 +1,40 @@
 use super::*;
 use gpui::{TestAppContext, VisualTestContext, px, size};
 
+fn open_local_draft(
+    cx: &mut TestAppContext,
+    files: &Path,
+) -> (gpui::WindowHandle<Workspace>, PathBuf) {
+    let handle = cx.open_window(size(px(360.), px(640.)), |window, cx| {
+        Workspace::mobile(
+            files.to_owned(),
+            Arc::new(FakeProvider::default()),
+            window,
+            cx,
+        )
+    });
+    let draft = handle
+        .update(cx, |view, window, cx| {
+            view.create_mobile_local_vault("Notebook", window, cx);
+            let id = view.phone().library.current.id().unwrap();
+            let root = view.mobile_vault_root(id).unwrap();
+            view.open_mobile(
+                id,
+                PathBuf::from("Texts/Draft.md"),
+                Some("# Draft\n\n".into()),
+                window,
+                cx,
+            );
+            root.join("Texts/Draft.md")
+        })
+        .unwrap();
+    cx.run_until_parked();
+    (handle, draft)
+}
+
 #[gpui::test]
 fn mobile_draft_saves_on_idle_and_pause_and_restores_the_caret(cx: &mut TestAppContext) {
     let files = tempfile::tempdir().unwrap();
-    let draft = files.path().join("Vault/Texts/Draft.md");
     cx.update(ely_core::init_for_tests);
     let open = |cx: &mut TestAppContext| {
         cx.open_window(size(px(360.), px(640.)), |window, cx| {
@@ -16,7 +46,7 @@ fn mobile_draft_saves_on_idle_and_pause_and_restores_the_caret(cx: &mut TestAppC
             )
         })
     };
-    let handle = open(cx);
+    let (handle, draft) = open_local_draft(cx, files.path());
     let mut app = VisualTestContext::from_window(handle.into(), cx);
     handle
         .update(cx, |_, window, _| window.activate_window())
@@ -50,9 +80,21 @@ fn mobile_draft_saves_on_idle_and_pause_and_restores_the_caret(cx: &mut TestAppC
 #[gpui::test]
 fn mobile_never_replaces_an_unreadable_draft(cx: &mut TestAppContext) {
     let files = tempfile::tempdir().unwrap();
-    let draft = files.path().join("Vault/Texts/Draft.md");
+    let mut library = Library::default();
+    let id = library
+        .create_local(files.path(), "Notebook".into())
+        .unwrap();
+    let draft = library
+        .vault_root(files.path(), id)
+        .unwrap()
+        .join("Texts/Draft.md");
     fs::create_dir_all(draft.parent().unwrap()).unwrap();
     fs::write(&draft, [0xff, 0xfe]).unwrap();
+    library.current = Location::Editor {
+        id,
+        path: PathBuf::from("Texts/Draft.md"),
+    };
+    library.save(&files.path().join("config")).unwrap();
     cx.update(ely_core::init_for_tests);
     let handle = cx.open_window(size(px(320.), px(540.)), |window, cx| {
         Workspace::mobile(
@@ -75,6 +117,7 @@ fn mobile_never_replaces_an_unreadable_draft(cx: &mut TestAppContext) {
 struct FakeProvider {
     denied: AtomicBool,
     no_versions: AtomicBool,
+    hardware_keyboard: AtomicBool,
     listed_reads: std::sync::Mutex<Vec<PathBuf>>,
     fail_listing: AtomicBool,
     fail_write: std::sync::Mutex<Option<PathBuf>>,
@@ -222,6 +265,10 @@ impl VaultProvider for FakeProvider {
     fn forget(&self, _: &str) -> Result<()> {
         Ok(())
     }
+
+    fn has_hardware_keyboard(&self) -> bool {
+        self.hardware_keyboard.load(Ordering::Relaxed)
+    }
 }
 
 #[gpui::test]
@@ -286,10 +333,7 @@ fn shared_vault_browses_saves_and_reopens_a_nested_document(cx: &mut TestAppCont
         .unwrap();
     cx.run_until_parked();
     assert_eq!(provider.read("", &path).unwrap(), "# Café\n\nShared");
-    assert_eq!(
-        fs::read_to_string(files.path().join("Vault/Texts/Draft.md")).unwrap(),
-        "# Draft\n\n"
-    );
+    assert!(!files.path().join("Vault/Texts/Draft.md").exists());
     let reopened = open(cx);
     cx.run_until_parked();
     reopened
@@ -948,7 +992,7 @@ fn long_press_formats_a_word_and_clipboard_actions_respect_the_hidden_title(
 
     cx.update(ely_core::init_for_tests);
     let files = tempfile::tempdir().unwrap();
-    let handle = open_story(cx, files.path(), &Arc::new(FakeProvider::default()));
+    let (handle, _) = open_local_draft(cx, files.path());
     cx.simulate_input(handle.into(), "The quiet shore");
     cx.run_until_parked();
     let position = handle
@@ -1065,7 +1109,7 @@ fn link_search_keeps_the_selected_label_and_returns_to_the_editor(cx: &mut TestA
 fn editor_keys_continue_a_list_and_only_delete_the_selection(cx: &mut TestAppContext) {
     cx.update(ely_core::init_for_tests);
     let files = tempfile::tempdir().unwrap();
-    let handle = open_story(cx, files.path(), &Arc::new(FakeProvider::default()));
+    let (handle, _) = open_local_draft(cx, files.path());
     cx.simulate_input(handle.into(), "- First");
     cx.simulate_keystrokes(handle.into(), "enter");
     cx.simulate_input(handle.into(), "Second");
@@ -1122,6 +1166,14 @@ fn vault_home_uses_desktop_collections_history_and_command_panel(cx: &mut TestAp
             window.focus(&view.focus, cx);
         })
         .unwrap();
+    // Without an external keyboard, hardware shortcuts are ignored on mobile.
+    cx.simulate_keystrokes(handle.into(), "ctrl-space");
+    handle
+        .update(cx, |view, _, _| {
+            assert!(view.form.is_none());
+        })
+        .unwrap();
+    provider.hardware_keyboard.store(true, Ordering::Relaxed);
     cx.simulate_keystrokes(handle.into(), "ctrl-space down");
     handle
         .update(cx, |view, _, _| {
@@ -1600,6 +1652,12 @@ fn settings_shelves_and_project_navigation_use_shared_components(cx: &mut TestAp
         })
         .unwrap();
     tap(&mut app, "settings-appearance");
+    assert!(app.debug_bounds("settings-shortcuts").is_none());
+    provider.hardware_keyboard.store(true, Ordering::Relaxed);
+    handle
+        .update(cx, |view, _, cx| view.sync_hardware_keyboard(cx))
+        .unwrap();
+    app.run_until_parked();
     tap(&mut app, "settings-shortcuts");
     tap(&mut app, "settings-writing");
     handle
@@ -2560,7 +2618,10 @@ fn revoked_grant_keeps_an_interrupted_draft_recoverable_without_exposing_the_ind
     cx.run_until_parked();
     restored
         .update(cx, |view, _, cx| {
-            assert_eq!(view.phone().library.current.id(), Some(0));
+            let recovered_id = view.phone().library.current.id().unwrap();
+            assert!(recovered_id > 0);
+            assert!(view.is_local_vault(recovered_id));
+            assert_eq!(view.mobile_vault_name().as_deref(), Some("Recovered"));
             assert_eq!(
                 view.panes[0].editor().unwrap().input.read(cx).text(),
                 "Before shutdown"
@@ -2582,26 +2643,41 @@ fn on_device_vault_supports_full_overview_files_manuscripts_and_wikis(cx: &mut T
             cx,
         )
     });
-    handle
+    // Fresh installs open cleanly into the Library with no hardcoded Draft.md or local vault.
+    let vault_id = handle
         .update(cx, |view, window, cx| {
-            assert!(view.action_available(0, &Action::Home));
+            assert_eq!(view.phone().library.current, Location::Library);
+            assert!(view.phone().library.folders.is_empty());
+            assert!(!files.path().join("Vault/Texts/Draft.md").exists());
+
+            // Opt in to creating an on-device vault via Form::NewVault.
+            view.show_form(0, Form::NewVault, window, cx);
+            view.form_input
+                .update(cx, |f, cx| f.set_text("Notebook", cx));
+            view.submit_form(window, cx);
+            let id = view.phone().library.current.id().unwrap();
+            assert_eq!(view.phone().library.current, Location::Home { id });
+            assert_eq!(view.mobile_vault_name().as_deref(), Some("Notebook"));
+            assert!(view.is_local_vault(id));
+            assert!(!view.linked_mobile());
             assert!(view.action_available(0, &Action::NewManuscript));
-            assert!(view.action_available(0, &Action::Link));
-            view.run_action(0, Action::Home, window, cx);
-            assert_eq!(view.phone().library.current, Location::Home { id: 0 });
-            assert_eq!(view.mobile_vault_name().as_deref(), Some("On this device"));
+            assert!(view.action_available(0, &Action::Files));
             view.show_form(0, Form::NewWiki, window, cx);
             view.form_input.update(cx, |f, cx| f.set_text("Lore", cx));
             view.submit_form(window, cx);
+            id
         })
         .unwrap();
     cx.run_until_parked();
+    let root = handle
+        .update(cx, |view, _, _| view.mobile_vault_root(vault_id).unwrap())
+        .unwrap();
     handle
         .update(cx, |view, window, cx| {
             assert_eq!(
                 view.phone().library.current,
                 Location::Folder {
-                    id: 0,
+                    id: vault_id,
                     path: PathBuf::from("Wikis/Lore"),
                 }
             );
@@ -2618,11 +2694,11 @@ fn on_device_vault_supports_full_overview_files_manuscripts_and_wikis(cx: &mut T
             assert_eq!(
                 view.phone().library.current,
                 Location::Overview {
-                    id: 0,
+                    id: vault_id,
                     path: book.clone(),
                 }
             );
-            assert!(files.path().join("Vault").join(&book).exists());
+            assert!(root.join(&book).exists());
             view.show_form(0, Form::NewChapter, window, cx);
             view.form_input
                 .update(cx, |f, cx| f.set_text("Opening", cx));
@@ -2631,10 +2707,509 @@ fn on_device_vault_supports_full_overview_files_manuscripts_and_wikis(cx: &mut T
         .unwrap();
     cx.run_until_parked();
     handle
-        .update(cx, |view, _, _| {
+        .update(cx, |view, window, cx| {
             let chapter = PathBuf::from("Texts/Opening.md");
             assert_eq!(view.mobile_editor_path(), Some(chapter.as_path()));
-            assert!(files.path().join("Vault").join(&chapter).exists());
+            assert!(root.join(&chapter).exists());
+
+            // Deleting the opt-in on-device vault removes it from the Library and cleans up disk.
+            view.show_mobile_library(window, cx);
+            assert_eq!(view.phone().library.folders.len(), 1);
+            view.forget_mobile(vault_id, window, cx);
+            assert!(view.phone().library.folders.is_empty());
+            assert!(!root.exists());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn system_bars_sync_with_theme_and_pending_pick_recovers_after_restart(cx: &mut TestAppContext) {
+    #[derive(Default)]
+    struct ChromeProvider {
+        inner: FakeProvider,
+        bars: std::sync::Mutex<Vec<(bool, u32)>>,
+        pending: std::sync::Mutex<Option<(String, String)>>,
+    }
+
+    impl VaultProvider for ChromeProvider {
+        fn check_access(&self, tree: &str) -> Result<()> {
+            self.inner.check_access(tree)
+        }
+        fn pick(&self) -> Result<Option<(String, String)>> {
+            self.inner.pick()
+        }
+        fn pick_template_folder(&self) -> Result<Option<String>> {
+            self.inner.pick_template_folder()
+        }
+        fn pick_image(&self, destination: &Path) -> Result<bool> {
+            self.inner.pick_image(destination)
+        }
+        fn read_image(&self, tree: &str, path: &Path, destination: &Path) -> Result<()> {
+            self.inner.read_image(tree, path, destination)
+        }
+        fn create_image(&self, tree: &str, path: &Path, source: &Path) -> Result<()> {
+            self.inner.create_image(tree, path, source)
+        }
+        fn list(&self, tree: &str, path: &Path) -> Result<Vec<FolderItem>> {
+            self.inner.list(tree, path)
+        }
+        fn read(&self, tree: &str, path: &Path) -> Result<String> {
+            self.inner.read(tree, path)
+        }
+        fn optional(&self, tree: &str, path: &Path) -> Result<Option<String>> {
+            self.inner.optional(tree, path)
+        }
+        fn trash(&self, tree: &str, path: &Path) -> Result<()> {
+            self.inner.trash(tree, path)
+        }
+        fn write(&self, tree: &str, path: &Path, expected: Option<&str>, text: &str) -> Result<()> {
+            self.inner.write(tree, path, expected, text)
+        }
+        fn remove(&self, tree: &str, path: &Path, expected: &str) -> Result<()> {
+            self.inner.remove(tree, path, expected)
+        }
+        fn create_folder(&self, tree: &str, path: &Path) -> Result<()> {
+            self.inner.create_folder(tree, path)
+        }
+        fn forget(&self, tree: &str) -> Result<()> {
+            self.inner.forget(tree)
+        }
+        fn sync_system_bars(&self, dark: bool, bg_rgb: u32) {
+            self.bars.lock().unwrap().push((dark, bg_rgb));
+        }
+        fn take_pending_pick(&self) -> Result<Option<(String, String)>> {
+            Ok(self.pending.lock().unwrap().take())
+        }
+    }
+
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = Arc::new(ChromeProvider::default());
+    *provider.pending.lock().unwrap() = Some(("tree:recovered".into(), "Recovered".into()));
+    provider
+        .inner
+        .docs
+        .lock()
+        .unwrap()
+        .insert("Texts/Note.md".into(), "# Note\n\nBody".into());
+
+    let handle = cx.open_window(size(px(360.), px(640.)), |window, cx| {
+        Workspace::mobile(files.path().to_owned(), provider.clone(), window, cx)
+    });
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, _, cx| {
+            assert_eq!(view.phone().library.current, Location::Home { id: 1 });
+            assert_eq!(view.mobile_vault_name().as_deref(), Some("Recovered"));
+            let bars = provider.bars.lock().unwrap();
+            assert_eq!(bars.len(), 1);
+            assert!(bars[0].0); // Starts dark by default.
+            drop(bars);
+
+            let light = crate::config::write_preset(&view.config_dir, false).unwrap();
+            view.update_theme(Ok(light), cx);
+            let bars = provider.bars.lock().unwrap();
+            assert_eq!(bars.len(), 2);
+            assert!(!bars[1].0); // Synced to light system bars.
+            assert_ne!(bars[0].1, bars[1].1);
+        })
+        .unwrap();
+}
+
+fn dispatch_touch(
+    cx: &mut TestAppContext,
+    handle: gpui::WindowHandle<Workspace>,
+    phase: gpui::TouchPhase,
+    position: gpui::Point<gpui::Pixels>,
+) {
+    use gpui::{AppContext as _, InputEvent as _, TouchEvent, TouchId};
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            TouchEvent {
+                id: TouchId(1),
+                phase,
+                position,
+                predicted_position: None,
+                force: None,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+}
+
+fn drag_touch(
+    cx: &mut TestAppContext,
+    handle: gpui::WindowHandle<Workspace>,
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+    long_press: bool,
+) {
+    use gpui::TouchPhase;
+    dispatch_touch(cx, handle, TouchPhase::Started, from);
+    if long_press {
+        cx.dispatcher.advance_clock(
+            gpui::GestureTuning::default().long_press_duration + std::time::Duration::from_millis(5),
+        );
+        cx.run_until_parked();
+    }
+    let steps = 5;
+    for step in 1..=steps {
+        let t = step as f32 / steps as f32;
+        let pos = gpui::point(
+            from.x + (to.x - from.x) * t,
+            from.y + (to.y - from.y) * t,
+        );
+        dispatch_touch(cx, handle, TouchPhase::Moved, pos);
+        cx.run_until_parked();
+    }
+    dispatch_touch(cx, handle, TouchPhase::Ended, to);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn mobile_long_press_book_opens_library_menu_and_moves_to_shelf(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = Arc::new(FakeProvider::default());
+    provider
+        .docs
+        .lock()
+        .unwrap()
+        .insert("Texts/Note.md".into(), "# Note\n\nBody".into());
+    let handle = cx.open_window(size(px(390.), px(820.)), |window, cx| {
+        Workspace::mobile(files.path().to_owned(), provider.clone(), window, cx)
+    });
+    // Link two vaults and open each once so both are shelved in session history.
+    for (tree, name) in [("tree:alpha", "Alpha"), ("tree:beta", "Beta")] {
+        handle
+            .update(cx, |view, window, cx| {
+                let phone = view.phone_mut();
+                let id = phone
+                    .library
+                    .link(&phone.files, tree.into(), name.into())
+                    .unwrap();
+                view.load_mobile_home(id, HomeStart::Overview, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+    // Create a second shelf and return to the Library.
+    handle
+        .update(cx, |view, window, cx| {
+            view.show_mobile_library(window, cx);
+            view.session.shelves.push(crate::config::Shelf {
+                name: "Archive".into(),
+                vaults: Vec::new(),
+            });
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+    let book_pos = app.debug_bounds("mobile-vault-0").unwrap().center();
+    let before_count = handle
+        .update(cx, |view, _, _| view.session.shelves[0].vaults.len())
+        .unwrap();
+    // Hold the book cover to open its options menu without opening the vault.
+    dispatch_touch(cx, handle, gpui::TouchPhase::Started, book_pos);
+    cx.dispatcher.advance_clock(
+        gpui::GestureTuning::default().long_press_duration + std::time::Duration::from_millis(5),
+    );
+    cx.run_until_parked();
+    dispatch_touch(cx, handle, gpui::TouchPhase::Ended, book_pos);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.phone().library.current, Location::Library);
+            assert!(view.context_menu.is_some());
+        })
+        .unwrap();
+    tap(&mut app, "context-menu/move-to-shelf/Archive");
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.session.shelves[0].vaults.len(), before_count - 1);
+            assert_eq!(view.session.shelves[1].vaults.len(), 1);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn mobile_touch_drag_reorders_outline_sections_and_manuscript_chapters(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = Arc::new(FakeProvider::default());
+    {
+        let mut docs = provider.docs.lock().unwrap();
+        docs.insert(
+            "Outlines/Plan.md".into(),
+            "# Plan\n\n- Opening\n- Middle\n- Finale\n".into(),
+        );
+        docs.insert(
+            "Manuscripts/Book.md".into(),
+            "# Book\n\n<!-- twome: manuscript -->\n\n## Chapters\n\n- [[One]]\n- [[Two]]\n".into(),
+        );
+        docs.insert("Texts/One.md".into(), "# One\n\nFirst body.".into());
+        docs.insert("Texts/Two.md".into(), "# Two\n\nSecond body.".into());
+    }
+    let handle = cx.open_window(size(px(390.), px(820.)), |window, cx| {
+        Workspace::mobile(files.path().to_owned(), provider.clone(), window, cx)
+    });
+    handle
+        .update(cx, |view, window, cx| {
+            let phone = view.phone_mut();
+            let id = phone
+                .library
+                .link(&phone.files, "tree:novel".into(), "Novel".into())
+                .unwrap();
+            view.load_mobile_home(id, HomeStart::Overview, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    // Open the outline and drag section 0 ("Opening") onto section 2 ("Finale") via its grip.
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_mobile(1, PathBuf::from("Outlines/Plan.md"), None, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    // Drag section 0 ("Opening") onto the middle of section 1 ("Middle") to nest it inside Middle.
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+    let grip_pos = app.debug_bounds("outline-drag-grip-0").unwrap().center();
+    let middle_bounds = app.debug_bounds("outline-row-1").unwrap();
+    drag_touch(cx, handle, grip_pos, middle_bounds.center(), false);
+
+    handle
+        .update(cx, |view, _, _| {
+            let outline = view.vault.as_ref().unwrap().entries[Path::new("Outlines/Plan.md")]
+                .text
+                .clone();
+            assert!(
+                outline.contains("- Middle\n  - Opening\n"),
+                "expected Opening nested inside Middle: {outline}"
+            );
+        })
+        .unwrap();
+
+    // Drag nested "Opening" (now row 1) past "Finale" (row 2) to un-nest it at the end after Finale.
+    app.run_until_parked();
+    let nested_grip = app.debug_bounds("outline-drag-grip-1").unwrap().center();
+    let finale_bounds = app.debug_bounds("outline-row-2").unwrap();
+    let below_finale = gpui::point(
+        finale_bounds.left() + px(24.),
+        finale_bounds.bottom() + px(64.),
+    );
+    drag_touch(cx, handle, nested_grip, below_finale, false);
+
+    handle
+        .update(cx, |view, _, _| {
+            let outline = view.vault.as_ref().unwrap().entries[Path::new("Outlines/Plan.md")]
+                .text
+                .clone();
+            assert!(
+                outline.contains("- Finale\n- Opening\n"),
+                "expected Opening un-nested after Finale: {outline}"
+            );
+        })
+        .unwrap();
+
+    // Open the manuscript chapter navigator and drag chapter 0 ("One") onto chapter 1 ("Two") via its grip.
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, PathBuf::from("Manuscripts/Book.md"), window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+    tap(&mut app, "open-chapters");
+    app.run_until_parked();
+    let ch_grip = app
+        .debug_bounds("manuscript-chapter-grip-0-0")
+        .unwrap()
+        .center();
+    let ch_target = app
+        .debug_bounds("manuscript-panel-chapter-0-1")
+        .unwrap()
+        .center();
+    drag_touch(cx, handle, ch_grip, ch_target, false);
+
+    handle
+        .update(cx, |view, _, _| {
+            let chapters = view
+                .vault
+                .as_ref()
+                .unwrap()
+                .chapters(Path::new("Manuscripts/Book.md"));
+            assert_eq!(chapters[0].title, "Two");
+            assert_eq!(chapters[1].title, "One");
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn mobile_bars_auto_hide_on_scroll_and_typing_and_reveal_on_tap(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = Arc::new(FakeProvider::default());
+    let long_chapter = (0..60)
+        .map(|i| format!("Paragraph {i} of a long manuscript chapter for scrolling.\n"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    {
+        let mut docs = provider.docs.lock().unwrap();
+        docs.insert(
+            "Manuscripts/Book.md".into(),
+            "# Book\n\n<!-- twome: manuscript -->\n\n## Chapters\n\n- [[One]]\n".into(),
+        );
+        docs.insert("Texts/One.md".into(), format!("# One\n\n{long_chapter}"));
+    }
+    let handle = cx.open_window(size(px(390.), px(640.)), |window, cx| {
+        Workspace::mobile(files.path().to_owned(), provider.clone(), window, cx)
+    });
+    handle
+        .update(cx, |view, window, cx| {
+            let phone = view.phone_mut();
+            let id = phone
+                .library
+                .link(&phone.files, "tree:novel".into(), "Novel".into())
+                .unwrap();
+            view.load_mobile_home(id, HomeStart::Overview, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, PathBuf::from("Manuscripts/Book.md"), window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+    let clock = cx.dispatcher.clone();
+    let advance = |app: &mut gpui::VisualTestContext, ms| {
+        app.run_until_parked();
+        clock.advance_clock(std::time::Duration::from_millis(ms));
+        app.update(|window, cx| window.simulate_next_frame(cx));
+        app.run_until_parked();
+    };
+    // Bars start visible on manuscript overview.
+    assert!(app.debug_bounds("open-chapters").is_some());
+
+    // Scrolling down hides both top and bottom manuscript bars.
+    let center = gpui::point(px(195.), px(320.));
+    app.simulate_event(gpui::ScrollEvent {
+        position: center,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-120.))),
+        modifiers: gpui::Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Touch,
+    });
+    advance(&mut app, 400);
+    assert!(app.debug_bounds("open-chapters").is_none());
+    assert!(app.debug_bounds("mobile-reveal-bars").is_some());
+
+    // Tapping the top reveal strip brings the bars right back.
+    tap(&mut app, "mobile-reveal-bars");
+    advance(&mut app, 400);
+    assert!(app.debug_bounds("open-chapters").is_some());
+
+    // Scrolling down again hides them, then scrolling up reveals them.
+    app.simulate_event(gpui::ScrollEvent {
+        position: center,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-120.))),
+        modifiers: gpui::Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Touch,
+    });
+    advance(&mut app, 400);
+    assert!(app.debug_bounds("open-chapters").is_none());
+
+    app.simulate_event(gpui::ScrollEvent {
+        position: center,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(60.))),
+        modifiers: gpui::Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Touch,
+    });
+    advance(&mut app, 400);
+    assert!(app.debug_bounds("open-chapters").is_some());
+}
+
+#[gpui::test]
+fn external_keyboard_gates_shortcuts_ui_and_dispatch(cx: &mut TestAppContext) {
+    use crate::actions::Action;
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    let handle = open_story(cx, files.path(), &provider);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+
+    // Without an external keyboard: shortcuts are hidden and unavailable.
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(!view.platform().hardware_keyboard);
+            assert!(!view.action_available(0, &Action::Shortcuts));
+            assert!(view.action_shortcut(&Action::Bold).is_none());
+            assert_eq!(view.action_hint(&Action::Settings, "Settings"), "Settings");
+            view.run_action(0, Action::Settings, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("settings-shortcuts").is_none());
+
+    // Connecting an external keyboard exposes shortcuts UI and hotkeys live.
+    provider.hardware_keyboard.store(true, Ordering::Relaxed);
+    handle
+        .update(cx, |view, _, cx| {
+            view.sync_hardware_keyboard(cx);
+            assert!(view.platform().hardware_keyboard);
+            assert!(view.action_shortcut(&Action::Bold).is_some());
+            assert!(view.action_hint(&Action::Settings, "Settings").contains('('));
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("settings-shortcuts").is_some());
+    tap(&mut app, "settings-shortcuts");
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.settings_tab, crate::workspace::settings::Tab::Shortcuts);
+        })
+        .unwrap();
+
+    // Closing Settings while the keyboard is connected keeps Action::Shortcuts available.
+    handle
+        .update(cx, |view, window, cx| {
+            view.mobile_back(window, cx);
+            assert!(view.action_available(0, &Action::Shortcuts));
+            view.run_action(0, Action::Shortcuts, window, cx);
+            assert_eq!(view.settings_tab, crate::workspace::settings::Tab::Shortcuts);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    // Unplugging the external keyboard while viewing Shortcuts falls back cleanly.
+    provider.hardware_keyboard.store(false, Ordering::Relaxed);
+    handle
+        .update(cx, |view, _, cx| view.sync_hardware_keyboard(cx))
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("settings-shortcuts").is_none());
+    handle
+        .update(cx, |view, window, cx| {
+            assert_eq!(view.settings_tab, crate::workspace::settings::Tab::Writing);
+            view.mobile_back(window, cx);
+            assert!(!view.action_available(0, &Action::Shortcuts));
         })
         .unwrap();
 }

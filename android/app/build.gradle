@@ -3,9 +3,26 @@ plugins {
 }
 
 def abi = providers.gradleProperty('abi').getOrElse('arm64-v8a')
+def twomeVersion = providers.gradleProperty('twomeVersion').getOrElse('dev')
+def semver = (twomeVersion =~ /^(\d+)\.(\d+)\.(\d+)/)
+def computedVersionCode = semver.find()
+        ? (semver.group(1).toInteger() * 10000 + semver.group(2).toInteger() * 100 + semver.group(3).toInteger())
+        : 1
+def keystorePath = providers.gradleProperty('twomeKeystore')
+        .orElse(providers.environmentVariable('TWOME_KEYSTORE'))
+        .orNull
+def keystorePassword = providers.gradleProperty('twomeKeystorePassword')
+        .orElse(providers.environmentVariable('TWOME_KEYSTORE_PASSWORD'))
+        .orNull
+def keyAliasValue = providers.gradleProperty('twomeKeyAlias')
+        .orElse(providers.environmentVariable('TWOME_KEY_ALIAS'))
+        .orNull
+def keyPasswordValue = providers.gradleProperty('twomeKeyPassword')
+        .orElse(providers.environmentVariable('TWOME_KEY_PASSWORD'))
+        .orNull
 
 android {
-    namespace = 'org.twome.twome'
+    namespace = 'org.twdoor.twome'
     compileSdk = 36
     ndkVersion = '29.0.14206865'
 
@@ -14,13 +31,30 @@ android {
     }
 
     defaultConfig {
-        applicationId = 'org.twome.twome'
+        applicationId = 'org.twdoor.twome'
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = providers.gradleProperty('twomeVersion').getOrElse('dev')
+        versionCode = computedVersionCode
+        versionName = twomeVersion
         ndk.abiFilters.add(abi)
     }
+
+    if (keystorePath) {
+        signingConfigs {
+            release {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+            }
+        }
+        buildTypes {
+            release {
+                signingConfig = signingConfigs.release
+            }
+        }
+    }
+
     sourceSets {
         main {
             jniLibs.srcDir rootProject.file('../target/android/jniLibs')

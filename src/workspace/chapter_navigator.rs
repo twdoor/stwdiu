@@ -6,14 +6,15 @@ use ely_core::{
     theme::{ActiveTheme, ControlSize},
 };
 use gpui::{
-    App, ClickEvent, Context, Div, FontWeight, IntoElement, Keystroke, MouseButton, Role, Window,
-    div, prelude::*, px,
+    App, ClickEvent, Context, Div, DragMoveEvent, FontWeight, IntoElement, Keystroke, MouseButton,
+    Role, Window, canvas, div, prelude::*, px,
 };
 
 use super::{
-    Form, Workspace,
+    ChapterDropPreview, Form, Workspace,
     context_menu::Action,
     home::format_count,
+    mobile::drag::{TouchDragItem, TouchDropTarget},
     outline_view::DragLabel,
     search::match_rank,
     tooltip::{IconButton, Tooltip},
@@ -425,8 +426,7 @@ impl Workspace {
                         .child(
                             icon_button(
                                 ("find-chapter", slot),
-                                self.keybinds
-                                    .hint(&crate::actions::Action::Chapters, "Find a chapter"),
+                                self.action_hint(&crate::actions::Action::Chapters, "Find a chapter"),
                                 IconName::Search,
                                 cx,
                                 move |view, window, cx| {
@@ -579,8 +579,45 @@ impl Workspace {
         let found = matches(chapters, query);
         let reorder =
             (writable && query.is_empty() && chapters.len() > 1).then_some(chapters.len());
+        let book_path = self.panes[slot].document();
+        let chapter_preview = self.chapter_drop.as_ref().filter(|p| {
+            reorder.is_some()
+                && p.slot == slot
+                && book_path == Some(p.book.as_path())
+                && p.from != p.to
+                && p.to < chapters.len()
+        });
+        if chapter_preview.is_none() {
+            *self.chapter_ghost_bounds.borrow_mut() = None;
+        }
+        let mut chapter_elements: Vec<gpui::AnyElement> = Vec::with_capacity(found.len() + 1);
+        for (position, index) in found.into_iter().enumerate() {
+            if let Some(preview) = chapter_preview
+                && preview.to == index
+                && preview.from > preview.to
+            {
+                chapter_elements.push(self.chapter_ghost_row(preview, touch, cx));
+            }
+            chapter_elements.push(
+                self.chapter_row(
+                    slot,
+                    index,
+                    &chapters[index],
+                    reorder,
+                    (form.is_some() || touch) && position == state.selected,
+                    cx,
+                )
+                .into_any_element(),
+            );
+            if let Some(preview) = chapter_preview
+                && preview.to == index
+                && preview.from < preview.to
+            {
+                chapter_elements.push(self.chapter_ghost_row(preview, touch, cx));
+            }
+        }
         let rows = rows
-            .when(found.is_empty(), |rows| {
+            .when(chapter_elements.is_empty(), |rows| {
                 rows.child(
                     small_label(
                         if chapters.is_empty() {
@@ -593,16 +630,7 @@ impl Workspace {
                     .p_2(),
                 )
             })
-            .children(found.into_iter().enumerate().map(|(position, index)| {
-                self.chapter_row(
-                    slot,
-                    index,
-                    &chapters[index],
-                    reorder,
-                    (form.is_some() || touch) && position == state.selected,
-                    cx,
-                )
-            }))
+            .children(chapter_elements)
             .children(
                 outlines
                     .into_iter()
@@ -689,6 +717,104 @@ impl Workspace {
             })
     }
 
+    pub(super) fn preview_chapter_drop(
+        &mut self,
+        slot: usize,
+        book: &std::path::Path,
+        from: usize,
+        to: usize,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        if from == to {
+            return;
+        }
+        let next = ChapterDropPreview {
+            slot,
+            book: book.to_owned(),
+            from,
+            to,
+            title,
+        };
+        if self.chapter_drop.as_ref() != Some(&next) {
+            self.chapter_drop = Some(next);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn clear_chapter_drop(&mut self, cx: &mut Context<Self>) {
+        *self.chapter_ghost_bounds.borrow_mut() = None;
+        if self.chapter_drop.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn chapter_ghost_row(
+        &self,
+        preview: &ChapterDropPreview,
+        touch: bool,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let colors = &cx.theme().colors;
+        let ghost_bounds = self.chapter_ghost_bounds.clone();
+        let slot = preview.slot;
+        let book = preview.book.clone();
+        let to = preview.to;
+        row()
+            .id("chapter-drop-ghost")
+            .debug_selector(|| "chapter-drop-ghost".into())
+            .relative()
+            .h(px(if touch { 54. } else { ROW }))
+            .flex_none()
+            .gap_2()
+            .px_2()
+            .rounded(corner_radius(cx))
+            .bg(colors.accent.opacity(0.16))
+            .on_drop(cx.listener(move |view, drag: &ChapterDrag, window, cx| {
+                view.clear_chapter_drop(cx);
+                if drag.slot == slot
+                    && drag.index != to
+                    && view.panes[slot].document() == Some(book.as_path())
+                {
+                    view.reorder_chapter(slot, drag.index, to, window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .w(px(3.))
+                    .h(px(if touch { 24. } else { 18. }))
+                    .rounded_full()
+                    .bg(colors.accent)
+                    .flex_none(),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(colors.accent)
+                    .child(format!("{:02}", to + 1)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors.fg.opacity(0.88))
+                    .child(preview.title.clone()),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), _, _| {
+                        *ghost_bounds.borrow_mut() = Some(bounds);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
+    }
+
     fn chapter_row(
         &self,
         slot: usize,
@@ -701,11 +827,38 @@ impl Workspace {
         let colors = &cx.theme().colors;
         let pane = &self.panes[slot];
         let touch = self.touch_ui();
-        let reorder = order.is_some() && !touch;
+        let reorder = order.is_some();
         let current = chapter.path.is_some() && chapter.path == pane.selected_editor;
         let missing = chapter.path.is_none();
         let path = chapter.path.clone();
         let book = pane.document().unwrap().to_owned();
+        let touch_item = TouchDragItem::Chapter {
+            slot,
+            book: book.clone(),
+            index,
+            title: chapter.title.clone(),
+        };
+        let touch_drop = TouchDropTarget::ChapterRow {
+            slot,
+            book: book.clone(),
+            index,
+        };
+        let dragging = reorder
+            && (self.chapter_drop.as_ref().is_some_and(|p| {
+                p.slot == slot && p.book == book && p.from == index
+            }) || (touch
+                && self.is_touch_dragging(|item| {
+                    matches!(
+                        item,
+                        TouchDragItem::Chapter {
+                            slot: s,
+                            book: b,
+                            index: i,
+                            ..
+                        } if *s == slot && *b == book && *i == index
+                    )
+                })));
+        let list_scroll = pane.manuscript_panel.scroll.clone();
         let words = chapter.path.as_ref().map(|path| {
             let entry = &self.vault.as_ref().unwrap().entries[path];
             let editor = pane
@@ -727,41 +880,69 @@ impl Workspace {
             } else {
                 colors.fg_muted
             })
-            .when(reorder, |num| {
+            .when(reorder && !touch, |num| {
                 num.group_hover("chapter-row", |style| style.opacity(0.))
             })
             .child(format!("{:02}", index + 1));
-        let grip = row()
-            .relative()
-            .w(px(25.))
-            .h_full()
-            .justify_center()
-            .flex_none()
-            .child(number)
-            .when(reorder, |grip| {
-                let drag = ChapterDrag {
-                    slot,
-                    book: book.clone(),
-                    index,
-                    title: chapter.title.clone(),
-                };
-                grip.child(
-                    row()
-                        .id(("chapter-grip", index))
-                        .debug_selector(move || format!("manuscript-chapter-grip-{slot}-{index}"))
-                        .absolute()
-                        .inset_0()
-                        .justify_center()
-                        .opacity(0.)
-                        .group_hover("chapter-row", |style| style.opacity(1.))
-                        .cursor(gpui::CursorStyle::OpenHand)
-                        .tooltip(Tooltip::text("Drag to reorder"))
-                        .on_drag(drag, |drag, _, _, cx| {
-                            cx.new(|_| DragLabel(drag.title.clone()))
-                        })
-                        .child(icon(IconName::GripVertical, colors.fg_muted)),
-                )
-            });
+        let grip = if touch {
+            row()
+                .flex_none()
+                .h_full()
+                .gap_1()
+                .when(reorder, |grip| {
+                    grip.child(
+                        row()
+                            .id(("chapter-grip", index))
+                            .debug_selector(move || format!("manuscript-chapter-grip-{slot}-{index}"))
+                            .relative()
+                            .w(px(32.))
+                            .h_full()
+                            .justify_center()
+                            .opacity(0.75)
+                            .children(self.touch_drag_source(
+                                touch_item.clone(),
+                                true,
+                                list_scroll.clone(),
+                            ))
+                            .child(icon(IconName::GripVertical, colors.fg_muted)),
+                    )
+                })
+                .child(row().w(px(22.)).justify_center().child(number))
+        } else {
+            row()
+                .relative()
+                .w(px(25.))
+                .h_full()
+                .justify_center()
+                .flex_none()
+                .child(number)
+                .when(reorder, |grip| {
+                    let drag = ChapterDrag {
+                        slot,
+                        book: book.clone(),
+                        index,
+                        title: chapter.title.clone(),
+                    };
+                    grip.child(
+                        row()
+                            .id(("chapter-grip", index))
+                            .debug_selector(move || {
+                                format!("manuscript-chapter-grip-{slot}-{index}")
+                            })
+                            .absolute()
+                            .inset_0()
+                            .justify_center()
+                            .opacity(0.)
+                            .group_hover("chapter-row", |style| style.opacity(1.))
+                            .cursor(gpui::CursorStyle::OpenHand)
+                            .tooltip(Tooltip::text("Drag to reorder"))
+                            .on_drag(drag, |drag, _, _, cx| {
+                                cx.new(|_| DragLabel(drag.title.clone()))
+                            })
+                            .child(icon(IconName::GripVertical, colors.fg_muted)),
+                    )
+                })
+        };
         let jump = row()
             .id(("jump-to-manuscript-chapter", index))
             .debug_selector(move || format!("jump-to-manuscript-chapter-{slot}-{index}"))
@@ -775,15 +956,17 @@ impl Workspace {
             .min_w_0()
             .pl_1()
             .cursor_pointer()
-            .tooltip(Tooltip::text(match words {
-                Some(words) => format!(
-                    "{} · {} {}",
-                    chapter.title,
-                    format_count(words as u64),
-                    if words == 1 { "word" } else { "words" }
-                ),
-                None => format!("{} · Missing file · Replace link", chapter.title),
-            }))
+            .when(!touch, |item| {
+                item.tooltip(Tooltip::text(match words {
+                    Some(words) => format!(
+                        "{} · {} {}",
+                        chapter.title,
+                        format_count(words as u64),
+                        if words == 1 { "word" } else { "words" }
+                    ),
+                    None => format!("{} · Missing file · Replace link", chapter.title),
+                }))
+            })
             .child(
                 div()
                     .min_w_0()
@@ -849,6 +1032,7 @@ impl Workspace {
                 );
         row()
             .id(("chapter-row", index))
+            .relative()
             .group("chapter-row")
             .debug_selector(move || format!("manuscript-panel-chapter-{slot}-{index}"))
             .h(px(if touch { 54. } else { ROW }))
@@ -858,6 +1042,11 @@ impl Workspace {
             .rounded(corner_radius(cx))
             .when(current, |line| line.bg(colors.accent.opacity(0.11)))
             .when(highlighted, |line| line.bg(colors.active))
+            .when(dragging, |line| line.opacity(0.3))
+            .when(touch && reorder, |line| {
+                line.children(self.touch_drag_source(touch_item, false, list_scroll))
+                    .children(self.touch_drop_target(touch_drop))
+            })
             .hover(|style| style.bg(colors.hover))
             .on_mouse_down(
                 MouseButton::Right,
@@ -870,14 +1059,31 @@ impl Workspace {
                 }),
             )
             .when(reorder, |line| {
-                line.drag_over::<ChapterDrag>(move |style, drag, _, cx| {
-                    if drag.slot != slot || drag.book != book || drag.index == index {
-                        return style;
-                    }
-                    style.bg(cx.theme().colors.accent.opacity(0.24))
-                })
+                let move_book = book.clone();
+                line.on_drag_move::<ChapterDrag>(cx.listener(
+                    move |view, event: &DragMoveEvent<ChapterDrag>, _, cx| {
+                        if !event.bounds.contains(&event.event.position) {
+                            return;
+                        }
+                        if view
+                            .chapter_ghost_bounds
+                            .borrow()
+                            .is_some_and(|b| b.contains(&event.event.position))
+                        {
+                            return;
+                        }
+                        let drag = event.drag(cx);
+                        if drag.slot != slot || drag.book != move_book || drag.index == index {
+                            return;
+                        }
+                        let from = drag.index;
+                        let title = drag.title.clone();
+                        view.preview_chapter_drop(slot, &move_book, from, index, title, cx);
+                    },
+                ))
                 .on_drop(cx.listener(
                     move |view, drag: &ChapterDrag, window, cx| {
+                        view.clear_chapter_drop(cx);
                         if drag.slot == slot
                             && drag.index != index
                             && view.panes[slot].document() == Some(drag.book.as_path())

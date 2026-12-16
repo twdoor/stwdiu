@@ -724,7 +724,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn shelve_vault(
+    pub(super) fn shelve_vault(
         &mut self,
         path: &Path,
         shelf: usize,

@@ -85,8 +85,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.stop_index_check();
-        if id == 0 {
-            let root = self.local_vault_root();
+        if self.is_local_vault(id) {
+            let root = match self.mobile_vault_root(id) {
+                Ok(root) => root,
+                Err(error) => return self.set_status(error, cx),
+            };
             if let Err(error) = fs::create_dir_all(&root) {
                 return self.set_status(error.into(), cx);
             }
@@ -94,11 +97,11 @@ impl Workspace {
                 return;
             }
             self.phone_mut().indexed = true;
-            self.show_mobile_home(0, window, cx);
+            self.show_mobile_home(id, window, cx);
             match start {
                 HomeStart::Overview | HomeStart::Refresh(None) => {}
                 HomeStart::Folder(path) | HomeStart::Refresh(Some(path)) => {
-                    self.browse_mobile(0, path, window, cx)
+                    self.browse_mobile(id, path, window, cx)
                 }
                 HomeStart::Resume => {
                     if let Some(path) = self.active_vault_history().and_then(|history| {
@@ -440,12 +443,13 @@ impl Workspace {
             Chapters if self.phone().chapter.is_some() => {
                 self.go_mobile(Destination::Contents, window, cx)
             }
-            Browse | Open | NewVault if self.phone().library.current == Location::Library => {
+            Browse | Open if self.phone().library.current == Location::Library => {
                 self.pick_mobile(window, cx)
             }
-            Browse | Open | NewVault => {
+            Browse | Open => {
                 self.go_mobile(Destination::Change(Box::new(Self::pick_mobile)), window, cx)
             }
+            NewVault => self.go_mobile(Destination::Form(Form::NewVault), window, cx),
             Sidebar => self.go_mobile(Destination::Sidebar, window, cx),
             Forward => self.go_mobile(Destination::Forward, window, cx),
             Split => self.go_mobile(Destination::Split, window, cx),
@@ -513,7 +517,7 @@ impl Workspace {
         let Some(id) = current.id() else { return };
         let name = self.form_input.read(cx).text().trim();
         if matches!(form, Form::NewWiki | Form::NewFolder | Form::NewCategory) {
-            if id == 0 {
+            if self.is_local_vault(id) {
                 let name = name.to_owned();
                 let (_, description) = self.creation_options(Path::new(""), cx);
                 let description = description.trim().to_owned();
@@ -538,7 +542,7 @@ impl Workspace {
                         if form != Form::NewFolder && words > 0 {
                             view.record_vault_work(words, cx);
                         }
-                        view.browse_mobile(0, path, window, cx);
+                        view.browse_mobile(id, path, window, cx);
                     },
                 );
                 return;

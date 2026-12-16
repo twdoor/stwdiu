@@ -1,9 +1,9 @@
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
-use gpui::{Context, Task, Window};
+use gpui::{Context, Task, Window, px};
 
 use super::{Workspace, edge_surface::Reveal};
-use crate::templates::DocumentView;
+use crate::{mobile_storage::Location, templates::DocumentView, vault::Kind};
 
 #[derive(Default)]
 pub(super) struct WritingTools {
@@ -72,8 +72,121 @@ impl Workspace {
             .animate(pinned || self.tools.shown, window, cx);
     }
 
+    fn mobile_auto_hide_doc(&self) -> Option<PathBuf> {
+        let phone = self.mobile.as_ref()?;
+        if phone.loading
+            || phone.forgetting.is_some()
+            || phone.links_open
+            || self.form.is_some()
+            || self.sidebar.drawer
+            || self.panes[0].panel.is_some()
+            || self.panes[1].picker.is_some()
+            || self.mobile_split()
+        {
+            return None;
+        }
+        match &phone.library.current {
+            Location::Editor { path, .. } => Some(path.clone()),
+            Location::Overview { path, .. }
+                if self
+                    .vault
+                    .as_ref()
+                    .and_then(|v| v.entries.get(path))
+                    .is_some_and(|e| e.kind == Kind::Manuscript) =>
+            {
+                Some(path.clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn prepare_mobile_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.mobile_auto_hide_doc();
+        let Some(doc) = doc else {
+            self.tools.writing = false;
+            self.tools.shown = true;
+            self.tools.reveal.open = true;
+            self.tools.amount = 1.;
+            self.tools.idle = None;
+            if let Some(phone) = self.mobile.as_mut() {
+                phone.last_scroll_doc = None;
+                phone.last_scroll_y = px(0.);
+            }
+            return;
+        };
+        let scroll_y = self.panes[0].scroll.offset().y;
+        let changed = !self.tools.writing
+            || self
+                .mobile
+                .as_ref()
+                .is_none_or(|phone| phone.last_scroll_doc.as_ref() != Some(&doc));
+        if changed {
+            self.tools = WritingTools {
+                writing: true,
+                shown: true,
+                amount: 1.,
+                ..Default::default()
+            };
+            self.tools.reveal.open = true;
+            let phone = self.phone_mut();
+            phone.last_scroll_doc = Some(doc);
+            phone.last_scroll_y = scroll_y;
+        } else {
+            let last_y = self.phone().last_scroll_y;
+            let delta = scroll_y - last_y;
+            let focused = self.panes[0]
+                .editor()
+                .is_some_and(|e| e.input.read(cx).focus().is_focused(window));
+            if delta != px(0.) {
+                if scroll_y >= -px(16.) && !focused {
+                    self.tools.shown = true;
+                    self.phone_mut().last_scroll_y = scroll_y;
+                } else if delta < -px(18.) && scroll_y < -px(24.) {
+                    self.tools.shown = false;
+                    self.phone_mut().last_scroll_y = scroll_y;
+                } else if delta > px(14.) {
+                    self.tools.shown = true;
+                    self.phone_mut().last_scroll_y = scroll_y;
+                }
+            }
+        }
+        let pinned = self.context_menu.is_some()
+            || self.image_preview.is_some()
+            || self.phone().sync_error.is_some();
+        self.tools.amount = self
+            .tools
+            .reveal
+            .animate(pinned || self.tools.shown, window, cx);
+    }
+
+    pub(super) fn handle_mobile_scroll(
+        &mut self,
+        event: &gpui::ScrollEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tools.writing {
+            return;
+        }
+        let dy = event.delta.pixel_delta(px(20.)).y;
+        let scroll_y = self.panes[0].scroll.offset().y;
+        let focused = self.panes[0]
+            .editor()
+            .is_some_and(|e| e.input.read(cx).focus().is_focused(window));
+        if dy < -px(3.) && (scroll_y < -px(16.) || scroll_y + dy < -px(24.)) {
+            self.phone_mut().last_scroll_y = scroll_y;
+            self.set_tools_visible(false, cx);
+        } else if dy > px(3.) || (scroll_y >= -px(12.) && !focused) {
+            self.phone_mut().last_scroll_y = scroll_y;
+            self.set_tools_visible(true, cx);
+        }
+    }
+
     pub(super) fn set_tools_visible(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.tools.idle = None;
+        if let Some(phone) = self.mobile.as_mut() {
+            phone.last_scroll_y = self.panes[0].scroll.offset().y;
+        }
         if self.tools.shown != shown {
             self.tools.shown = shown;
             cx.notify();

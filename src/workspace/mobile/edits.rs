@@ -35,7 +35,7 @@ impl Workspace {
                         return;
                     }
                 };
-                if id == 0 {
+                if view.is_local_vault(id) {
                     let root = view.vault.as_ref().unwrap().root.clone();
                     if let Err(error) = LocalFsStore::new(root).commit(&patch) {
                         if view.form.is_some() {

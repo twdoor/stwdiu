@@ -433,7 +433,9 @@ impl Workspace {
                         self.writing_surface(slot, path, vault, body, cx)
                     })
                     .when(
-                        self.tools.writing && view != DocumentView::Outline,
+                        self.tools.writing
+                            && self.mobile.is_none()
+                            && view != DocumentView::Outline,
                         |page| {
                             // Keep the fade inside the page margins and clear of the scrollbar.
                             page.child(
@@ -449,65 +451,54 @@ impl Workspace {
                     )
                     .children(manuscript_panel),
             )
-            .child(
-                row()
-                    .px_4()
-                    .h(px(DOCUMENT_STATUS_HEIGHT))
-                    .when(self.mobile_compact() && contents.is_none(), |bar| {
-                        bar.hidden()
-                    })
-                    .when_some(contents, |bar, chapters| {
-                        bar.h(px(52.)).child(
-                            div().debug_selector(|| "open-chapters".into()).child(
-                                button(
-                                    ("chapters", slot),
-                                    format!("Chapters ({})", chapters.len()),
-                                    IconName::List,
-                                    cx,
-                                    move |view, _, cx| view.pin_chapters(slot, cx),
-                                )
-                                .size(ControlSize::Lg),
-                            ),
+            .when(contents.is_none(), |page| {
+                page.child(
+                    row()
+                        .px_4()
+                        .h(px(DOCUMENT_STATUS_HEIGHT))
+                        .when(self.mobile_compact(), |bar| bar.hidden())
+                        .opacity(self.tools.amount)
+                        .flex_shrink_0()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .text_color(colors.fg_muted)
+                        .when(self.mobile.is_none() && self.dirty(slot, cx), |bar| {
+                            bar.child("Saving…")
+                        })
+                        .children(
+                            chapter_title.map(|title| div().min_w_0().truncate().child(title)),
                         )
-                    })
-                    .opacity(self.tools.amount)
-                    .flex_shrink_0()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .text_color(colors.fg_muted)
-                    .when(self.mobile.is_none() && self.dirty(slot, cx), |bar| {
-                        bar.child("Saving…")
-                    })
-                    .children(chapter_title.map(|title| div().min_w_0().truncate().child(title)))
-                    .child(div().flex_1())
-                    .when(
-                        self.tools.writing
-                            && self.appearance.layout.writing_hints
-                            && !self.show_split()
-                            && self.form.is_none()
-                            && pane.panel.is_none()
-                            && !self.sidebar.drawer,
-                        |bar| {
-                            let selected = pane
-                                .writing_input()
-                                .is_some_and(|input| !input.read(cx).selection().is_empty());
-                            let hint = if selected {
-                                "Right-click to format selection"
-                            } else if manuscript && !raw && pane_width >= 660. {
-                                "Pause at the left edge for chapters"
-                            } else if pane_width < 660. {
-                                "Esc for controls"
-                            } else {
-                                "Move to the top or press Esc for controls"
-                            };
-                            bar.child(div().min_w_0().truncate().child(hint))
-                                .child(div().flex_1())
-                        },
-                    )
-                    .children(words.map(|words| {
-                        format!("{words} {}", if words == 1 { "word" } else { "words" })
-                    })),
-            )
+                        .child(div().flex_1())
+                        .when(
+                            self.tools.writing
+                                && self.mobile.is_none()
+                                && self.appearance.layout.writing_hints
+                                && !self.show_split()
+                                && self.form.is_none()
+                                && pane.panel.is_none()
+                                && !self.sidebar.drawer,
+                            |bar| {
+                                let selected = pane
+                                    .writing_input()
+                                    .is_some_and(|input| !input.read(cx).selection().is_empty());
+                                let hint = if selected {
+                                    "Right-click to format selection"
+                                } else if manuscript && !raw && pane_width >= 660. {
+                                    "Pause at the left edge for chapters"
+                                } else if pane_width < 660. {
+                                    "Esc for controls"
+                                } else {
+                                    "Move to the top or press Esc for controls"
+                                };
+                                bar.child(div().min_w_0().truncate().child(hint))
+                                    .child(div().flex_1())
+                            },
+                        )
+                        .children(words.map(|words| {
+                            format!("{words} {}", if words == 1 { "word" } else { "words" })
+                        })),
+                )
+            })
             .when(
                 manuscript
                     && self.mobile.is_none()
@@ -533,7 +524,7 @@ impl Workspace {
                 )
             }))
             .when_some(panel, |body, panel| {
-                let top = if self.tools.writing {
+                let top = if self.tools.writing && self.mobile.is_none() {
                     WRITING_TOOLS_HEIGHT
                 } else {
                     0.
@@ -597,14 +588,20 @@ impl Workspace {
                             .w_full()
                             .mx_auto()
                             .px(px(PAGE_PADDING))
-                            .pt(px(if self.tools.writing {
+                            .pt(px(if self.tools.writing && self.mobile.is_none() {
                                 WRITING_TOOLS_HEIGHT + 16.
+                            } else if self.tools.writing && !self.mobile_compact() {
+                                super::mobile::view::MOBILE_HEADER_HEIGHT + 14.
                             } else if self.mobile_compact() {
                                 6.
                             } else {
                                 22.
                             }) + top)
-                            .pb(px(76.) + bottom)
+                            .pb(px(if self.tools.writing && self.mobile.is_some() {
+                                128.
+                            } else {
+                                76.
+                            }) + bottom)
                             .gap_5()
                             .when(wiki, |body| {
                                 body.child(self.wiki_entry_header(slot, path, vault, cx))
@@ -1001,8 +998,7 @@ impl Workspace {
                     .when(self.panes[slot].writing_input().is_some(), |bar| {
                         bar.child(icon_button(
                             ("insert-link", slot),
-                            self.keybinds
-                                .hint(&crate::actions::Action::Link, "Insert link"),
+                            self.action_hint(&crate::actions::Action::Link, "Insert link"),
                             IconName::Link,
                             cx,
                             move |view, window, cx| {

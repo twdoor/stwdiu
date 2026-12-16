@@ -1,8 +1,10 @@
 use std::path::Path;
 
-use crate::vault::Kind;
+use gpui::Context;
 
-use super::{Form, Workspace};
+use crate::{actions::Action, vault::Kind};
+
+use super::{Form, Workspace, settings::Tab};
 
 /// Explicit platform capabilities used by shared UI components instead of
 /// checking `self.mobile.is_some()` directly.
@@ -18,6 +20,8 @@ pub(super) struct Platform {
     pub sheet_forms: bool,
     /// Renders inline form fields inside rows/headers instead of dedicated form sheets.
     pub inline_forms: bool,
+    /// Physical hardware keyboard is available (always true on desktop; dynamic on Android).
+    pub hardware_keyboard: bool,
 }
 
 /// Shared metadata for rendering a `Form` in either a floating desktop popover
@@ -33,17 +37,47 @@ pub(super) struct FormSpec {
 impl Workspace {
     pub(super) fn platform(&self) -> Platform {
         let mobile = self.mobile.is_some();
+        let hardware_keyboard = self
+            .mobile
+            .as_ref()
+            .is_none_or(|phone| phone.has_hardware_keyboard());
         Platform {
             touch: mobile,
             raw_paths: !mobile,
             import_templates: mobile,
             sheet_forms: mobile,
             inline_forms: !mobile,
+            hardware_keyboard,
         }
     }
 
     pub(super) fn touch_ui(&self) -> bool {
         self.platform().touch
+    }
+
+    pub(super) fn action_hint(&self, action: &Action, label: &str) -> String {
+        if self.platform().hardware_keyboard {
+            self.keybinds.hint(action, label)
+        } else {
+            label.to_owned()
+        }
+    }
+
+    pub(super) fn action_shortcut(&self, action: &Action) -> Option<String> {
+        self.platform()
+            .hardware_keyboard
+            .then(|| self.keybinds.for_action(action).next().map(str::to_owned))
+            .flatten()
+    }
+
+    /// Refresh UI when an external keyboard connects or disconnects on Android.
+    pub fn sync_hardware_keyboard(&mut self, cx: &mut Context<Self>) {
+        if !self.platform().hardware_keyboard && self.settings_tab == Tab::Shortcuts {
+            self.settings_tab = Tab::Writing;
+            self.shortcuts = Default::default();
+            self.form_error = None;
+        }
+        cx.notify();
     }
 
     pub(super) fn form_spec(&self, slot: usize, form: Form) -> FormSpec {
@@ -57,8 +91,14 @@ impl Workspace {
                 confirm_only: false,
             },
             Form::NewVault => FormSpec {
-                title: "Create a vault".into(),
-                description: None,
+                title: if sheet {
+                    "New on-device vault".into()
+                } else {
+                    "Create a vault".into()
+                },
+                description: sheet.then(|| {
+                    "Stored inside Twome on this device. Use Open folder for a synced Android folder.".into()
+                }),
                 submit_label: "Create vault",
                 danger: false,
                 confirm_only: false,

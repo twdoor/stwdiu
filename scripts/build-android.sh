@@ -52,12 +52,19 @@ cp "$mobile/src/android/java/dev/gpui/mobile/GpuiInputActivity.java" \
    "$out/java/dev/gpui/mobile/"
 
 export CARGO_TARGET_DIR="$out/cargo"
-# The APK keeps its debug signing key. Optimize the native renderer, including
-# the text shaping, Markdown and graphics dependencies used on every frame.
+# Optimize the native renderer, including text shaping, Markdown and graphics
+# dependencies used on every frame. Build a signed release APK when
+# TWOME_KEYSTORE is provided; otherwise fall back to a local debug APK.
 (cd android && cargo ndk -t "$abi" -P 26 -o "$out/jniLibs" build --release --locked)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
-android/gradlew -p android --no-daemon --max-workers=2 -Pabi="$abi" -PtwomeVersion="$version" :app:assembleDebug
 mkdir -p "$destination"
-apk="$destination/Twome-Android-$abi-debug.apk"
-cp android/app/build/outputs/apk/debug/app-debug.apk "$apk"
+if [[ -n "${TWOME_KEYSTORE:-}" ]]; then
+    android/gradlew -p android --no-daemon --max-workers=2 -Pabi="$abi" -PtwomeVersion="$version" :app:assembleRelease
+    apk="$destination/Twome-Android-$abi.apk"
+    cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+else
+    android/gradlew -p android --no-daemon --max-workers=2 -Pabi="$abi" -PtwomeVersion="$version" :app:assembleDebug
+    apk="$destination/Twome-Android-$abi-debug.apk"
+    cp android/app/build/outputs/apk/debug/app-debug.apk "$apk"
+fi
 echo "Built $apk"

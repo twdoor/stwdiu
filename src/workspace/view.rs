@@ -69,7 +69,7 @@ pub(super) fn column() -> Div {
     div().flex().flex_col()
 }
 
-fn paper(cx: &App) -> Div {
+pub(super) fn paper(cx: &App) -> Div {
     div()
         .absolute()
         .inset_0()
@@ -78,7 +78,7 @@ fn paper(cx: &App) -> Div {
         .shadow(paper_shadows(cx).into())
 }
 
-fn pane_surface(background: Div, content: impl IntoElement, dim: f32, cx: &App) -> Div {
+pub(super) fn pane_surface(background: Div, content: impl IntoElement, dim: f32, cx: &App) -> Div {
     column()
         .relative()
         .flex_1()
@@ -286,6 +286,12 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.mobile.is_some() {
             return self.mobile_view(window, cx);
+        }
+        if !cx.has_active_drag() {
+            self.outline_drop = None;
+            *self.outline_ghost_bounds.borrow_mut() = None;
+            self.chapter_drop = None;
+            *self.chapter_ghost_bounds.borrow_mut() = None;
         }
         let now = cx.background_executor().now();
         if self
@@ -699,7 +705,7 @@ impl Workspace {
                     bar.child(
                         icon_button(
                             "swap-panes",
-                            self.keybinds.hint(&Action::Swap, "Swap panes"),
+                            self.action_hint(&Action::Swap, "Swap panes"),
                             IconName::Repeat,
                             cx,
                             |view, window, cx| view.swap_panes(window, cx),
@@ -710,8 +716,7 @@ impl Workspace {
                 .child(
                     icon_button(
                         "refresh",
-                        self.keybinds
-                            .hint(&Action::Refresh, "Refresh vault from disk"),
+                        self.action_hint(&Action::Refresh, "Refresh vault from disk"),
                         IconName::RotateCw,
                         cx,
                         |view, window, cx| view.refresh(window, cx),
@@ -722,7 +727,7 @@ impl Workspace {
             .child(
                 icon_button(
                     "settings",
-                    self.keybinds.hint(&Action::Settings, "Settings"),
+                    self.action_hint(&Action::Settings, "Settings"),
                     IconName::Settings,
                     cx,
                     |view, window, cx| view.show_form(view.active, Form::Settings, window, cx),
@@ -755,7 +760,7 @@ impl Workspace {
                             div().debug_selector(|| "toggle-sidebar".into()).child(
                                 icon_button(
                                     "toggle-sidebar",
-                                    self.keybinds.hint(
+                                    self.action_hint(
                                         &Action::Sidebar,
                                         if visible {
                                             "Hide sidebar"
@@ -807,10 +812,7 @@ impl Workspace {
                     .debug_selector(|| "command-panel-toggle".into())
                     .role(gpui::Role::Button)
                     .tab_index(0)
-                    .aria_label(
-                        self.keybinds
-                            .hint(&Action::Palette, "Search files and commands"),
-                    )
+                    .aria_label(self.action_hint(&Action::Palette, "Search files and commands"))
                     .cursor_pointer()
                     .rounded(corner_radius(cx))
                     .gap_2()
@@ -836,7 +838,7 @@ impl Workspace {
                                 },
                             ))
                             .when_some(
-                                self.keybinds.for_action(&Action::Palette).next(),
+                                self.action_shortcut(&Action::Palette),
                                 |search, key| {
                                     search.child(
                                         div()

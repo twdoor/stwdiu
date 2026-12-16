@@ -10,7 +10,8 @@ use anyhow::{Context, Result, ensure};
 
 use crate::{APP_ID, updates};
 
-const ENTRY: &str = include_str!("../packaging/org.twome.Twome.desktop");
+const ENTRY: &str = include_str!("../packaging/org.twdoor.twome.desktop");
+const LEGACY_APP_ID: &str = "org.twome.Twome";
 const ICON: &[u8] = include_bytes!("../twome_colored.svg");
 
 pub fn install() -> Result<PathBuf> {
@@ -58,12 +59,20 @@ fn register(data: &Path, executable: &Path, refresh: bool) -> Result<PathBuf> {
     if fs::read(&icon_file).as_deref().ok() != Some(ICON) {
         write_asset(&icon_file, ICON)?;
         // The themed icon cache observes the theme directory, not its individual files.
-        File::open(theme)?.set_modified(SystemTime::now())?;
+        File::open(&theme)?.set_modified(SystemTime::now())?;
     }
     if !refresh {
         let entry = ENTRY.replace("Exec=twome\n", &format!("{exec_line}\n"));
         if entry != existing {
             write_asset(&desktop_file, entry.as_bytes())?;
+        }
+        // Clean up the pre-0.7 desktop entry if it pointed to this launcher.
+        let legacy_desktop = applications.join(format!("{LEGACY_APP_ID}.desktop"));
+        if fs::read_to_string(&legacy_desktop)
+            .is_ok_and(|legacy| legacy.lines().any(|line| line == exec_line))
+        {
+            let _ = fs::remove_file(&legacy_desktop);
+            let _ = fs::remove_file(theme.join(format!("scalable/apps/{LEGACY_APP_ID}.svg")));
         }
     }
     Ok(desktop_file)

@@ -5341,3 +5341,65 @@ fn library_covers_are_portable_replaceable_and_optional(cx: &mut TestAppContext)
         Some(0x668ac3)
     );
 }
+
+#[gpui::test]
+fn desktop_outline_drag_shows_live_ghost_preview_and_nests(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let plan = vault.create(Kind::Outline, "Plan").unwrap();
+    vault
+        .save(&plan, "# Plan\n\n- Opening\n- Middle\n- Finale\n".into())
+        .unwrap();
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, plan.clone(), window, cx);
+        })
+        .unwrap();
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+    assert!(app.debug_bounds("outline-drop-ghost").is_none());
+
+    // Drag Opening's grip onto Middle with the mouse: live indented ghost renders, then drop nests it.
+    let modifiers = gpui::Modifiers::default();
+    let grip = app.debug_bounds("outline-drag-grip-0").unwrap().center();
+    let middle = app.debug_bounds("outline-row-1").unwrap();
+    app.simulate_mouse_down(grip, gpui::MouseButton::Left, modifiers);
+    app.simulate_mouse_move(
+        gpui::point(grip.x, grip.y + px(12.)),
+        Some(gpui::MouseButton::Left),
+        modifiers,
+    );
+    app.run_until_parked();
+    app.simulate_mouse_move(middle.center(), Some(gpui::MouseButton::Left), modifiers);
+    app.run_until_parked();
+
+    let middle = app.debug_bounds("outline-row-1").unwrap();
+    let ghost = app.debug_bounds("outline-drop-ghost").unwrap();
+    assert!(
+        ghost.left() > middle.left(),
+        "expected nested ghost indented past parent: ghost={ghost:?} middle={middle:?}"
+    );
+    assert!(ghost.top() >= middle.bottom());
+
+    // Releasing on the ghost commits the nested move and clears the ghost.
+    app.simulate_mouse_up(ghost.center(), gpui::MouseButton::Left, modifiers);
+    app.run_until_parked();
+    assert!(app.debug_bounds("outline-drop-ghost").is_none());
+    let text = handle
+        .update(cx, |view, _, _| view.vault.as_ref().unwrap().entries[&plan].text.clone())
+        .unwrap();
+    assert!(
+        text.contains("- Middle\n  - Opening\n"),
+        "expected Opening nested inside Middle: {text}"
+    );
+}

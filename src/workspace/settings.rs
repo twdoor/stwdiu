@@ -30,6 +30,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let tab = if tab == Tab::Shortcuts && !self.platform().hardware_keyboard {
+            Tab::Writing
+        } else {
+            tab
+        };
         if !matches!(self.form, Some((_, Form::Settings))) {
             self.show_form(self.active, Form::Settings, window, cx);
         }
@@ -63,7 +68,13 @@ impl Workspace {
 
     pub(super) fn settings_tabs(&self, window: &Window, cx: &Context<Self>) -> Div {
         let width = f32::from(window.viewport_size().width);
-        let tabs = [
+        let has_keyboard = self.platform().hardware_keyboard;
+        let active_tab = if self.settings_tab == Tab::Shortcuts && !has_keyboard {
+            Tab::Writing
+        } else {
+            self.settings_tab
+        };
+        let mut tabs = vec![
             (
                 "settings-writing",
                 "Writing",
@@ -76,22 +87,24 @@ impl Workspace {
                 IconName::Palette,
                 Tab::Appearance,
             ),
-            (
+        ];
+        if has_keyboard {
+            tabs.push((
                 "settings-shortcuts",
                 "Shortcuts",
                 IconName::Keyboard,
                 Tab::Shortcuts,
-            ),
-            #[cfg(target_os = "linux")]
-            (
-                "settings-updates",
-                "Updates",
-                IconName::Download,
-                Tab::Updates,
-            ),
-        ];
-        row().gap_1().children(tabs.map(|(id, label, glyph, tab)| {
-            let selected = self.settings_tab == tab;
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        tabs.push((
+            "settings-updates",
+            "Updates",
+            IconName::Download,
+            Tab::Updates,
+        ));
+        row().gap_1().children(tabs.into_iter().map(|(id, label, glyph, tab)| {
+            let selected = active_tab == tab;
             let root = div().debug_selector(move || id.into());
             if width < 490. || (label == "Updates" && width < 630.) {
                 root.child(
@@ -124,7 +137,12 @@ impl Workspace {
     }
 
     pub(super) fn settings_view(&self, max_height: f32, cx: &Context<Self>) -> Div {
-        let (id, settings) = match self.settings_tab {
+        let tab = if self.settings_tab == Tab::Shortcuts && !self.platform().hardware_keyboard {
+            Tab::Writing
+        } else {
+            self.settings_tab
+        };
+        let (id, settings) = match tab {
             Tab::Writing => ("writing-settings", self.writing_settings(cx)),
             Tab::Appearance => ("appearance-settings", self.appearance_settings(cx)),
             Tab::Shortcuts => return self.shortcuts_view(max_height, cx),

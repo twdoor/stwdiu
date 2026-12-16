@@ -13,4 +13,4 @@ mod workspace;
 pub use workspace::Workspace;
 
 #[cfg(not(target_os = "android"))]
-pub const APP_ID: &str = "org.twome.Twome";
+pub const APP_ID: &str = "org.twdoor.twome";

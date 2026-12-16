@@ -8,7 +8,7 @@ use ely_core::{
 use gpui::{App, Context, Div, Keystroke, MouseButton, Role, Window, prelude::*, px};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::Workspace;
+use super::{Workspace, view::mobile_dock};
 use crate::{
     actions::Action,
     templates::DocumentView,
@@ -52,7 +52,7 @@ impl Workspace {
         text.len() - body_without_title(text, &[title, &file_title(&editor.path)]).len()
     }
 
-    pub(super) fn writing_bar(&self, compact: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn writing_bar(&self, compact: bool, in_split: bool, cx: &Context<Self>) -> Div {
         let colors = &cx.theme().colors;
         let editing = self.phone().edit_tools;
         let selected = !self.panes[0]
@@ -65,7 +65,9 @@ impl Workspace {
         let tools = |items: Vec<Tool>| {
             row()
                 .w_full()
-                .h(px(if compact { 42. } else { 48. }))
+                .h(px(if compact { 42. } else { 44. }))
+                .px_1p5()
+                .gap_1()
                 .flex_shrink_0()
                 .children(items.into_iter().map(|tool| {
                     let (label, glyph) = match &tool {
@@ -79,13 +81,10 @@ impl Workspace {
                         Tool::Left => ("Move left".into(), Some(IconName::ArrowLeft)),
                         Tool::Right => ("Move right".into(), Some(IconName::ArrowRight)),
                     };
-                    let active = matches!(tool, Tool::Edit) && editing;
+                    let is_toggle = matches!(tool, Tool::Edit);
+                    let active = is_toggle && editing;
                     let enabled = selected || !matches!(tool, Tool::Copy | Tool::Cut);
-                    let color = if matches!(tool, Tool::Edit) {
-                        colors.accent
-                    } else {
-                        colors.fg
-                    };
+                    let color = if is_toggle { colors.accent } else { colors.fg };
                     let button = row()
                         .id(gpui::SharedString::from(format!("write-{label}")))
                         .role(Role::Button)
@@ -93,12 +92,19 @@ impl Workspace {
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .flex_1()
                         .min_w_0()
-                        .h_full()
+                        .h(px(if compact { 34. } else { 36. }))
+                        .rounded(crate::config::corner_radius(cx))
                         .justify_center()
                         .text_color(color)
                         .text_size(px(13.))
+                        .when(is_toggle, |item| {
+                            item.font_weight(gpui::FontWeight::MEDIUM).bg(if active {
+                                colors.accent.opacity(0.18)
+                            } else {
+                                colors.surface
+                            })
+                        })
                         .active(|button| button.bg(colors.active))
-                        .when(active, |item| item.bg(colors.sunken))
                         .when(!enabled, |item| item.opacity(0.35))
                         .when(enabled, |item| {
                             item.on_click(cx.listener(move |view, _, window, cx| {
@@ -112,10 +118,13 @@ impl Workspace {
                     }
                 }))
         };
-        let mut bar = column()
-            .bg(colors.surface)
-            .when(!compact, |bar| bar.border_t_1().border_color(colors.border))
-            .flex_shrink_0();
+        let mut bar = if compact {
+            column().flex_shrink_0()
+        } else if in_split {
+            column().flex_shrink_0().py_1().gap_1()
+        } else {
+            mobile_dock().py_1().gap_1()
+        };
         if editing {
             let mut edit = vec![
                 Tool::Left,

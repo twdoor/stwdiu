@@ -1,13 +1,17 @@
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use ely_core::theme::ActiveTheme;
 use gpui::{
-    Bounds, Context, DispatchPhase, LongPressEvent, Pixels, Point, TouchDragEvent, TouchPhase,
-    canvas, fill, point, prelude::*, px, size,
+    Bounds, Context, Corners, DispatchPhase, LongPressEvent, Pixels, Point, Task, TouchDragEvent,
+    TouchPhase, canvas, fill, point, prelude::*, px, size,
 };
 
 use super::Workspace;
 use crate::workspace::{editor::Editor, markdown_view::click_selection};
+
+const EDGE_ZONE: f32 = 32.;
+const EDGE_MIN_STEP: f32 = 6.;
+const EDGE_MAX_STEP: f32 = 18.;
 
 pub(super) struct Drag {
     original: Range<usize>,
@@ -15,11 +19,27 @@ pub(super) struct Drag {
     // endpoint fixed, even when the finger crosses over it.
     anchor: Range<usize>,
     adjustment: Point<Pixels>,
+    position: Point<Pixels>,
+    edge_scroll: Option<Task<()>>,
 }
 
 impl Drag {
     fn range(&self, at: usize) -> Range<usize> {
         self.anchor.start.min(at)..self.anchor.end.max(at)
+    }
+}
+
+fn edge_scroll_delta(y: Pixels, viewport: Bounds<Pixels>) -> Pixels {
+    let top_dist = f32::from(y - viewport.top());
+    let bottom_dist = f32::from(viewport.bottom() - y);
+    if top_dist < EDGE_ZONE {
+        let ratio = ((EDGE_ZONE - top_dist) / EDGE_ZONE).clamp(0., 1.);
+        px(EDGE_MIN_STEP + (EDGE_MAX_STEP - EDGE_MIN_STEP) * ratio)
+    } else if bottom_dist < EDGE_ZONE {
+        let ratio = ((EDGE_ZONE - bottom_dist) / EDGE_ZONE).clamp(0., 1.);
+        px(-(EDGE_MIN_STEP + (EDGE_MAX_STEP - EDGE_MIN_STEP) * ratio))
+    } else {
+        px(0.)
     }
 }
 
@@ -38,6 +58,7 @@ impl Workspace {
         let scroll = self.panes[0].scroll.clone();
         let workspace = cx.weak_entity();
         let color = cx.theme().colors.accent;
+        let ring = cx.theme().colors.bg;
         canvas(
             |_, _, _| (),
             move |_, (), window, cx| {
@@ -57,20 +78,37 @@ impl Workspace {
                         };
                         let Some(caret) = caret else { continue };
                         let center =
-                            point(caret.left() + px(6.) * direction, caret.bottom() + px(7.));
+                            point(caret.left() + px(7.) * direction, caret.bottom() + px(8.));
                         if !viewport.contains(&center) {
                             continue;
                         }
+                        let radii = if direction < 0. {
+                            Corners {
+                                top_left: px(8.),
+                                top_right: px(2.),
+                                bottom_right: px(8.),
+                                bottom_left: px(8.),
+                            }
+                        } else {
+                            Corners {
+                                top_left: px(2.),
+                                top_right: px(8.),
+                                bottom_right: px(8.),
+                                bottom_left: px(8.),
+                            }
+                        };
                         window.paint_quad(fill(
-                            Bounds::new(caret.origin, size(px(1.5), caret.size.height + px(6.))),
+                            Bounds::new(caret.origin, size(px(2.), caret.size.height + px(5.))),
                             color,
                         ));
                         window.paint_quad(
                             fill(
-                                Bounds::new(center - point(px(7.), px(7.)), size(px(14.), px(14.))),
+                                Bounds::new(center - point(px(8.), px(8.)), size(px(16.), px(16.))),
                                 color,
                             )
-                            .corner_radii(px(7.)),
+                            .corner_radii(radii)
+                            .border_color(ring)
+                            .border_widths(px(1.5)),
                         );
                         handles.push((center, anchor, caret.center()));
                     }
@@ -89,8 +127,8 @@ impl Workspace {
                             let Some((_, anchor, caret)) = handles
                                 .iter()
                                 .filter(|(center, _, _)| {
-                                    (at.x - center.x).abs() <= px(20.)
-                                        && (at.y - center.y).abs() <= px(20.)
+                                    (at.x - center.x).abs() <= px(24.)
+                                        && (at.y - center.y).abs() <= px(24.)
                                 })
                                 .min_by_key(|(center, _, _)| {
                                     (at.x - center.x).abs() + (at.y - center.y).abs()
@@ -102,6 +140,8 @@ impl Workspace {
                                 original: selection.clone(),
                                 anchor: *anchor..*anchor,
                                 adjustment: *caret - at,
+                                position: at,
+                                edge_scroll: None,
                             });
                             window.prevent_default();
                             cx.stop_propagation();
@@ -137,6 +177,8 @@ impl Workspace {
                                 original,
                                 anchor: word,
                                 adjustment: Point::default(),
+                                position: event.start_position,
+                                edge_scroll: None,
                             });
                             window.capture_long_press(&view.panes[0].editor().unwrap().input);
                             window.prevent_default();
@@ -171,19 +213,81 @@ impl Workspace {
         Some(text.floor_char_boundary(offset.clamp(self.mobile_body_start(cx), text.len())))
     }
 
+    fn tick_selection_edge_scroll(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = &self.phone().drag else {
+            return false;
+        };
+        let at = drag.position + drag.adjustment;
+        let scroll = &self.panes[0].scroll;
+        let viewport = scroll.bounds();
+        let delta = edge_scroll_delta(at.y, viewport);
+        if delta == px(0.) {
+            if let Some(drag) = &mut self.phone_mut().drag {
+                drag.edge_scroll = None;
+            }
+            return false;
+        }
+        let max_y = scroll.max_offset().y;
+        let next_y = (scroll.offset().y + delta).clamp(-max_y, px(0.));
+        if next_y == scroll.offset().y {
+            return true;
+        }
+        scroll.set_offset(point(scroll.offset().x, next_y));
+        if let Some(offset) = self.selection_offset(at, cx)
+            && let Some(editor) = self.panes[0].editor()
+            && let Some(drag) = &self.phone().drag
+        {
+            let range = drag.range(offset);
+            editor
+                .input
+                .update(cx, |input, cx| input.select(range, cx));
+        }
+        cx.notify();
+        true
+    }
+
+    fn ensure_edge_scroll(&mut self, cx: &mut Context<Self>) {
+        if self
+            .phone()
+            .drag
+            .as_ref()
+            .is_none_or(|drag| drag.edge_scroll.is_some())
+        {
+            return;
+        }
+        let task = cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let keep_going = view
+                    .update(cx, |view, cx| view.tick_selection_edge_scroll(cx))
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+        if let Some(drag) = &mut self.phone_mut().drag {
+            drag.edge_scroll = Some(task);
+        }
+    }
+
     fn move_selection(
         &mut self,
         phase: TouchPhase,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let Some(drag) = &self.phone().drag else {
+        let Some(drag) = &mut self.phone_mut().drag else {
             return;
         };
+        drag.position = position;
+        let adjustment = drag.adjustment;
+        let at = position + adjustment;
         let Some(editor) = self.panes[0].editor() else {
             return;
         };
-        let at = position + drag.adjustment;
         let selection = match phase {
             TouchPhase::Moved => {
                 let Some(offset) = self.selection_offset(at, cx) else {
@@ -191,29 +295,30 @@ impl Workspace {
                 };
                 let scroll = &self.panes[0].scroll;
                 let viewport = scroll.bounds();
-                let delta = if at.y < viewport.top() + px(16.) {
-                    px(12.)
-                } else if at.y > viewport.bottom() - px(16.) {
-                    px(-12.)
-                } else {
-                    px(0.)
-                };
+                let delta = edge_scroll_delta(at.y, viewport);
                 if delta != px(0.) {
-                    scroll.set_offset(scroll.offset() + point(px(0.), delta));
+                    let max_y = scroll.max_offset().y;
+                    let next_y = (scroll.offset().y + delta).clamp(-max_y, px(0.));
+                    scroll.set_offset(point(scroll.offset().x, next_y));
+                    self.ensure_edge_scroll(cx);
+                } else if let Some(drag) = &mut self.phone_mut().drag {
+                    drag.edge_scroll = None;
                 }
-                drag.range(offset)
+                self.phone().drag.as_ref().unwrap().range(offset)
             }
-            TouchPhase::Cancelled => drag.original.clone(),
+            TouchPhase::Cancelled => self.phone().drag.as_ref().unwrap().original.clone(),
             TouchPhase::Ended => self.selection_offset(at, cx).map_or_else(
                 || editor.input.read(cx).selection(),
-                |offset| drag.range(offset),
+                |offset| self.phone().drag.as_ref().unwrap().range(offset),
             ),
             TouchPhase::Started => return,
         };
         let selected = !selection.is_empty();
-        editor
-            .input
-            .update(cx, |input, cx| input.select(selection, cx));
+        if let Some(editor) = self.panes[0].editor() {
+            editor
+                .input
+                .update(cx, |input, cx| input.select(selection, cx));
+        }
         if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
             self.phone_mut().drag = None;
             if phase == TouchPhase::Ended && selected {
@@ -221,5 +326,22 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_scroll_ramps_smoothly_near_viewport_edges() {
+        let viewport = Bounds::new(point(px(0.), px(100.)), size(px(360.), px(400.)));
+        assert_eq!(edge_scroll_delta(px(300.), viewport), px(0.));
+        let top_gentle = edge_scroll_delta(px(124.), viewport);
+        let top_fast = edge_scroll_delta(px(100.), viewport);
+        assert!(top_gentle > px(0.) && top_fast > top_gentle);
+        let bottom_gentle = edge_scroll_delta(px(476.), viewport);
+        let bottom_fast = edge_scroll_delta(px(500.), viewport);
+        assert!(bottom_gentle < px(0.) && bottom_fast < bottom_gentle);
     }
 }
