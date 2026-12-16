@@ -3,7 +3,7 @@
   Twome
 </h1>
 
-<p align="center">A Markdown writing app for Linux and Windows that keeps your work in local files.</p>
+<p align="center">A Markdown writing app for Linux, Windows, and Android that keeps your work in local files.</p>
 
 <p align="center">
   <a href="https://twdoor.github.io/twome/">Website</a> ·
@@ -22,6 +22,9 @@ Twome (pronounced *tome*) opens a folder of Markdown files as a **vault**. Write
 | --- | --- | --- |
 | Windows | [Portable ZIP](https://github.com/twdoor/twome/releases/latest/download/Twome-Windows-x64.zip) | [Portable ZIP](https://github.com/twdoor/twome/releases/latest/download/Twome-Windows-ARM64.zip) |
 | Linux | [AppImage](https://github.com/twdoor/twome/releases/latest/download/Twome-x86_64.AppImage) | [AppImage](https://github.com/twdoor/twome/releases/latest/download/Twome-aarch64.AppImage) |
+| Android | — | [ARM64 APK](https://github.com/twdoor/twome/releases/latest/download/Twome-Android-arm64-v8a.apk) |
+
+**Android** — Download and install the ARM64 APK (Android 8.0 or newer). Open a synced folder through Android's folder picker, or create an on-device vault directly in the library.
 
 **Windows** — Extract the ZIP and open `twome.exe`. To update, close Twome and replace the executable with the one from the new ZIP. The vault and settings stay in their own folders.
 

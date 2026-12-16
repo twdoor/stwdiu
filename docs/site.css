@@ -258,7 +258,7 @@ pre {
   text-align: left;
 }
 pre, code, kbd { font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace }
-.downloads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2rem; margin: 2.5rem auto 3rem; max-width: 62rem }
+.downloads { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2rem; margin: 2.5rem auto 3rem; max-width: 72rem }
 .downloads h3 { font-size: 1.4rem; margin-bottom: .5rem }
 .downloads .actions { margin-top: 1rem; flex-wrap: wrap }
 .downloads .button { padding: .7rem 1rem }

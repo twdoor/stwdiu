@@ -30,9 +30,10 @@ pub fn refresh() -> Result<()> {
 fn register(data: &Path, executable: &Path, refresh: bool) -> Result<PathBuf> {
     let applications = data.join("applications");
     let desktop_file = applications.join(format!("{APP_ID}.desktop"));
+    let legacy_desktop = applications.join(format!("{LEGACY_APP_ID}.desktop"));
     if !refresh {
         fs::create_dir_all(&applications)?;
-    } else if !desktop_file.is_file() {
+    } else if !desktop_file.is_file() && !legacy_desktop.is_file() {
         return Ok(desktop_file);
     }
     let directory = File::open(&applications)?;
@@ -46,10 +47,11 @@ fn register(data: &Path, executable: &Path, refresh: bool) -> Result<PathBuf> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error.into()),
     };
-    if refresh
-        && !(existing.lines().any(|line| line == exec_line)
-            && existing.lines().any(|line| line == icon_line))
-    {
+    let legacy_matches = fs::read_to_string(&legacy_desktop)
+        .is_ok_and(|legacy| legacy.lines().any(|line| line == exec_line));
+    let current_matches = existing.lines().any(|line| line == exec_line)
+        && existing.lines().any(|line| line == icon_line);
+    if refresh && !current_matches && !legacy_matches {
         return Ok(desktop_file);
     }
 
@@ -61,16 +63,13 @@ fn register(data: &Path, executable: &Path, refresh: bool) -> Result<PathBuf> {
         // The themed icon cache observes the theme directory, not its individual files.
         File::open(&theme)?.set_modified(SystemTime::now())?;
     }
-    if !refresh {
+    if !refresh || legacy_matches {
         let entry = ENTRY.replace("Exec=twome\n", &format!("{exec_line}\n"));
         if entry != existing {
             write_asset(&desktop_file, entry.as_bytes())?;
         }
         // Clean up the pre-0.7 desktop entry if it pointed to this launcher.
-        let legacy_desktop = applications.join(format!("{LEGACY_APP_ID}.desktop"));
-        if fs::read_to_string(&legacy_desktop)
-            .is_ok_and(|legacy| legacy.lines().any(|line| line == exec_line))
-        {
+        if legacy_matches {
             let _ = fs::remove_file(&legacy_desktop);
             let _ = fs::remove_file(theme.join(format!("scalable/apps/{LEGACY_APP_ID}.svg")));
         }
@@ -151,5 +150,27 @@ fn startup_refreshes_the_icon_for_its_registered_launcher() -> Result<()> {
     assert_eq!(fs::read(&icon)?, ICON);
     assert_eq!(fs::read(&entry)?, entry_before);
     assert!(fs::metadata(theme)?.modified()? > SystemTime::UNIX_EPOCH);
+
+    // Startup refresh also migrates a pre-0.7 org.twome.Twome entry pointing to this launcher.
+    let migrated = tempfile::tempdir()?;
+    let legacy_entry = migrated
+        .path()
+        .join(format!("applications/{LEGACY_APP_ID}.desktop"));
+    let legacy_icon = migrated
+        .path()
+        .join(format!("icons/hicolor/scalable/apps/{LEGACY_APP_ID}.svg"));
+    write_asset(
+        &legacy_entry,
+        format!("[Desktop Entry]\nExec={}\nIcon={LEGACY_APP_ID}\n", path.display()).as_bytes(),
+    )?;
+    write_asset(&legacy_icon, b"old artwork")?;
+    let new_entry = register(migrated.path(), path, true)?;
+    assert!(new_entry.is_file());
+    assert!(!legacy_entry.exists());
+    assert!(!legacy_icon.exists());
+    assert_eq!(
+        fs::read(migrated.path().join(format!("icons/hicolor/scalable/apps/{APP_ID}.svg")))?,
+        ICON
+    );
     Ok(())
 }
