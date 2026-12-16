@@ -1,0 +1,31 @@
+plugins {
+    id 'com.android.application' version '9.1.0'
+}
+
+def abi = providers.gradleProperty('abi').getOrElse('arm64-v8a')
+
+android {
+    namespace = 'org.twome.twome'
+    compileSdk = 36
+    ndkVersion = '29.0.14206865'
+
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
+
+    defaultConfig {
+        applicationId = 'org.twome.twome'
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = providers.gradleProperty('twomeVersion').getOrElse('dev')
+        ndk.abiFilters.add(abi)
+    }
+    sourceSets {
+        main {
+            jniLibs.srcDir rootProject.file('../target/android/jniLibs')
+            java.srcDir rootProject.file('../target/android/java')
+            assets.srcDir rootProject.file('../target/android/assets')
+        }
+    }
+}

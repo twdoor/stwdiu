@@ -43,8 +43,35 @@ impl Render for DragLabel {
     }
 }
 
-fn section_actions(slot: usize, index: usize) -> Vec<Action> {
-    [
+pub(super) const REMOVE_SECTION: &str = "This removes the section, its notes, and its subsections from the outline. Linked document files stay in the vault.";
+
+fn section_actions(view: &Workspace, slot: usize, index: usize) -> Vec<Action> {
+    let touch = view.mobile.is_some();
+    let mut actions = Vec::new();
+    if touch {
+        let path = view.panes[slot].document().unwrap();
+        let outline = Outline::read(view.vault.as_ref().unwrap(), path);
+        let sibling = |other: &usize| outline.rows[*other].parent == outline.rows[index].parent;
+        for (label, glyph, to) in [
+            (
+                "Move section up",
+                IconName::ArrowUp,
+                (0..index).rev().find(sibling),
+            ),
+            (
+                "Move section down",
+                IconName::ArrowDown,
+                (index + 1..outline.rows.len()).find(sibling),
+            ),
+        ] {
+            if let Some(to) = to {
+                actions.push(Action::new(label, glyph, move |view, _, cx| {
+                    view.move_outline_section(slot, index, to, cx)
+                }));
+            }
+        }
+    }
+    for (label, glyph, form) in [
         (
             "Rename section",
             IconName::PenLine,
@@ -71,22 +98,38 @@ fn section_actions(slot: usize, index: usize) -> Vec<Action> {
             IconName::Trash2,
             Form::OutlineDelete(index),
         ),
-    ]
-    .into_iter()
-    .map(|(label, glyph, form)| {
+    ] {
+        if matches!(form, Form::Attach(_)) && !view.can_attach_chapter(slot) {
+            continue;
+        }
         let action = Action::new(label, glyph, move |view, window, cx| {
             view.show_form(slot, form, window, cx)
         });
-        if matches!(form, Form::OutlineDelete(_)) {
+        actions.push(if matches!(form, Form::OutlineDelete(_)) {
             action.danger()
         } else {
             action
-        }
-    })
-    .collect()
+        });
+    }
+    actions
 }
 
 impl Workspace {
+    fn move_outline_section(
+        &mut self,
+        slot: usize,
+        from: usize,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = self.update_outline(slot, cx, |outline, source| {
+            outline.move_row(source, from, to)
+        }) {
+            self.set_status(error, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn structured_outline(
         &self,
         slot: usize,
@@ -95,7 +138,9 @@ impl Workspace {
         width: f32,
         cx: &Context<Self>,
     ) -> Div {
-        let compact = width < 430.;
+        let touch = self.mobile.is_some();
+        let attach = self.can_attach_chapter(slot);
+        let compact = touch || width < 430.;
         let indent = |depth: usize| {
             if compact {
                 10. * depth.min(3) as f32
@@ -200,7 +245,16 @@ impl Workspace {
                             .text_size(px(12.))
                             .cursor_pointer()
                             .hover(|style| style.text_color(colors.accent))
-                            .child(format!("{} words", chapter.draft_words))
+                            .when(touch, |link| {
+                                link.w_full().min_h(px(44.)).child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(chapter.title.clone()),
+                                )
+                            })
+                            .child(super::home::word_count(chapter.draft_words))
                             .tooltip(Tooltip::text(hint))
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.open_document(slot, target.clone(), window, cx)
@@ -229,7 +283,7 @@ impl Workspace {
                     .py_1()
                     .gap_1()
                     .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |view, event, window, cx| {
-                        view.show_context_actions(event, window, section_actions(slot, index), cx);
+                        view.show_context_actions(event, window, section_actions(view, slot, index), cx);
                     }))
                     .rounded(corner_radius(cx))
                     .hover(|style| style.bg(colors.surface))
@@ -241,19 +295,16 @@ impl Workspace {
                             && drag.slot == slot
                             && drag.path == drop_path
                             && view.panes[slot].document() == Some(&drop_path)
-                            && let Err(error) = view.update_outline(slot, cx, |outline, source| {
-                                outline.move_row(source, drag.index, index)
-                            })
                         {
-                            view.set_status(error, cx);
+                            view.move_outline_section(slot, drag.index, index, cx);
                         }
-                        cx.notify();
                     }))
                     .child(
                         row()
-                            .min_h(px(33.))
+                            .min_h(px(if touch { 48. } else { 33. }))
+                            .when(touch && !has_children, |line| line.pl_9())
                             .gap_1()
-                            .child(
+                            .when(!touch, |line| line.child(
                                 div()
                                     .id(("drag-section", index))
                                     .cursor(gpui::CursorStyle::OpenHand)
@@ -265,7 +316,7 @@ impl Workspace {
                                         cx.new(|_| DragLabel(drag.label.clone()))
                                     })
                                     .child(icon(IconName::GripVertical, colors.fg_muted)),
-                            )
+                            ))
                             .when(has_children, |line| {
                                 line.child(
                                     IconButton::new(
@@ -281,7 +332,7 @@ impl Workspace {
                                     } else {
                                         "Collapse section"
                                     })
-                                    .size(ControlSize::Sm)
+                                    .size(if touch { ControlSize::Lg } else { ControlSize::Sm })
                                     .on_click(cx.listener(
                                         move |view, _, _, cx| {
                                             let pane = &mut view.panes[slot];
@@ -325,7 +376,10 @@ impl Workspace {
                                                 label.font_weight(gpui::FontWeight::SEMIBOLD)
                                             })
                                             .child(label)
-                                            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                                            .when(touch, |title| title.min_h(px(42.)).on_click(cx.listener(move |view, _, window, cx| {
+                                                view.show_form(slot, Form::OutlineTitle(index), window, cx)
+                                            })))
+                                            .when(!touch, |title| title.on_mouse_down(gpui::MouseButton::Left, cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
                                                 let offset = label_layout.index_for_position(event.position).unwrap_or_else(|offset| offset);
                                                 view.show_form(slot, Form::OutlineTitle(index), window, cx);
                                                 if view.form == Some((slot, Form::OutlineTitle(index))) {
@@ -334,7 +388,7 @@ impl Workspace {
                                                         input.select(offset..offset, cx);
                                                     });
                                                 }
-                                            })),
+                                            }))),
                                     )
                                 },
                             )
@@ -346,8 +400,9 @@ impl Workspace {
                                     .child(
                                         IconButton::new(("row-actions", index), IconName::Ellipsis)
                                             .tooltip("Section actions")
+                                            .when(touch, |button| button.size(ControlSize::Lg))
                                             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                                                view.open_actions_at(event.position(), window, section_actions(slot, index), cx);
+                                                view.open_actions_at(event.position(), window, section_actions(view, slot, index), cx);
                                             })),
                                     ),
                             ),
@@ -371,6 +426,7 @@ impl Workspace {
                                         .line_height(px(writing.line_height))
                                         .text_color(colors.fg_muted)
                                         .cursor_pointer()
+                                        .when(touch, |note| note.min_h(px(40.)))
                                         .child(note)
                                         .on_click(cx.listener(move |view, _, window, cx| {
                                             view.show_form(
@@ -397,6 +453,16 @@ impl Workspace {
                 );
             }
         }
+        let form_button = |id: &'static str, label: &'static str, icon, form| {
+            button((id, slot), label, icon, cx, move |view, window, cx| {
+                view.show_form(slot, form, window, cx)
+            })
+            .size(if touch {
+                ControlSize::Lg
+            } else {
+                ControlSize::Sm
+            })
+        };
         column()
             .gap_3()
             .child(
@@ -413,22 +479,24 @@ impl Workspace {
                             .when(!compact, |line| {
                                 line.child(small_label("Manuscript", colors.fg_muted))
                             })
-                            .child(button(
-                                format!("followed-by/{}", path.display()),
-                                entry.title.clone(),
-                                IconName::BookOpen,
-                                cx,
-                                move |view, window, cx| {
-                                    view.open_document(slot, target.clone(), window, cx)
-                                },
-                            ))
+                            .child(
+                                button(
+                                    format!("followed-by/{}", path.display()),
+                                    entry.title.clone(),
+                                    IconName::BookOpen,
+                                    cx,
+                                    move |view, window, cx| {
+                                        view.open_document(slot, target.clone(), window, cx)
+                                    },
+                                )
+                                .when(touch, |button| button.size(ControlSize::Lg)),
+                            )
                     }))
-                    .child(button(
-                        format!("link-manuscript/{}", path.display()),
+                    .child(form_button(
+                        "link-manuscript",
                         "Link manuscript",
                         IconName::Link,
-                        cx,
-                        move |view, window, cx| view.show_form(slot, Form::LinkOutline, window, cx),
+                        Form::LinkOutline,
                     )),
             )
             .child(column().gap_1().children(rows))
@@ -446,26 +514,23 @@ impl Workspace {
                 row()
                     .flex_wrap()
                     .gap_2()
-                    .child(button(
-                        ("append-section", slot),
+                    .child(form_button(
+                        "append-section",
                         "Add section",
                         IconName::Plus,
-                        cx,
-                        move |view, window, cx| {
-                            view.show_form(slot, Form::OutlineAdd(None), window, cx)
-                        },
+                        Form::OutlineAdd(None),
                     ))
-                    .child(button(
-                        ("append-text", slot),
-                        "Attach existing chapter",
-                        IconName::Link,
-                        cx,
-                        move |view, window, cx| {
-                            view.show_form(slot, Form::Attach(None), window, cx)
-                        },
-                    )),
+                    .when(attach, |line| {
+                        line.child(form_button(
+                            "append-text",
+                            "Attach existing chapter",
+                            IconName::Link,
+                            Form::Attach(None),
+                        ))
+                    }),
             )
     }
+
     fn inline_outline_field(
         &self,
         slot: usize,

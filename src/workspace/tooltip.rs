@@ -3,27 +3,37 @@ use ely_core::{
     theme::{ActiveTheme, ControlSize, IconSize, TextSize},
 };
 use gpui::{
-    AnyView, App, ClickEvent, Context, ElementId, IntoElement, MouseButton, Render, RenderOnce,
-    Role, SharedString, Window, div, prelude::*,
+    AnyView, App, ClickEvent, Context, ElementId, IntoElement, MouseButton, Pixels, Point, Render,
+    RenderOnce, Role, SharedString, Window, div, prelude::*,
 };
 
-use super::edge_surface::Cutout;
+use super::edge_surface::{Cutout, PanelOrigin};
 use crate::config::corner_radius;
 
-pub(super) struct Tooltip(SharedString);
+pub(super) struct Tooltip {
+    label: SharedString,
+    pointer: Point<Pixels>,
+}
 
 impl Tooltip {
     pub fn text(label: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
         let label = label.into();
-        move |_, cx| cx.new(|_| Self(label.clone())).into()
+        move |window, cx| {
+            cx.new(|_| Self {
+                label: label.clone(),
+                pointer: window.mouse_position(),
+            })
+            .into()
+        }
     }
 }
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        div().pt(theme.cursor_offset()).child(Cutout::floating(
+        div().pt(theme.cursor_offset()).child(Cutout::new(
             "tooltip-cutout",
+            PanelOrigin::Pointer(self.pointer),
             div()
                 .debug_selector(|| "twome-tooltip".into())
                 .max_w(theme.tooltip_max_width())
@@ -31,7 +41,7 @@ impl Render for Tooltip {
                 .py_1p5()
                 .text_size(theme.text_size(TextSize::Sm))
                 .text_color(theme.colors.fg)
-                .child(self.0.clone()),
+                .child(self.label.clone()),
         ))
     }
 }

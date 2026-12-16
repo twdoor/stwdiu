@@ -56,7 +56,7 @@ pub fn device_id(directory: &Path) -> Result<String> {
     Ok(id.to_owned())
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 24 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 

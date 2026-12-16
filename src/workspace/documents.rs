@@ -67,14 +67,14 @@ fn with_manuscript_shortcuts(
         }))
 }
 
-// Keep the full chapter height for scrolling, but only prepare text and input
-// geometry near the viewport. The selected editor can reveal an offscreen caret.
-struct VisibleChapter {
-    child: AnyElement,
-    selected: bool,
+// Keep the full layout height for scrolling. Only prepare text and input
+// geometry near the viewport, including the target of an offscreen caret jump.
+pub(super) struct VisibleBlock {
+    pub(super) child: AnyElement,
+    pub(super) selected: bool,
 }
 
-impl IntoElement for VisibleChapter {
+impl IntoElement for VisibleBlock {
     type Element = Self;
 
     fn into_element(self) -> Self {
@@ -82,7 +82,7 @@ impl IntoElement for VisibleChapter {
     }
 }
 
-impl Element for VisibleChapter {
+impl Element for VisibleBlock {
     type RequestLayoutState = ();
     type PrepaintState = bool;
 
@@ -300,7 +300,10 @@ impl Workspace {
         let manuscript_panel = chapters
             .as_ref()
             .filter(|_| {
-                pane.panel != Some(SidePanel::Connections) && !popup && !self.sidebar.drawer
+                self.mobile.is_none()
+                    && pane.panel != Some(SidePanel::Connections)
+                    && !popup
+                    && !self.sidebar.drawer
             })
             .map(|chapters| self.manuscript_panel(slot, path, chapters, vault, cx));
         let links = pane.links_reveal.position(cx).0;
@@ -321,10 +324,28 @@ impl Workspace {
                 )
         });
         let text = editor.map_or(entry.text.as_str(), |editor| editor.input.read(cx).text());
-        let words = (!manuscript || editor.is_some()).then(|| {
+        let contents = chapters
+            .as_ref()
+            .filter(|_| self.mobile.is_some() && chapter.is_none());
+        let words = if let Some(chapters) = contents {
+            Some(
+                chapters
+                    .iter()
+                    .filter_map(|chapter| chapter.path.as_ref())
+                    .map(|path| vault.entries[path].draft_words)
+                    .sum(),
+            )
+        } else if !self.mobile_compact() && (!manuscript || editor.is_some()) {
             let source = editor.map_or(path, |editor| editor.path.as_path());
-            word_count(source, &vault.entries[source].title, text)
-        });
+            let entry = &vault.entries[source];
+            Some(if entry.kind == Kind::Text && entry.text == text {
+                entry.draft_words
+            } else {
+                word_count(source, &entry.title, text)
+            })
+        } else {
+            None
+        };
         let measure = style.width.unwrap_or(self.appearance.layout.writing_width);
         let margin = (pane_width - measure).max(0.) / 2. + PAGE_PADDING;
         let mut dim = if panel.is_some() && margin < PANEL_WIDTH {
@@ -419,7 +440,7 @@ impl Workspace {
                                 scroll_edges(
                                     &pane.scroll,
                                     cx.theme().colors.sunken,
-                                    Some((px(WRITING_TOOLS_HEIGHT), self.tools.opacity)),
+                                    px(WRITING_TOOLS_HEIGHT) * self.tools.amount,
                                 )
                                 .left(px(PAGE_PADDING / 2.))
                                 .right(px(PAGE_PADDING / 2.)),
@@ -432,12 +453,31 @@ impl Workspace {
                 row()
                     .px_4()
                     .h(px(DOCUMENT_STATUS_HEIGHT))
-                    .opacity(self.tools.opacity)
+                    .when(self.mobile_compact() && contents.is_none(), |bar| {
+                        bar.hidden()
+                    })
+                    .when_some(contents, |bar, chapters| {
+                        bar.h(px(52.)).child(
+                            div().debug_selector(|| "open-chapters".into()).child(
+                                button(
+                                    ("chapters", slot),
+                                    format!("Chapters ({})", chapters.len()),
+                                    IconName::List,
+                                    cx,
+                                    move |view, _, cx| view.pin_chapters(slot, cx),
+                                )
+                                .size(ControlSize::Lg),
+                            ),
+                        )
+                    })
+                    .opacity(self.tools.amount)
                     .flex_shrink_0()
                     .gap_2()
                     .text_size(px(12.))
                     .text_color(colors.fg_muted)
-                    .when(self.dirty(slot, cx), |bar| bar.child("Saving…"))
+                    .when(self.mobile.is_none() && self.dirty(slot, cx), |bar| {
+                        bar.child("Saving…")
+                    })
                     .children(chapter_title.map(|title| div().min_w_0().truncate().child(title)))
                     .child(div().flex_1())
                     .when(
@@ -470,6 +510,7 @@ impl Workspace {
             )
             .when(
                 manuscript
+                    && self.mobile.is_none()
                     && !raw
                     && !vault.is_export(path)
                     && pane.panel.is_none()
@@ -533,7 +574,7 @@ impl Workspace {
         let pane = &self.panes[slot];
         let (top, bottom) = pane.writing_padding.get();
         let (view, style) = self.templates.renderer(&vault.entries[path]);
-        let wiki = view == DocumentView::Wiki;
+        let wiki = self.mobile.is_none() && view == DocumentView::Wiki;
         let width = style.width.unwrap_or(self.appearance.layout.writing_width);
         column()
             .size_full()
@@ -558,6 +599,8 @@ impl Workspace {
                             .px(px(PAGE_PADDING))
                             .pt(px(if self.tools.writing {
                                 WRITING_TOOLS_HEIGHT + 16.
+                            } else if self.mobile_compact() {
+                                6.
                             } else {
                                 22.
                             }) + top)
@@ -612,38 +655,19 @@ impl Workspace {
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(vault.entries[book].title.clone()),
                         )
-                        .child(
-                            row()
-                                .gap_2()
-                                .flex_wrap()
-                                .font_family(self.interface_font.clone())
-                                .child(
-                                    div().debug_selector(|| "first-chapter".into()).child(
-                                        button(
-                                            ("first-chapter", slot),
-                                            "New chapter",
-                                            IconName::Plus,
-                                            cx,
-                                            move |view, window, cx| {
-                                                view.show_form(slot, Form::NewChapter, window, cx)
-                                            },
-                                        )
-                                        .size(ControlSize::Lg)
-                                        .variant(ButtonVariant::Primary),
-                                    ),
-                                )
-                                .child(
-                                    button(
-                                        ("first-draft", slot),
-                                        "Add existing file",
-                                        IconName::Link,
+                        .when_else(
+                            self.can_attach_chapter(slot),
+                            |body| {
+                                body.child(
+                                    self.chapter_buttons(
+                                        slot,
+                                        super::chapter_navigator::ChapterButtons::Empty,
                                         cx,
-                                        move |view, window, cx| {
-                                            view.show_form(slot, Form::Attach(None), window, cx)
-                                        },
                                     )
-                                    .size(ControlSize::Lg),
-                                ),
+                                    .font_family(self.interface_font.clone()),
+                                )
+                            },
+                            |body| body.child("No chapters linked yet."),
                         ),
                 )
             })
@@ -670,6 +694,10 @@ impl Workspace {
                     ManuscriptItem::Planned(planned) => {
                         let book = book.to_owned();
                         let title = planned.title.clone();
+                        let row = column()
+                            .gap_2()
+                            .pt_3()
+                            .child(div().text_color(colors.fg_muted).child(title.clone()));
                         let has_draft = planned.attachment.as_ref().is_some_and(|path| {
                             let entry = &vault.entries[path];
                             let text = templates::without_binding(&entry.text);
@@ -677,10 +705,7 @@ impl Workspace {
                                 .trim()
                                 .is_empty()
                         });
-                        return column()
-                            .gap_2()
-                            .pt_3()
-                            .child(div().text_color(colors.fg_muted).child(title.clone()))
+                        return row
                             .child(self.manuscript_placeholder(
                                 (slot, position),
                                 &title,
@@ -729,7 +754,9 @@ impl Workspace {
                     .child(self.editable_document_title(slot, path, &chapter.title, false, cx))
                     .child(
                         if let Some(editor) = editor.filter(|editor| {
-                            first && editor.input.read(cx).focus().is_focused(window)
+                            first
+                                && (self.mobile.is_some()
+                                    || editor.input.read(cx).focus().is_focused(window))
                         }) {
                             with_manuscript_shortcuts(
                                 self.live_editor(slot, editor, start, style, cx),
@@ -766,7 +793,7 @@ impl Workspace {
                         },
                     )
                     .into_any_element();
-                VisibleChapter {
+                VisibleBlock {
                     child,
                     selected: first && pane.selected_editor.as_ref() == Some(path),
                 }
@@ -882,6 +909,13 @@ impl Workspace {
                     }))
                 },
                 |heading| {
+                    if self.mobile.is_some() {
+                        return heading.cursor_pointer().child(title).on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                view.open_document(slot, target.clone(), window, cx)
+                            },
+                        ));
+                    }
                     heading
                         .truncate()
                         .cursor_text()

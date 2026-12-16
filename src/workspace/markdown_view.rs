@@ -1,5 +1,6 @@
 use std::{cell::Cell, ops::Range, path::Path, rc::Rc, sync::Arc};
 
+use anyhow::{Context as _, Result};
 use ely_core::{
     forms::{Paste, TextInput},
     theme::{ActiveTheme, TextSize},
@@ -11,7 +12,10 @@ use gpui::{
     SharedString, Stateful, Styled, Window, canvas, div, point, prelude::*, px,
 };
 
-use crate::templates::{MarkdownStyle, SectionLayout};
+use crate::{
+    templates::{self, MarkdownStyle, SectionLayout},
+    vault::Kind,
+};
 
 use super::{
     HoverTarget, LinkHover, Workspace,
@@ -184,7 +188,7 @@ impl Element for ScaledMarkdown {
 
 // The live Markdown layer paints its own text, so pointer selection needs
 // the same word and line gestures that the source field gets from Ely.
-fn click_selection(text: &str, at: usize, clicks: usize) -> Range<usize> {
+pub(super) fn click_selection(text: &str, at: usize, clicks: usize) -> Range<usize> {
     use unicode_segmentation::UnicodeSegmentation;
     let at = text.floor_char_boundary(at);
     let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
@@ -257,8 +261,8 @@ impl Workspace {
             .relative()
             .min_h(px(self.appearance.typography.line_height))
             .cursor_text()
-            .capture_action(cx.listener(move |view, _: &Paste, _, cx| {
-                view.paste_image(&paste_path, &paste_input, cx);
+            .capture_action(cx.listener(move |view, _: &Paste, window, cx| {
+                view.paste_image(&paste_path, &paste_input, window, cx);
             }))
             // Keep the text field's input handler, history and clipboard on the same focus handle.
             .child(
@@ -272,7 +276,7 @@ impl Workspace {
             .child(
                 div()
                     .id("rendered-input")
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |view, event: &MouseDownEvent, window, cx| {
@@ -396,8 +400,8 @@ impl Workspace {
                     view.open_writing_menu(slot, &context_path, offset, event, window, cx);
                 }),
             )
-            .capture_action(cx.listener(move |view, _: &Paste, _, cx| {
-                view.paste_image(&paste_path, &paste_input, cx);
+            .capture_action(cx.listener(move |view, _: &Paste, window, cx| {
+                view.paste_image(&paste_path, &paste_input, window, cx);
             }))
             .text_size(px(writing.writing_size))
             .line_height(px(writing.line_height))
@@ -445,10 +449,7 @@ impl Workspace {
             | ReadingMode::Editing { start, .. } => Some(*start),
             ReadingMode::ReadOnly => None,
         };
-        let document = match &mode {
-            ReadingMode::Editing { visual, .. } => visual.document(vault, path, text),
-            _ => Rc::new(super::live::Document::read(vault, path, text)),
-        };
+        let document = self.panes[slot].markdown.get(vault, path, text);
         let (point_source, visual, active) = match mode {
             ReadingMode::ClickToEdit { start, chapter } => {
                 let source_offset = document.source_offset.clone();
@@ -518,9 +519,16 @@ impl Workspace {
                 cx,
             )),
             toggle_task: source_start.map(|start| {
-                Rc::new(move |offset, checked, cx: &mut App| {
+                Rc::new(move |offset, checked, window: &mut Window, cx: &mut App| {
                     let _ = task_workspace.update(cx, |view, cx| {
-                        view.toggle_markdown_task(slot, &task_path, start + offset, checked, cx);
+                        view.toggle_markdown_task(
+                            slot,
+                            &task_path,
+                            start + offset,
+                            checked,
+                            window,
+                            cx,
+                        );
                     });
                 }) as references::ToggleTask
             }),
@@ -845,6 +853,16 @@ impl Workspace {
             } else {
                 child
             };
+            let child = if self.mobile.is_some() {
+                super::documents::VisibleBlock {
+                    child,
+                    selected: active_block.is_some_and(|at| index.abs_diff(at) <= 1)
+                        || anchor.is_some_and(|(at, _)| at == index),
+                }
+                .into_any_element()
+            } else {
+                child
+            };
             sections.children().push(child);
             previous = Some(block.span.end);
         }
@@ -866,12 +884,56 @@ impl Workspace {
             .into_any_element()
     }
 
+    pub(super) fn markdown_source(&self, slot: usize, page: &Path, cx: &App) -> Result<String> {
+        if let Some(editor) = self.panes[slot]
+            .editors
+            .get(page)
+            .or_else(|| self.other_editor(slot, page))
+        {
+            return Ok(editor.input.read(cx).text().into());
+        }
+        let vault = self.vault.as_ref().context("Open a vault first")?;
+        let entry = vault.entries.get(page).context("The page is missing")?;
+        Ok(if entry.kind == Kind::Wiki {
+            vault.editor_text(page, &entry.text)
+        } else {
+            templates::without_binding(&entry.text).into()
+        })
+    }
+
+    // A rendered chapter or wiki entry can be changed without opening an
+    // editor. On Android these edits still need the provider's conflict check.
+    pub(super) fn save_rendered_markdown(
+        &mut self,
+        path: &Path,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if self.linked_mobile() {
+            let path = path.to_owned();
+            self.edit_mobile(
+                window,
+                cx,
+                move |vault| vault.save_editor_text(&path, source),
+                |_, _, _, _| {},
+            );
+        } else {
+            self.vault
+                .as_mut()
+                .context("Open a vault first")?
+                .save_editor_text(path, source)?;
+        }
+        Ok(())
+    }
+
     fn toggle_markdown_task(
         &mut self,
         slot: usize,
         path: &Path,
         at: usize,
         checked: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let marker = |source: &str| {
@@ -895,19 +957,12 @@ impl Workspace {
                     input.select(selection, cx);
                 }
             });
-        } else if let Some(vault) = self.vault.as_mut()
-            && let Some(entry) = vault.entries.get(path)
+        } else if let Ok(mut source) = self.markdown_source(slot, path, cx)
+            && let Some(replacement) = marker(&source)
         {
-            let mut source = if entry.kind == crate::vault::Kind::Wiki {
-                vault.editor_text(path, &entry.text)
-            } else {
-                crate::templates::without_binding(&entry.text).to_owned()
-            };
-            if let Some(replacement) = marker(&source) {
-                source.replace_range(at..at + 1, replacement);
-                if let Err(error) = vault.save_editor_text(path, source) {
-                    self.set_status(error, cx);
-                }
+            source.replace_range(at..at + 1, replacement);
+            if let Err(error) = self.save_rendered_markdown(path, source, window, cx) {
+                self.set_status(error, cx);
             }
         }
         cx.notify();

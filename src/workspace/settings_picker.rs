@@ -211,6 +211,7 @@ impl Workspace {
                 )
         };
         Some(Cutout::popup(
+            window,
             "settings-picker-cutout",
             picker.position,
             column()

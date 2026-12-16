@@ -51,6 +51,7 @@ impl Workspace {
         if self.checkpoint_vault_time(window.is_window_active(), cx) {
             self.save_vault_session();
         }
+        self.publish_mobile_history(None, cx);
         self.refresh_vault_session();
         if self.vault.is_some()
             && self

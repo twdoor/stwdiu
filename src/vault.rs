@@ -26,8 +26,8 @@ use crate::{
 mod files;
 mod manuscripts;
 
-use manuscripts::{has_chapter_list, manuscript_chapter_link};
 pub(crate) use manuscripts::{ManuscriptItem, PlannedChapter};
+use manuscripts::{has_chapter_list, manuscript_chapter_link};
 
 const BYOK_EXPORT: &str = "<!-- twome: byok export -->";
 const BYOK_SNAPSHOTS: &str = "<!-- twome: byok snapshots ";
@@ -35,7 +35,7 @@ const BYOK_SNAPSHOTS: &str = "<!-- twome: byok snapshots ";
 const TEXT_TITLE: &str = "<!-- twome: title ";
 const TITLE_ESCAPES: &AsciiSet = &CONTROLS.add(b'%').add(b'<').add(b'>');
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum Kind {
     Text,
     Manuscript,
@@ -122,7 +122,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct Entry {
     pub title: String,
     pub kind: Kind,
@@ -131,7 +131,37 @@ pub struct Entry {
     links: Vec<Link>,
 }
 
-#[derive(Clone, Debug)]
+impl Entry {
+    pub(crate) fn read(path: &Path, text: String) -> Self {
+        let kind = Kind::detect(path, &text);
+        Self::parse(path, text, kind)
+    }
+
+    fn parse(path: &Path, text: String, kind: Kind) -> Self {
+        let title = text_title(&text)
+            .or_else(|| (kind == Kind::Wiki).then(|| wiki_title(&text)).flatten())
+            .unwrap_or_else(|| file_title(path));
+        let links = if kind == Kind::Outline {
+            explicit_links(&text)
+        } else {
+            written_links(&text)
+        };
+        let draft_words = if kind == Kind::Text {
+            word_count(path, &title, &text)
+        } else {
+            0
+        };
+        Self {
+            title,
+            kind,
+            draft_words,
+            text,
+            links,
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct Link {
     pub span: Range<usize>,
     pub label_span: Range<usize>,
@@ -167,12 +197,14 @@ pub struct Chapter {
     line: Range<usize>,
 }
 
+#[derive(Clone)]
 pub struct ChapterCreation {
     pub path: PathBuf,
     text: String,
     changes: Vec<ChapterChange>,
 }
 
+#[derive(Clone)]
 pub struct ChapterListEdit {
     changes: Vec<ChapterChange>,
 }
@@ -191,6 +223,7 @@ pub enum OpenedChapter {
     Created(ChapterCreation),
 }
 
+#[derive(Clone)]
 struct ChapterChange {
     path: PathBuf,
     before: String,
@@ -214,7 +247,7 @@ struct ExportBook {
     outline: Option<PathBuf>,
 }
 
-const WIKI_CATEGORY_FILE: &str = ".twome-category.toml";
+pub(crate) const WIKI_CATEGORY_FILE: &str = ".twome-category.toml";
 
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
@@ -275,13 +308,16 @@ fn markdown_input_offset(edits: &[MarkdownEdit], offset: usize) -> usize {
 #[derive(Clone)]
 pub struct Vault {
     pub root: PathBuf,
+    // A provider operation runs the normal vault code in an isolated directory.
+    // Its clones share the directory until the operation has finished.
+    scratch: Option<Rc<tempfile::TempDir>>,
     pub entries: BTreeMap<PathBuf, Entry>,
     pub skipped: usize,
     exports: HashMap<PathBuf, ExportBook>,
     pub exported_copies: HashSet<PathBuf>,
     pub folders: BTreeSet<PathBuf>,
     pub wiki_folders: BTreeSet<PathBuf>,
-    wiki_categories: BTreeMap<PathBuf, (WikiCategory, String)>,
+    pub(crate) wiki_categories: BTreeMap<PathBuf, (WikiCategory, String)>,
     wiki_names: HashMap<String, Vec<PathBuf>>,
     wiki_pattern: Option<Regex>,
     wiki_mentions: RefCell<HashMap<PathBuf, HashSet<PathBuf>>>,
@@ -290,14 +326,15 @@ pub struct Vault {
 }
 
 impl Vault {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn empty(path: &Path) -> Result<Self> {
         let root = path
             .canonicalize()
             .with_context(|| format!("Open {}", path.display()))?;
         ensure!(root.is_dir(), "{} is not a folder", root.display());
 
-        let mut vault = Self {
+        Ok(Self {
             root,
+            scratch: None,
             entries: BTreeMap::new(),
             skipped: 0,
             folders: BTreeSet::new(),
@@ -310,7 +347,18 @@ impl Vault {
             wiki_mentions: Default::default(),
             editor_references: Default::default(),
             reference_revision: Default::default(),
-        };
+        })
+    }
+
+    pub(crate) fn scratch(parent: &Path) -> Result<Self> {
+        let dir = tempfile::tempdir_in(parent)?;
+        let mut vault = Self::empty(dir.path())?;
+        vault.scratch = Some(Rc::new(dir));
+        Ok(vault)
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut vault = Self::empty(path)?;
         for item in WalkDir::new(&vault.root).into_iter().filter_entry(|item| {
             item.depth() == 0 || !item.file_name().to_string_lossy().starts_with('.')
         }) {
@@ -356,7 +404,14 @@ impl Vault {
         Ok(vault)
     }
 
-    fn index_exports(&mut self) {
+    pub(crate) fn index_exports(&mut self) {
+        for path in self.exports.keys() {
+            if let Some(entry) = self.entries.get_mut(path) {
+                entry.kind = Kind::detect(path, &entry.text);
+            }
+        }
+        self.exports.clear();
+        self.exported_copies.clear();
         let mut exports = Vec::new();
         for (path, entry) in &self.entries {
             if entry.kind == Kind::Manuscript
@@ -527,43 +582,21 @@ impl Vault {
     }
 
     fn index_entry(&mut self, path: PathBuf, text: String) {
-        let kind = if self.is_export(&path) {
-            Kind::Manuscript
+        let entry = if self.is_export(&path) {
+            Entry::parse(&path, text, Kind::Manuscript)
         } else {
-            Kind::detect(&path, &text)
+            Entry::read(&path, text)
         };
-        let title = text_title(&text)
-            .or_else(|| (kind == Kind::Wiki).then(|| wiki_title(&text)).flatten())
-            .unwrap_or_else(|| file_title(&path));
         if self
             .entries
             .get(&path)
-            .is_none_or(|old| old.title != title || old.kind != kind)
+            .is_none_or(|old| old.title != entry.title || old.kind != entry.kind)
         {
             self.invalidate_references();
         } else {
             self.wiki_mentions.get_mut().remove(&path);
         }
-        let links = if kind == Kind::Outline {
-            explicit_links(&text)
-        } else {
-            written_links(&text)
-        };
-        let draft_words = if kind == Kind::Text {
-            word_count(&path, &title, &text)
-        } else {
-            0
-        };
-        self.entries.insert(
-            path,
-            Entry {
-                title,
-                kind,
-                draft_words,
-                text,
-                links,
-            },
-        );
+        self.entries.insert(path, entry);
     }
 
     fn invalidate_references(&mut self) {
@@ -572,7 +605,7 @@ impl Vault {
         self.reference_revision = Rc::new(());
     }
 
-    fn index_wiki(&mut self) {
+    pub(crate) fn index_wiki(&mut self) {
         self.invalidate_references();
         let mut names = HashMap::<String, Vec<PathBuf>>::new();
         for (path, entry) in &self.entries {
@@ -1233,7 +1266,12 @@ impl Vault {
         self.create_from_template(templates::builtin(kind), directory, name, initial, None)
     }
 
-    pub(crate) fn document_path(&self, kind: Kind, directory: &Path, name: &str) -> Result<PathBuf> {
+    pub(crate) fn document_path(
+        &self,
+        kind: Kind,
+        directory: &Path,
+        name: &str,
+    ) -> Result<PathBuf> {
         let mut path = directory.join(visible_path(name)?);
         if !is_markdown(&path) {
             path = append_md(&path);
@@ -1250,14 +1288,13 @@ impl Vault {
         Ok(path)
     }
 
-    pub(crate) fn create_from_template(
-        &mut self,
+    pub(crate) fn prepare_document(
+        &self,
         template: &Template,
         directory: &Path,
         name: &str,
         initial: &str,
-        outline: Option<&Path>,
-    ) -> Result<PathBuf> {
+    ) -> Result<(PathBuf, String)> {
         let kind = template.view.kind();
         let path = self.document_path(kind, directory, name)?;
         let mut text = template.start(&file_title(&path));
@@ -1275,6 +1312,23 @@ impl Vault {
                 text.insert_str(at, &format!("\n{facts}"));
             }
         }
+        if !initial.trim().is_empty() {
+            append_line(&mut text, initial.trim_end());
+        }
+        let text = kind.preserve_at(&path, text);
+        Ok((path, text))
+    }
+
+    pub(crate) fn create_from_template(
+        &mut self,
+        template: &Template,
+        directory: &Path,
+        name: &str,
+        initial: &str,
+        outline: Option<&Path>,
+    ) -> Result<PathBuf> {
+        let kind = template.view.kind();
+        let (path, text) = self.prepare_document(template, directory, name, initial)?;
         if let Some(outline) = outline {
             ensure!(
                 kind == Kind::Manuscript
@@ -1285,10 +1339,7 @@ impl Vault {
                 "Choose an existing outline"
             );
         }
-        if !initial.trim().is_empty() {
-            append_line(&mut text, initial.trim_end());
-        }
-        self.create_file(&path, kind.preserve_at(&path, text))?;
+        self.create_file(&path, text)?;
         if let Some(outline) = outline
             && let Err(error) = self.link_manuscript_outline(&path, outline)
         {
@@ -1618,11 +1669,14 @@ impl Vault {
         )
     }
 
-    pub fn wiki_cover(&self, path: &Path) -> Option<PathBuf> {
+    pub(crate) fn wiki_cover_path(&self, path: &Path) -> Option<PathBuf> {
         let (_, url) = wiki_cover_line(&self.entries.get(path)?.text)?;
         let decoded = percent_decode_str(url).decode_utf8().ok()?;
-        let relative = normalized_join(path.parent()?, Path::new(decoded.as_ref()))?;
-        self.safe_file(&relative, false).ok()
+        normalized_join(path.parent()?, Path::new(decoded.as_ref()))
+    }
+
+    pub fn wiki_cover(&self, path: &Path) -> Option<PathBuf> {
+        self.safe_file(&self.wiki_cover_path(path)?, false).ok()
     }
 
     pub fn set_wiki_cover(&mut self, path: &Path, extension: &str, bytes: &[u8]) -> Result<()> {
@@ -1660,7 +1714,10 @@ impl Vault {
     }
 
     pub fn remove_wiki_cover(&mut self, path: &Path) -> Result<()> {
-        let entry = self.entries.get(path).context("The wiki entry is missing")?;
+        let entry = self
+            .entries
+            .get(path)
+            .context("The wiki entry is missing")?;
         let (span, _) = wiki_cover_line(&entry.text).context("The entry has no cover")?;
         let mut source = entry.text.clone();
         let end = span.end + blank_separator(&source[span.end..]);
@@ -1678,7 +1735,7 @@ impl Vault {
             .collect()
     }
 
-    fn create_file(&mut self, path: &Path, text: String) -> Result<()> {
+    pub(crate) fn create_file(&mut self, path: &Path, text: String) -> Result<()> {
         let absolute = self.safe_file(path, true)?;
         atomic_write(&absolute, &text, None)?;
         self.index_entry(path.to_owned(), text);
@@ -2044,6 +2101,7 @@ impl Vault {
     }
 
     fn safe_file(&self, path: &Path, create_parent: bool) -> Result<PathBuf> {
+        let create_parent = create_parent || self.scratch.is_some();
         let parent = path.parent().context("Missing file folder")?;
         let mut folder = self.root.clone();
         for part in parent.components() {
@@ -2066,7 +2124,16 @@ impl Vault {
                 }
             }
         }
-        Ok(folder.join(path.file_name().context("Missing file name")?))
+        let absolute = folder.join(path.file_name().context("Missing file name")?);
+        // Materialize only the originals a structural edit touches. The live
+        // editor's working copies, including unsent changes, stay independent.
+        if self.scratch.is_some()
+            && let Some(entry) = self.entries.get(path)
+            && !absolute.try_exists()?
+        {
+            fs::write(&absolute, &entry.text)?;
+        }
+        Ok(absolute)
     }
 }
 
@@ -2676,7 +2743,7 @@ fn insert_in_section(text: &mut String, name: &str, line: &str) {
     }
 }
 
-fn normalized_join(base: &Path, path: &Path) -> Option<PathBuf> {
+pub(crate) fn normalized_join(base: &Path, path: &Path) -> Option<PathBuf> {
     let mut result = base.to_owned();
     for part in path.components() {
         match part {
@@ -2696,7 +2763,7 @@ pub fn file_title(path: &Path) -> String {
         .into_owned()
 }
 
-fn is_markdown(path: &Path) -> bool {
+pub(crate) fn is_markdown(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
 }

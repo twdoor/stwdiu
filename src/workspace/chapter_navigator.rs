@@ -27,6 +27,13 @@ use crate::{
 
 pub(super) const ROW: f32 = 37.;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChapterButtons {
+    Empty,
+    Panel,
+    Bottom,
+}
+
 struct ChapterDrag {
     slot: usize,
     book: PathBuf,
@@ -61,6 +68,22 @@ fn matches(chapters: &[Chapter], query: &str) -> Vec<usize> {
         .collect::<Vec<_>>();
     ranked.sort_unstable();
     ranked.into_iter().map(|(_, index)| index).collect()
+}
+
+fn chapter_moves(
+    index: usize,
+    count: usize,
+) -> impl Iterator<Item = (&'static str, IconName, usize)> {
+    [
+        ("Move chapter up", IconName::ArrowUp, index.checked_sub(1)),
+        (
+            "Move chapter down",
+            IconName::ArrowDown,
+            (index + 1 < count).then_some(index + 1),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(label, icon, to)| Some((label, icon, to?)))
 }
 
 impl Workspace {
@@ -128,6 +151,12 @@ impl Workspace {
             && self.flush(cx)
         {
             let book = self.panes[slot].document().unwrap().to_owned();
+            if self.mobile.is_some() {
+                let row = choice.outline_row;
+                return self.change_mobile_book(window, cx, move |vault, book| {
+                    vault.assign_outline_row(book, chapter, row)
+                });
+            }
             match self.vault.as_mut().unwrap().assign_outline_row(
                 &book,
                 chapter,
@@ -200,7 +229,7 @@ impl Workspace {
             let switching = self.panes[slot].selected_editor.as_ref() != Some(&path);
             self.close_chapters(slot, window, cx);
             self.start_editor(slot, path, None, window, cx);
-            if switching {
+            if switching && self.mobile.is_none() {
                 self.center_caret(slot);
             }
         } else {
@@ -245,7 +274,9 @@ impl Workspace {
                         .and_then(|vault| vault.entries.get(&rename))
                         .map(|entry| entry.title.clone())
                     {
-                        view.jump_to_chapter(slot, index, Some(rename.clone()), window, cx);
+                        if view.mobile.is_none() {
+                            view.jump_to_chapter(slot, index, Some(rename.clone()), window, cx);
+                        }
                         view.show_document_rename(slot, rename.clone(), &title, window, cx);
                     }
                 },
@@ -269,19 +300,10 @@ impl Workspace {
                     },
                 ));
             }
-            for (label, glyph, destination) in [
-                ("Move chapter up", IconName::ArrowUp, index.checked_sub(1)),
-                (
-                    "Move chapter down",
-                    IconName::ArrowDown,
-                    (index + 1 < chapters.len()).then_some(index + 1),
-                ),
-            ] {
-                if let Some(destination) = destination {
-                    actions.push(Action::new(label, glyph, move |view, window, cx| {
-                        view.reorder_chapter(slot, index, destination, window, cx);
-                    }));
-                }
+            for (label, glyph, destination) in chapter_moves(index, chapters.len()) {
+                actions.push(Action::new(label, glyph, move |view, window, cx| {
+                    view.reorder_chapter(slot, index, destination, window, cx);
+                }));
             }
         }
         if let Some(path) = &chapter.path {
@@ -350,6 +372,12 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let colors = &cx.theme().colors;
+        let touch = self.mobile.is_some();
+        let size = if touch {
+            ControlSize::Lg
+        } else {
+            ControlSize::Sm
+        };
         let state = &self.panes[slot].manuscript_panel;
         let form = self.visible_chapter_form(slot);
         let list = form.is_none() || form == Some(Form::Contents);
@@ -362,7 +390,7 @@ impl Workspace {
             _ => "Chapters",
         };
         let header = row()
-            .h(px(42.))
+            .h(px(if touch { 54. } else { 42. }))
             .flex_none()
             .px_1()
             .gap_1()
@@ -397,18 +425,23 @@ impl Workspace {
                 bar.child(
                     div()
                         .debug_selector(move || format!("find-chapter-{slot}"))
-                        .child(icon_button(
-                            ("find-chapter", slot),
-                            self.keybinds
-                                .hint(&crate::actions::Action::Chapters, "Find a chapter"),
-                            IconName::Search,
-                            cx,
-                            move |view, window, cx| {
-                                view.show_form(slot, Form::Contents, window, cx)
-                            },
-                        )),
+                        .child(
+                            icon_button(
+                                ("find-chapter", slot),
+                                self.keybinds
+                                    .hint(&crate::actions::Action::Chapters, "Find a chapter"),
+                                IconName::Search,
+                                cx,
+                                move |view, window, cx| {
+                                    view.show_form(slot, Form::Contents, window, cx)
+                                },
+                            )
+                            .size(size),
+                        ),
                 )
-                .child(
+            })
+            .when(form.is_none() && !touch, |bar| {
+                bar.child(
                     div()
                         .debug_selector(move || format!("manuscript-actions-{slot}"))
                         .child(
@@ -423,15 +456,19 @@ impl Workspace {
                         ),
                 )
             })
-            .child(icon_button(
-                ("close-chapters", slot),
-                "Close chapters",
-                IconName::X,
-                cx,
-                move |view, window, cx| view.close_chapters(slot, window, cx),
-            ));
+            .child(
+                icon_button(
+                    ("close-chapters", slot),
+                    "Close chapters",
+                    IconName::X,
+                    cx,
+                    move |view, window, cx| view.close_chapters(slot, window, cx),
+                )
+                .size(size),
+            );
         let body = column()
             .debug_selector(move || format!("document-panel-{slot}"))
+            .when(touch, |body| body.flex_1())
             .px_3()
             .pb_1()
             .when(
@@ -470,12 +507,17 @@ impl Workspace {
         let rows = column()
             .id(("chapter-list", slot))
             .debug_selector(move || format!("chapter-list-{slot}"))
-            .max_h(px(ROW * 10.))
+            .when_else(
+                touch,
+                |rows| rows.flex_1(),
+                |rows| rows.max_h(px(ROW * 10.)),
+            )
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&state.scroll);
         let scrollable = |rows: gpui::Stateful<Div>| {
             column()
+                .when(touch, |body| body.flex_1())
                 .relative()
                 .min_h_0()
                 .mr(-px(10.))
@@ -538,7 +580,8 @@ impl Workspace {
             ""
         };
         let found = matches(chapters, query);
-        let reorder = writable && query.is_empty() && chapters.len() > 1;
+        let reorder =
+            (writable && query.is_empty() && chapters.len() > 1).then_some(chapters.len());
         let rows = rows
             .when(found.is_empty(), |rows| {
                 rows.child(
@@ -559,7 +602,7 @@ impl Workspace {
                     index,
                     &chapters[index],
                     reorder,
-                    form.is_some() && position == state.selected,
+                    (form.is_some() || touch) && position == state.selected,
                     cx,
                 )
             }))
@@ -569,58 +612,66 @@ impl Workspace {
                     .filter(|_| form.is_none())
                     .map(|outline| {
                         self.document_row(slot, &outline, "book-outline", cx)
+                            .when(touch, |row| row.min_h(px(48.)))
                             .flex_none()
                             .rounded(corner_radius(cx))
                     }),
             );
-        body.child(scrollable(rows)).when(writable, |body| {
-            body.child(self.chapter_buttons(slot, false, cx))
+        let buttons = writable && (!touch || (form.is_none() && self.can_attach_chapter(slot)));
+        body.child(scrollable(rows)).when(buttons, |body| {
+            body.child(self.chapter_buttons(slot, ChapterButtons::Panel, cx))
         })
     }
 
-    pub(super) fn chapter_buttons(&self, slot: usize, bottom: bool, cx: &Context<Self>) -> Div {
-        let prefix = if bottom {
-            "manuscript"
+    pub(super) fn chapter_buttons(
+        &self,
+        slot: usize,
+        placement: ChapterButtons,
+        cx: &Context<Self>,
+    ) -> Div {
+        use ChapterButtons::*;
+        let empty = placement == Empty;
+        let attach = if empty {
+            "Add existing file"
         } else {
-            "chapter-panel"
+            "Attach file"
         };
+        let buttons = [
+            (
+                "new-chapter",
+                "New chapter",
+                IconName::Plus,
+                Form::NewChapter,
+            ),
+            ("add-file", attach, IconName::Link, Form::Attach(None)),
+        ];
         row()
-            .justify_between()
             .flex_none()
             .flex_wrap()
-            .py_2()
-            .children(
-                [
-                    (
-                        "new-chapter",
-                        "New chapter",
-                        IconName::Plus,
-                        Form::NewChapter,
-                    ),
-                    (
-                        "add-file",
-                        "Attach file",
-                        IconName::Link,
-                        Form::Attach(None),
-                    ),
-                ]
-                .map(|(id, label, glyph, form)| {
-                    div()
-                        .debug_selector(move || format!("{prefix}-{id}"))
-                        .child(button(
-                            (id, slot),
-                            label,
-                            glyph,
-                            cx,
-                            move |view, window, cx| {
-                                if !bottom {
-                                    view.pin_chapters(slot, cx);
-                                }
-                                view.show_form(slot, form, window, cx);
-                            },
-                        ))
-                }),
+            .when_else(
+                empty,
+                |line| line.gap_2(),
+                |line| line.justify_between().py_2(),
             )
+            .children(buttons.into_iter().map(|(id, label, glyph, form)| {
+                let selector = match placement {
+                    Empty if form == Form::NewChapter => "first-chapter".into(),
+                    Empty => "first-draft".into(),
+                    Panel => format!("chapter-panel-{id}"),
+                    Bottom => format!("manuscript-{id}"),
+                };
+                let action = button((id, slot), label, glyph, cx, move |view, window, cx| {
+                    if placement == Panel && view.mobile.is_none() {
+                        view.pin_chapters(slot, cx);
+                    }
+                    view.show_form(slot, form, window, cx);
+                })
+                .when(empty || self.mobile.is_some(), |button| {
+                    button.size(ControlSize::Lg)
+                })
+                .when(empty && form == Form::NewChapter, |button| button.primary());
+                div().debug_selector(move || selector).child(action)
+            }))
     }
 
     fn new_chapter_view(&self, slot: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -646,12 +697,14 @@ impl Workspace {
         slot: usize,
         index: usize,
         chapter: &Chapter,
-        reorder: bool,
+        order: Option<usize>,
         highlighted: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = &cx.theme().colors;
         let pane = &self.panes[slot];
+        let touch = self.mobile.is_some();
+        let reorder = order.is_some() && !touch;
         let current = chapter.path.is_some() && chapter.path == pane.selected_editor;
         let missing = chapter.path.is_none();
         let path = chapter.path.clone();
@@ -717,6 +770,7 @@ impl Workspace {
             .debug_selector(move || format!("jump-to-manuscript-chapter-{slot}-{index}"))
             .role(Role::Button)
             .aria_label(chapter.title.clone())
+            .when(touch, |item| item.flex_col().items_start().justify_center())
             .tab_index(0)
             .focus_visible(|style| style.bg(colors.active))
             .h_full()
@@ -747,6 +801,10 @@ impl Workspace {
                     .when(current, |title| title.font_weight(FontWeight::SEMIBOLD))
                     .child(chapter.title.clone()),
             )
+            .when(touch, |item| {
+                let detail = words.map_or_else(|| "Missing file".into(), super::home::word_count);
+                item.child(small_label(detail, colors.fg_muted))
+            })
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.jump_to_chapter(slot, index, path.clone(), window, cx)
             }));
@@ -796,7 +854,7 @@ impl Workspace {
             .id(("chapter-row", index))
             .group("chapter-row")
             .debug_selector(move || format!("manuscript-panel-chapter-{slot}-{index}"))
-            .h(px(ROW))
+            .h(px(if touch { 54. } else { ROW }))
             .flex_none()
             .gap_1()
             .px_1p5()
@@ -807,7 +865,9 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                    view.chapter_menu(slot, index, event.position, window, cx);
+                    if !touch {
+                        view.chapter_menu(slot, index, event.position, window, cx);
+                    }
                     window.prevent_default();
                     cx.stop_propagation();
                 }),
@@ -832,6 +892,15 @@ impl Workspace {
             })
             .child(grip)
             .child(jump)
-            .child(more)
+            .when(!touch, |line| line.child(more))
+            .when(touch, |line| {
+                line.child(
+                    IconButton::new(("chapter-actions", index), IconName::Ellipsis)
+                        .size(ControlSize::Lg)
+                        .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                            view.chapter_menu(slot, index, event.position(), window, cx);
+                        })),
+                )
+            })
     }
 }

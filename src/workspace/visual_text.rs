@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -14,7 +15,6 @@ use crate::vault::Vault;
 pub(super) struct VisualText {
     runs: RefCell<Vec<Run>>,
     regions: RefCell<Vec<Region>>,
-    document: RefCell<Option<CachedDocument>>,
     editing_offset: Cell<Option<usize>>,
     pub(super) anchor: Cell<Option<usize>>,
     pub(super) column: Cell<Option<Pixels>>,
@@ -25,8 +25,12 @@ struct Run {
     offsets: Vec<(usize, usize)>,
 }
 
+// Keep parsed Markdown for the visible page, including inactive chapters.
+// Scroll frames and focus changes reuse it until content or references change.
+#[derive(Default)]
+pub(super) struct DocumentCache(RefCell<HashMap<PathBuf, CachedDocument>>);
+
 struct CachedDocument {
-    path: PathBuf,
     text: String,
     revision: Rc<()>,
     document: Rc<Document>,
@@ -37,26 +41,29 @@ struct Region {
     positions: Vec<(Pixels, usize)>,
 }
 
-impl VisualText {
-    pub(super) fn document(&self, vault: &Vault, path: &Path, text: &str) -> Rc<Document> {
-        let mut cache = self.document.borrow_mut();
-        if let Some(old) = &*cache
-            && old.path == path
+impl DocumentCache {
+    pub(super) fn get(&self, vault: &Vault, path: &Path, text: &str) -> Rc<Document> {
+        let mut cache = self.0.borrow_mut();
+        if let Some(old) = cache.get(path)
             && old.text == text
             && Rc::ptr_eq(&old.revision, &vault.reference_revision)
         {
             return old.document.clone();
         }
         let document = Rc::new(Document::read(vault, path, text));
-        *cache = Some(CachedDocument {
-            path: path.to_owned(),
-            text: text.to_owned(),
-            revision: vault.reference_revision.clone(),
-            document: document.clone(),
-        });
+        cache.insert(
+            path.to_owned(),
+            CachedDocument {
+                text: text.to_owned(),
+                revision: vault.reference_revision.clone(),
+                document: document.clone(),
+            },
+        );
         document
     }
+}
 
+impl VisualText {
     pub(super) fn editing_offset(&self, caret: usize, selection: &Range<usize>) -> usize {
         if selection.is_empty() {
             self.editing_offset.set(Some(caret));

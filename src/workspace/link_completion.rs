@@ -181,6 +181,12 @@ impl Workspace {
                 .id("link-completion")
                 .debug_selector(|| "link-completion".into())
                 .occlude()
+                .when(self.mobile.is_some(), |card| {
+                    let viewport = window.viewport_size();
+                    card.max_w((viewport.width - px(16.)).max(px(40.)))
+                        .max_h((viewport.height * 0.48).max(px(48.)))
+                        .overflow_y_scroll()
+                })
                 .p_2()
                 .children(options.into_iter().enumerate().map(|(index, path)| {
                     row()
@@ -190,6 +196,9 @@ impl Workspace {
                         .py_1()
                         .gap_2()
                         .cursor_pointer()
+                        .when(self.mobile.is_some(), |item| {
+                            item.min_h(px(44.)).flex_shrink_0()
+                        })
                         .when(index == selected, |row| row.bg(colors.selection))
                         .hover(|row| row.bg(colors.hover))
                         .child(

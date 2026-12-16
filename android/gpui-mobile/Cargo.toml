@@ -1,0 +1,38 @@
+# The build script downloads the pinned source into target/ and applies the
+# Android input patch. This manifest keeps desktop Cargo metadata independent
+# of that download and uses the same GPUI version as Twome.
+[package]
+name = "gpui-mobile"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0"
+
+[lib]
+path = "lib.rs"
+
+[features]
+clipboard = []
+file_selector = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values(any()))'] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+gpui.workspace = true
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.10" }
+accesskit_android = { version = "=0.7.5", features = ["embedded-dex"] }
+android-activity.workspace = true
+android_logger = "0.15"
+anyhow = "1"
+futures = "0.3"
+jni.workspace = true
+libc = "0.2"
+log = { version = "0.4", features = ["kv_unstable_serde", "serde"] }
+ndk = { version = "0.9", features = ["nativewindow"] }
+ndk-context = "0.1"
+ndk-sys = "0.6"
+parking_lot = "0.12"
+raw-window-handle = "0.6"
+rustc-hash = "2"
+uuid = { version = "1", features = ["v5"] }

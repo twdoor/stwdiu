@@ -218,7 +218,7 @@ impl Workspace {
                         row().gap_3().justify_between()
                             .child(
                                 column().min_w_0().flex_1().gap_1()
-                                    .child(home_title(display_name(&vault.root))
+                                    .child(home_title(self.mobile_vault_name().unwrap_or_else(|| display_name(&vault.root)))
                                         .font_family(cx.theme().font_family.clone())
                                         .truncate()
                                         .when(pane_width < 620., |title| title.text_size(px(24.))))
@@ -237,7 +237,8 @@ impl Workspace {
                                     .size(ControlSize::Md)))
                             }, |header| {
                                 header.child(icon_button("browse-vault-files", "Files", IconName::FolderOpen, cx,
-                                    move |view, window, cx| view.show_form(slot, Form::Files, window, cx)))
+                                    move |view, window, cx| view.show_form(slot, Form::Files, window, cx))
+                                    .size(if self.mobile.is_some() { ControlSize::Lg } else { ControlSize::Sm }))
                             }),
                     )
                     .when(!recent.is_empty(), |body| {
@@ -531,6 +532,9 @@ impl Workspace {
                             .child(icon(IconName::ArrowRight, colors.on_accent)),
                     )
                     .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                        if view.mobile.is_some() {
+                            return view.resume_mobile(&resume, window, cx);
+                        }
                         view.open_link(
                             slot,
                             resume.clone(),
@@ -559,7 +563,7 @@ impl Workspace {
                             )
                             .rounded(corner_radius(cx))
                             .py_1()
-                            .min_h(px(30.))
+                            .min_h(px(if self.mobile.is_some() { 46. } else { 30. }))
                             .role(gpui::Role::Button)
                             .tab_index(0)
                             .focus_visible(|style| style.bg(colors.active))
@@ -601,6 +605,7 @@ impl Workspace {
             .role(gpui::Role::Button)
             .tab_index(0)
             .min_w_0()
+            .when(self.mobile.is_some(), |tile| tile.min_h(px(44.)))
             .p_2()
             .gap_2()
             .rounded(corner_radius(cx))
@@ -720,7 +725,7 @@ fn section_title(label: &'static str) -> Div {
         .child(label)
 }
 
-fn word_count(count: usize) -> String {
+pub(super) fn word_count(count: usize) -> String {
     let unit = if count == 1 { "word" } else { "words" };
     format!("{} {unit}", format_count(count as u64))
 }

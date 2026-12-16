@@ -29,7 +29,7 @@ pub(super) fn paint_reference(bounds: Bounds<Pixels>, color: Hsla, window: &mut 
 type FollowLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type HoverReference =
     Rc<dyn Fn(ElementId, Option<(Range<usize>, &str, gpui::Point<Pixels>)>, &mut App)>;
-pub(super) type ToggleTask = Rc<dyn Fn(usize, bool, &mut App)>;
+pub(super) type ToggleTask = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 pub(super) type DrawImage = Rc<dyn Fn(ElementId, &MarkdownBlock, AnyElement) -> AnyElement>;
 type PointSource = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -233,9 +233,9 @@ impl Drawing {
                         .name("Toggle task")
                         .disabled(click.is_none());
                     if let Some((toggle, offset)) = click {
-                        checkbox = checkbox.on_change(move |checked, _, cx| {
+                        checkbox = checkbox.on_change(move |checked, window, cx| {
                             cx.stop_propagation();
-                            toggle(offset, checked, cx);
+                            toggle(offset, checked, window, cx);
                         });
                     }
                     let offset = item.marker;
@@ -766,13 +766,29 @@ pub(super) fn formatted_fragment(
                 .inset_0(),
             )
         })
-        .child(
-            InteractiveText::new(id, text).on_click(ranges, move |ix, window, cx| {
-                if !editing || window.modifiers().secondary(cx) {
-                    follow(&urls[ix], window, cx);
-                }
-            }),
-        )
+        .map(|block| {
+            if cfg!(target_os = "android") && !editing && !ranges.is_empty() {
+                // A short tap can start and end between frames. InteractiveText
+                // installs its mouse-up handler on the frame after mouse-down.
+                let layout = layout.clone();
+                block.child(text).on_click(move |event, window, cx| {
+                    if let Ok(at) = layout.index_for_position(event.position())
+                        && let Some(ix) = ranges.iter().position(|range| range.contains(&at))
+                    {
+                        follow(&urls[ix], window, cx);
+                    }
+                })
+            } else {
+                block.child(InteractiveText::new(id, text).on_click(
+                    ranges,
+                    move |ix, window, cx| {
+                        if !editing || window.modifiers().secondary(cx) {
+                            follow(&urls[ix], window, cx);
+                        }
+                    },
+                ))
+            }
+        })
         .when_some(
             handlers
                 .visual

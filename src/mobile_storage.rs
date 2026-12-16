@@ -1,0 +1,594 @@
+//! Android's tree URIs are opaque. Keep relative names and provider access
+//! separate from the private filesystem used by the shared editor.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    templates,
+    vault::{
+        Entry, Kind, Vault, WIKI_CATEGORY_FILE, WikiCategory, file_title, is_markdown,
+        visible_path, wiki_root,
+    },
+};
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct FolderItem {
+    pub name: String,
+    pub folder: bool,
+    pub version: Option<FileVersion>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct FileVersion {
+    pub id: String,
+    pub modified: u64,
+    pub size: u64,
+}
+
+/// Calls run on a worker. A write must reject an unexpected original. None
+/// means create a new file without replacing anything at the same path.
+pub trait VaultProvider: Send + Sync + 'static {
+    fn check_access(&self, tree: &str) -> Result<()>;
+    fn pick(&self) -> Result<Option<(String, String)>>;
+    fn pick_template_folder(&self) -> Result<Option<String>>;
+    fn pick_image(&self, destination: &Path) -> Result<bool>;
+    fn read_image(&self, tree: &str, path: &Path, destination: &Path) -> Result<()>;
+    fn create_image(&self, tree: &str, path: &Path, source: &Path) -> Result<()>;
+    fn list(&self, tree: &str, path: &Path) -> Result<Vec<FolderItem>>;
+    fn read(&self, tree: &str, path: &Path) -> Result<String>;
+    fn optional(&self, tree: &str, path: &Path) -> Result<Option<String>>;
+    fn trash(&self, tree: &str, path: &Path) -> Result<()>;
+    /// Read a child of the folder just listed by the indexer.
+    fn read_listed(&self, tree: &str, path: &Path) -> Result<String> {
+        self.read(tree, path)
+    }
+    fn write(&self, tree: &str, path: &Path, expected: Option<&str>, text: &str) -> Result<()>;
+    fn remove(&self, tree: &str, path: &Path, expected: &str) -> Result<()>;
+    fn create_folder(&self, tree: &str, path: &Path) -> Result<()>;
+    fn forget(&self, tree: &str) -> Result<()>;
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct LinkedFolder {
+    pub id: u64,
+    pub name: String,
+    pub tree: String,
+}
+
+mod changes;
+mod index;
+mod session;
+mod templates_import;
+pub(crate) use changes::Changes;
+pub(crate) use index::{Check, Index};
+pub(crate) use session::Sessions;
+pub(crate) use templates_import::import_template;
+
+impl LinkedFolder {
+    pub fn cache(&self, files: &Path) -> PathBuf {
+        files.join("linked").join(self.id.to_string())
+    }
+
+    pub fn root(&self, files: &Path) -> PathBuf {
+        self.cache(files).join("work")
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "view")]
+pub(crate) enum Location {
+    Library,
+    Home { id: u64 },
+    Folder { id: u64, path: PathBuf },
+    Overview { id: u64, path: PathBuf },
+    Editor { id: u64, path: PathBuf },
+}
+
+impl Location {
+    pub fn id(&self) -> Option<u64> {
+        match self {
+            Self::Library => None,
+            Self::Home { id }
+            | Self::Folder { id, .. }
+            | Self::Editor { id, .. }
+            | Self::Overview { id, .. } => Some(*id),
+        }
+    }
+}
+
+impl Default for Location {
+    fn default() -> Self {
+        Self::Editor {
+            id: 0,
+            path: "Texts/Draft.md".into(),
+        }
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct Library {
+    next_id: u64,
+    pub current: Location,
+    #[serde(default)]
+    pub trail: Vec<Location>,
+    pub folders: Vec<LinkedFolder>,
+}
+
+impl Library {
+    pub fn empty() -> Self {
+        Self {
+            current: Location::Library,
+            ..Self::default()
+        }
+    }
+
+    pub fn load(config: &Path) -> Result<Self> {
+        match fs::read_to_string(config.join("mobile.toml")) {
+            Ok(raw) => Ok(toml::from_str(&raw)?),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn save(&self, config: &Path) -> Result<()> {
+        replace(&config.join("mobile.toml"), &toml::to_string(self)?)
+    }
+
+    pub fn link(&mut self, files: &Path, tree: String, name: String) -> Result<u64> {
+        if let Some(existing) = self.folders.iter_mut().find(|f| f.tree == tree) {
+            existing.name = name;
+            return Ok(existing.id);
+        }
+        // Zero belongs to the original private draft. Never reuse a removed
+        // folder's working directory, even when two providers show the same name.
+        loop {
+            self.next_id = self.next_id.checked_add(1).context("No free vault ID")?;
+            if !self.folders.iter().any(|folder| folder.id == self.next_id)
+                && !files
+                    .join("linked")
+                    .join(self.next_id.to_string())
+                    .try_exists()?
+            {
+                break;
+            }
+        }
+        self.folders.push(LinkedFolder {
+            id: self.next_id,
+            tree,
+            name,
+        });
+        Ok(self.next_id)
+    }
+
+    pub fn folder(&self, id: u64) -> Result<&LinkedFolder> {
+        self.folders
+            .iter()
+            .find(|f| f.id == id)
+            .context("Open the folder again")
+    }
+}
+
+pub(crate) fn list(
+    provider: &dyn VaultProvider,
+    tree: &str,
+    path: &Path,
+) -> Result<Vec<FolderItem>> {
+    list_items(provider, tree, path, false)
+}
+
+fn list_items(
+    provider: &dyn VaultProvider,
+    tree: &str,
+    path: &Path,
+    metadata: bool,
+) -> Result<Vec<FolderItem>> {
+    if !path.as_os_str().is_empty() {
+        validate(path)?;
+    }
+    let mut items = provider.list(tree, path)?;
+    items.retain(|entry| {
+        if metadata && !entry.folder && entry.name == WIKI_CATEGORY_FILE {
+            return true;
+        }
+        let path = Path::new(&entry.name);
+        path.file_name() == Some(path.as_os_str())
+            && validate(path).is_ok()
+            && (entry.folder || is_markdown(path))
+    });
+    items.sort_by_cached_key(|entry| (!entry.folder, entry.name.to_lowercase()));
+    items.dedup_by(|a, b| a.name == b.name && a.folder == b.folder);
+    Ok(items)
+}
+
+fn validate(path: &Path) -> Result<()> {
+    let name = path.to_str().context("Unsupported name")?;
+    ensure!(
+        visible_path(name)? == path && !name.contains('\\'),
+        "Invalid vault path"
+    );
+    Ok(())
+}
+
+pub(crate) fn new_document(
+    vault: &Vault,
+    directory: &Path,
+    name: &str,
+    template: &templates::Template,
+    initial: &str,
+) -> Result<(PathBuf, String)> {
+    let filename = visible_path(name)?;
+    ensure!(
+        filename.file_name() == Some(filename.as_os_str()),
+        "Enter a filename without folders"
+    );
+    let (path, text) = vault.prepare_document(template, directory, name, initial)?;
+    validate(&path)?;
+    Ok((path, text))
+}
+
+/// Only opened Markdown files are staged. The last confirmed bytes live
+/// outside the vault so the editor never indexes them. A difference survives
+/// process death, even if Android interrupted an in-flight provider write.
+#[derive(Clone)]
+pub(crate) struct WorkingFile {
+    pub root: PathBuf,
+    pub path: PathBuf,
+    pub(crate) tree: String,
+    original: PathBuf,
+}
+
+impl WorkingFile {
+    pub fn new(files: &Path, folder: &LinkedFolder, path: PathBuf) -> Result<Self> {
+        validate(&path)?;
+        ensure!(is_markdown(&path), "Choose a Markdown document");
+        Ok(Self {
+            root: folder.root(files),
+            original: folder.cache(files).join("original").join(&path),
+            path,
+            tree: folder.tree.clone(),
+        })
+    }
+
+    pub fn open(&self, provider: &dyn VaultProvider, create: Option<String>) -> Result<bool> {
+        let local = self.root.join(&self.path);
+        let cached = if local.try_exists()? {
+            let text = fs::read_to_string(&local)?;
+            if !self.original.try_exists()? || fs::read_to_string(&self.original)? != text {
+                ensure!(create.is_none(), "This document has unsaved local edits");
+                return Ok(true);
+            }
+            Some(text)
+        } else {
+            None
+        };
+        let create_new = create.is_some();
+        let text = match create {
+            Some(text) => {
+                provider.write(&self.tree, &self.path, None, &text)?;
+                text
+            }
+            None => provider.read(&self.tree, &self.path)?,
+        };
+        if cached.as_ref() != Some(&text) {
+            replace(&local, &text)?;
+            replace(&self.original, &text)?;
+            if cached.is_some() || create_new {
+                Index::new(&self.root, &self.tree)
+                    .record([(self.path.as_path(), Some(text.as_str()))]);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Parse linked documents on the provider worker. Only the selected file
+    /// has a working copy. A previous visit's cache cannot resurrect a removed
+    /// chapter or overwrite an interrupted save while we build the index.
+    pub fn index(
+        &self,
+        provider: &dyn VaultProvider,
+        scan: Scan,
+        cancel: &AtomicBool,
+    ) -> Result<Documents> {
+        let text = fs::read_to_string(self.root.join(&self.path))?;
+        let current = Entry::read(&self.path, text);
+        let mut documents = Documents::default();
+        // An older compiled export looks like plain prose until its numbered
+        // snapshots and chapter originals have been indexed.
+        let possible_export = self.path.parent().and_then(Path::file_name) == self.path.file_stem();
+        if matches!(scan, Scan::Links)
+            || (matches!(scan, Scan::Auto) && (current.kind != Kind::Text || possible_export))
+        {
+            documents = Documents::scan(provider, &self.tree, Some(&self.path), cancel)?;
+            ensure!(
+                !cancel.load(Ordering::Relaxed),
+                "Stopped loading linked documents"
+            );
+        }
+        documents.entries.insert(self.path.clone(), current);
+        // A selected file may be a recovered draft. It is never safe to
+        // publish that draft into a provider snapshot before a confirmed save.
+        if documents.scanned
+            && fs::read_to_string(&self.original).ok().as_ref()
+                == Some(&documents.entries[&self.path].text)
+        {
+            let _ = Index::new(&self.root, &self.tree).rebuild(&documents, cancel);
+        }
+        Ok(documents)
+    }
+
+    pub fn sync(&self, provider: &dyn VaultProvider) -> Result<()> {
+        let text = fs::read_to_string(self.root.join(&self.path))?;
+        let original =
+            fs::read_to_string(&self.original).context("Cannot verify the original file")?;
+        // A previous write may have succeeded just before the process stopped.
+        provider.write(&self.tree, &self.path, Some(&original), &text)?;
+        replace(&self.original, &text)?;
+        Index::new(&self.root, &self.tree).record([(self.path.as_path(), Some(text.as_str()))]);
+        Ok(())
+    }
+
+    /// Keep a private recovery document before detaching a conflicting copy.
+    /// No operation here changes the provider's original.
+    pub fn recover(&self, private: &Path) -> Result<PathBuf> {
+        let source = self.root.join(&self.path);
+        let text = fs::read_to_string(&source)?;
+        let folder = private.join("Texts");
+        fs::create_dir_all(&folder)?;
+        let mut copy = tempfile::Builder::new()
+            .prefix(&format!("{} - local ", file_title(&self.path)))
+            .suffix(".md")
+            .tempfile_in(&folder)?;
+        copy.write_all(text.as_bytes())?;
+        let (_, path) = copy.keep()?;
+        fs::remove_file(source)?;
+        Ok(path.strip_prefix(private)?.to_owned())
+    }
+}
+
+pub(crate) enum Scan {
+    Auto,
+    Links,
+    Reuse,
+}
+
+#[derive(Default)]
+pub(crate) struct Documents {
+    pub entries: BTreeMap<PathBuf, Entry>,
+    skipped: usize,
+    pub scanned: bool,
+    folders: BTreeSet<PathBuf>,
+    categories: BTreeMap<PathBuf, (WikiCategory, String)>,
+    versions: index::Versions,
+}
+
+impl Documents {
+    // The background scan only contains parsed bodies for new or changed
+    // files. Keep the editor's verified copy, including any pending draft.
+    pub fn reconcile(mut self, vault: &mut Vault, open: &[&Path]) {
+        vault
+            .entries
+            .retain(|path, _| self.versions.contains_key(path) || open.contains(&path.as_path()));
+        for &path in open {
+            self.entries.remove(path);
+            self.folders
+                .extend(path.ancestors().skip(1).map(Path::to_owned));
+        }
+        vault
+            .wiki_categories
+            .retain(|folder, _| self.versions.contains_key(&folder.join(WIKI_CATEGORY_FILE)));
+        vault.entries.append(&mut self.entries);
+        vault.wiki_categories.append(&mut self.categories);
+        vault.folders = self.folders;
+        vault.skipped = self.skipped;
+        Self::reindex(vault);
+    }
+
+    pub fn apply(self, vault: &mut Vault) {
+        if self.scanned {
+            vault.entries = self.entries;
+            vault.folders = self.folders;
+            vault.wiki_categories = self.categories;
+            vault.skipped = self.skipped;
+        } else {
+            // Opening an indexed file still verifies its contents with the
+            // provider. Keep parsed references and layouts when nothing changed.
+            if self.entries.iter().all(|(path, entry)| {
+                vault
+                    .entries
+                    .get(path)
+                    .is_some_and(|old| old.text == entry.text)
+            }) {
+                return;
+            }
+            for path in self.entries.keys() {
+                vault
+                    .folders
+                    .extend(path.ancestors().skip(1).map(Path::to_owned));
+            }
+            vault.entries.extend(self.entries);
+        }
+        Self::reindex(vault);
+    }
+
+    fn reindex(vault: &mut Vault) {
+        vault.wiki_folders = vault
+            .folders
+            .iter()
+            .filter(|p| wiki_root(p).is_some())
+            .cloned()
+            .collect();
+        vault.index_wiki();
+        vault.index_exports();
+    }
+
+    pub fn scan(
+        provider: &dyn VaultProvider,
+        tree: &str,
+        selected: Option<&Path>,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        Self::scan_changes(provider, tree, selected, cancel, &Default::default())
+    }
+
+    fn scan_changes(
+        provider: &dyn VaultProvider,
+        tree: &str,
+        selected: Option<&Path>,
+        cancel: &AtomicBool,
+        known: &index::Versions,
+    ) -> Result<Self> {
+        let mut documents = Self {
+            scanned: true,
+            ..Self::default()
+        };
+        // A tree can be a whole cloud drive or contain cyclic aliases. Bound
+        // the optional index independently of opening the user's chosen file.
+        documents.folders.insert(PathBuf::new());
+        let mut folders = vec![PathBuf::new()];
+        let mut remaining = 10_000usize;
+        let mut bytes = 64 * 1024 * 1024usize;
+        while let Some(folder) = folders.pop() {
+            ensure!(!cancel.load(Ordering::Relaxed), "Stopped opening the vault");
+            let items = match list_items(provider, tree, &folder, wiki_root(&folder).is_some()) {
+                Ok(items) => items,
+                // A failed root listing must not look like an empty vault.
+                // A directly opened file is still usable without its links.
+                Err(error) if folder.as_os_str().is_empty() && selected.is_none() => {
+                    return Err(error.context("Open vault"));
+                }
+                Err(_) => {
+                    documents.skipped += 1;
+                    continue;
+                }
+            };
+            for item in items {
+                ensure!(!cancel.load(Ordering::Relaxed), "Stopped opening the vault");
+                let path = folder.join(item.name);
+                if Some(path.as_path()) == selected {
+                    continue;
+                }
+                if remaining == 0 || bytes == 0 {
+                    documents.skipped += 1 + folders.len();
+                    return Ok(documents);
+                }
+                remaining -= 1;
+                if item.folder {
+                    if path.components().count() < 32 {
+                        documents.folders.insert(path.clone());
+                        folders.push(path);
+                    } else {
+                        documents.skipped += 1;
+                    }
+                    continue;
+                }
+                if let Some(version) = &item.version
+                    && version.size <= bytes as u64
+                    && known.get(&path) == Some(&item.version)
+                {
+                    bytes -= version.size as usize;
+                    documents.versions.insert(path, item.version);
+                    continue;
+                }
+                match provider.read_listed(tree, &path) {
+                    Ok(text) if text.len() <= bytes => {
+                        bytes -= text.len();
+                        // A file can change between listing and reading it.
+                        let version = item.version.filter(|v| v.size == text.len() as u64);
+                        documents.versions.insert(path.clone(), version);
+                        if path
+                            .file_name()
+                            .is_some_and(|name| name == WIKI_CATEGORY_FILE)
+                        {
+                            match toml::from_str(&text) {
+                                Ok(category) => {
+                                    documents
+                                        .categories
+                                        .insert(folder.clone(), (category, text));
+                                }
+                                Err(_) => documents.skipped += 1,
+                            }
+                            continue;
+                        }
+                        let entry = Entry::read(&path, text);
+                        documents.entries.insert(path, entry);
+                    }
+                    _ => documents.skipped += 1,
+                }
+            }
+        }
+        Ok(documents)
+    }
+}
+
+pub(crate) fn save_category(
+    provider: &dyn VaultProvider,
+    root: &Path,
+    tree: &str,
+    folder: &Path,
+    expected: Option<&str>,
+    category: WikiCategory,
+) -> Result<(WikiCategory, String)> {
+    validate(folder)?;
+    ensure!(wiki_root(folder).is_some(), "Choose a wiki category");
+    let raw = toml::to_string(&category)?;
+    let path = folder.join(WIKI_CATEGORY_FILE);
+    provider.write(tree, &path, expected, &raw)?;
+    Index::new(root, tree).record([(path.as_path(), Some(raw.as_str()))]);
+    Ok((category, raw))
+}
+
+/// Move the complete provider object, including non-Markdown contents, only
+/// after checking that no interrupted saves would become unreachable.
+pub(crate) fn trash(
+    provider: &dyn VaultProvider,
+    files: &Path,
+    folder: &LinkedFolder,
+    path: &Path,
+    expected: &[(PathBuf, String)],
+) -> Result<()> {
+    validate(path)?;
+    let root = folder.root(files);
+    let source = root.join(path);
+    if source.try_exists()? {
+        for item in walkdir::WalkDir::new(&source) {
+            let item = item?;
+            if !item.file_type().is_file() {
+                continue;
+            }
+            let relative = item.path().strip_prefix(&root)?;
+            let original = folder.cache(files).join("original").join(relative);
+            ensure!(
+                original.try_exists()? && fs::read(item.path())? == fs::read(original)?,
+                "{} has unsaved local edits",
+                relative.display()
+            );
+        }
+    }
+    for (file, before) in expected {
+        ensure!(
+            provider.read(&folder.tree, file)? == *before,
+            "{} changed elsewhere. Refresh the vault before moving it to trash.",
+            file.display()
+        );
+    }
+    provider.trash(&folder.tree, path)?;
+    Index::new(&root, &folder.tree).record([(path, None)]);
+    Ok(())
+}
+
+fn replace(path: &Path, text: &str) -> Result<()> {
+    let parent = path.parent().context("Missing working folder")?;
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(text.as_bytes())?;
+    file.persist(path)?;
+    Ok(())
+}

@@ -284,6 +284,9 @@ pub(super) fn icon_button(
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.mobile.is_some() {
+            return self.mobile_view(window, cx);
+        }
         let now = cx.background_executor().now();
         if self
             .closing_form
@@ -484,52 +487,68 @@ impl Render for Workspace {
                             }
                         })),
                 )
-                .when(self.tools.opacity > 0., |root| {
-                    root.child(
-                        column()
-                            .id("writing-tools")
-                            .overflow_hidden()
-                            .debug_selector(|| "writing-tools".into())
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .occlude()
-                            .bg(colors.bg)
-                            .opacity(self.tools.opacity)
-                            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                                if *hovered {
-                                    view.set_tools_visible(true, cx);
-                                } else {
-                                    view.delay_hiding_tools(
-                                        std::time::Duration::from_millis(110),
-                                        cx,
-                                    );
-                                }
-                            }))
-                            .child(self.toolbar(width, visible, cx))
+                .when(self.tools.visible(), |root| {
+                    let amount = self.tools.amount;
+                    // The lower row loses space first. Fade its labels as the clip
+                    // passes through that row, before it reaches the main controls.
+                    let remaining = 1. - amount;
+                    let header_height = PANE_HEADER_HEIGHT - WRITING_TOOLS_HEIGHT * remaining;
+                    let header_opacity = content_opacity(header_height / PANE_HEADER_HEIGHT);
+                    let header = |slot, pane_width| {
+                        // Move the curved edge up to the resting page inset as the bar
+                        // retracts. The sheet continues below the clip in both panes.
+                        div()
+                            .relative()
                             .child(
-                                row()
-                                    .px(px(PAGE_INSET))
-                                    .gap_3()
-                                    .child(div().w(px(first_width)).child(self.pane_header(
-                                        first,
-                                        vault,
-                                        first_width,
-                                        cx,
-                                    )))
-                                    .when(split, |headers| {
-                                        headers.child(div().flex_1().min_w_0().child(
-                                            self.pane_header(
-                                                1,
-                                                vault,
-                                                split_width - left_width,
-                                                cx,
-                                            ),
-                                        ))
-                                    }),
-                            ),
-                    )
+                                paper(cx)
+                                    .top(-px(TOOLBAR_HEIGHT - PAGE_INSET) * remaining)
+                                    .bottom(-page_radius(cx) * 2.),
+                            )
+                            .child(
+                                self.pane_header(slot, vault, pane_width, cx)
+                                    .opacity(header_opacity),
+                            )
+                    };
+                    let bar = column()
+                        .id("writing-tools")
+                        .debug_selector(|| "writing-tools".into())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .occlude()
+                        .bg(colors.bg)
+                        .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                            if *hovered {
+                                view.set_tools_visible(true, cx);
+                            } else {
+                                view.delay_hiding_tools(std::time::Duration::from_millis(110), cx);
+                            }
+                        }))
+                        .child(
+                            self.toolbar(width, visible, cx)
+                                .opacity(content_opacity(amount)),
+                        )
+                        .child(
+                            row()
+                                .px(px(PAGE_INSET))
+                                .gap_3()
+                                .child(header(first, first_width).w(px(first_width)))
+                                .when(split, |headers| {
+                                    headers.child(
+                                        header(1, split_width - left_width).flex_1().min_w_0(),
+                                    )
+                                }),
+                        );
+                    // Keep both rows responsive if the pointer returns mid-retraction.
+                    root.child(Cutout::tracked(
+                        PanelOrigin::Toolbar {
+                            inset: px(PAGE_INSET),
+                        },
+                        amount,
+                        false,
+                        bar,
+                    ))
                 })
             })
             .children(
@@ -565,7 +584,7 @@ impl Render for Workspace {
             .children(self.settings_picker_view(window, cx))
             .children(self.creation_picker_view(window, cx))
             .children(self.image_preview.clone())
-            .children(self.context_menu_view(cx))
+            .children(self.context_menu_view(window, cx))
     }
 }
 
@@ -883,9 +902,14 @@ impl Workspace {
         if slot == self.visible_slots().start && !self.tools.writing {
             dim = dim.max(self.sidebar.reveal.position(cx).0);
         }
+        // Align both copies of the rounded edge when the toolbar clip cuts
+        // through a corner. Only the background moves, never the document.
+        let background = paper(cx).when(self.tools.writing, |sheet| {
+            sheet.top(px(TOOLBAR_HEIGHT - PAGE_INSET) * self.tools.amount)
+        });
         // The wiki rail sits outside the paper. Keep its resize handle on the
         // actual sheet edge, including when a split puts it on the right.
-        let background = paper(cx).when(wiki.is_some() && dim == 0., |sheet| {
+        let background = background.when(wiki.is_some() && dim == 0., |sheet| {
             let width = self.wiki_rail_width(slot, pane_width);
             if width == 0. {
                 sheet
@@ -943,13 +967,7 @@ impl Workspace {
             .h(px(PANE_HEADER_HEIGHT))
             .px_2()
             .gap_2()
-            .flex_shrink_0()
-            .when(self.tools.writing, |header| {
-                // The toolbar clips this to its lower edge, where the sheet continues.
-                header
-                    .relative()
-                    .child(paper(cx).bottom(-page_radius(cx) * 2.))
-            });
+            .flex_shrink_0();
         if self.tools.writing && self.toolbar_popup().is_some() {
             return header;
         }
@@ -1081,6 +1099,9 @@ impl Workspace {
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |view, event, window, cx| {
+                if view.mobile.is_some() {
+                    return;
+                }
                 let actions = view.document_context_actions(slot, &context_path);
                 view.show_context_actions(event, window, actions, cx);
             }),
@@ -1370,7 +1391,7 @@ impl Workspace {
                 "Replace the compiled export with links to the original chapters. The numbered export files stay on disk.",
             )),
             Form::OutlineDelete(_) => body.child(div().text_color(colors.fg_muted).child(
-                "This removes the section, its notes, and its subsections from the outline. Linked document files stay in the vault.",
+                super::outline_view::REMOVE_SECTION,
             )),
             Form::DeleteVaultItem { folder, .. } => body
                 .child(self.pending_document.as_ref().map_or_else(String::new, |path| path.display().to_string()))
@@ -1561,7 +1582,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn picker_results(
+    pub(super) fn picker_results(
         &self,
         slot: usize,
         form: Form,
@@ -1574,9 +1595,15 @@ impl Workspace {
             .id("popup-results")
             .role(gpui::Role::ListBox)
             .aria_label("Matching documents")
-            .max_h(px(
-                (f32::from(window.viewport_size().height) - 250.).clamp(72., 290.)
-            ))
+            .when_else(
+                self.mobile.is_some(),
+                |list| list.flex_1().min_h_0(),
+                |list| {
+                    list.max_h(px(
+                        (f32::from(window.viewport_size().height) - 250.).clamp(72., 290.)
+                    ))
+                },
+            )
             .overflow_y_scroll()
             .track_scroll(&self.search_panel.scroll)
             .when(matches.is_empty(), |list| {
@@ -1598,6 +1625,7 @@ impl Workspace {
                     cx,
                 )
                 .role(gpui::Role::ListBoxOption)
+                .when(self.mobile.is_some(), |row| row.min_h(px(52.)))
                 .aria_selected(selected)
                 .rounded(corner_radius(cx))
                 .flex_shrink_0()

@@ -83,7 +83,7 @@ impl Workspace {
             if action == Action::Palette || !self.action_available(slot, &action) {
                 continue;
             }
-            let label = if self.split && action == Action::Split {
+            let label = if (self.split || self.mobile_split()) && action == Action::Split {
                 "Switch to single pane".to_owned()
             } else {
                 self.action_label(&action)
@@ -216,6 +216,9 @@ impl Workspace {
     }
 
     pub(super) fn action_label(&self, action: &Action) -> String {
+        if self.mobile.is_some() && *action == Action::NewVault {
+            return "New vault in the folder picker".into();
+        }
         if let Action::Template(id) = action
             && let Some((_, template)) = self
                 .templates
@@ -230,6 +233,13 @@ impl Workspace {
     }
 
     fn action_available(&self, slot: usize, action: &Action) -> bool {
+        if self.mobile.is_some() {
+            return self.mobile_action_available(action);
+        }
+        self.shared_action_available(slot, action)
+    }
+
+    pub(super) fn shared_action_available(&self, slot: usize, action: &Action) -> bool {
         use Action::*;
         let Some(vault) = &self.vault else {
             return matches!(
@@ -298,6 +308,9 @@ impl Workspace {
                 && !m.alt
                 && (key.key == "z" || (!cfg!(target_os = "macos") && key.key == "y" && !m.shift));
         };
+        if self.mobile.is_some() && self.form.is_some() && *action != Action::Palette {
+            return false;
+        }
         let allowed = match action {
             Action::Palette
             | Action::Settings
@@ -348,6 +361,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mobile.is_some() && self.run_mobile_action(&action, window, cx) {
+            return;
+        }
         use Action::*;
         match action {
             Palette => self.toggle_command_panel(window, cx),
@@ -450,6 +466,7 @@ impl Workspace {
             .selected
             .min(results.len().saturating_sub(1));
         let has_files = self.vault.is_some() && !commands_only;
+        let mobile = self.mobile.is_some();
         let viewport = f32::from(window.viewport_size().height);
 
         let file = results
@@ -497,7 +514,13 @@ impl Workspace {
                     ),
                 ));
 
+        let control = if mobile {
+            ControlSize::Lg
+        } else {
+            ControlSize::Sm
+        };
         let header = row()
+            .flex_shrink_0()
             .px_3()
             .py_2()
             .gap_2()
@@ -509,7 +532,7 @@ impl Workspace {
                         .debug_selector(|| "command-filter".into())
                         .child(
                             IconButton::new("commands-only", IconName::Terminal)
-                                .size(ControlSize::Sm)
+                                .size(control)
                                 .selected(commands_only)
                                 .tooltip(if commands_only {
                                     "Show files and commands"
@@ -524,7 +547,7 @@ impl Workspace {
             })
             .child(
                 IconButton::new("close-command-panel", IconName::X)
-                    .size(ControlSize::Sm)
+                    .size(control)
                     .tooltip("Close command panel")
                     .on_click(cx.listener(|view, _, window, cx| view.close_form(window, cx))),
             );
@@ -533,9 +556,15 @@ impl Workspace {
             column()
                 .id("command-results")
                 .role(Role::ListBox)
-                .max_h(px((viewport * 0.55)
-                    .min(350.)
-                    .min((viewport - 195.).max(60.))))
+                .when_else(
+                    mobile,
+                    |list| list.flex_1().min_h_0(),
+                    |list| {
+                        list.max_h(px((viewport * 0.55)
+                            .min(350.)
+                            .min((viewport - 195.).max(60.))))
+                    },
+                )
                 .p_2()
                 .overflow_y_scroll()
                 .track_scroll(&self.search_panel.scroll)
@@ -551,6 +580,29 @@ impl Workspace {
                 .children(results.into_iter().enumerate().map(|(index, result)| {
                     self.command_row(slot, index, selected == index, result, cx)
                 }));
+
+        if mobile {
+            return column()
+                .flex_1()
+                .min_h_0()
+                .bg(colors.surface)
+                .child(header)
+                .child(list)
+                .when(!self.mobile_compact(), |panel| {
+                    panel.child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .text_size(px(12.))
+                            .text_color(colors.fg_muted)
+                            .child(if commands_only {
+                                "Showing commands only"
+                            } else {
+                                "Type > to show commands only"
+                            }),
+                    )
+                });
+        }
 
         div()
             .absolute()
@@ -623,7 +675,7 @@ impl Workspace {
             .role(Role::ListBoxOption)
             .aria_label(label.clone())
             .aria_selected(selected)
-            .h(px(38.))
+            .h(px(if self.mobile.is_some() { 52. } else { 38. }))
             .flex_shrink_0()
             .pr_2()
             .rounded(corner_radius(cx))

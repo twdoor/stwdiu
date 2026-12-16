@@ -219,6 +219,18 @@ impl Workspace {
                         cx,
                     )),
             )
+            .when(self.mobile.is_some(), |settings| {
+                settings.child(column().gap_2()
+                    .child(small_label("Local templates", colors.accent))
+                    .children(self.templates.local().map(|(_, template)| {
+                        div().child(template.name().to_owned())
+                    }))
+                    .child(div().text_color(colors.fg_muted)
+                        .child("Choose a folder with plugin.toml and starter.md. Importing the same ID again updates the local copy."))
+                    .child(Button::new("import-template", "Import template folder")
+                        .icon(IconName::FolderOpen)
+                        .on_click(cx.listener(|view, _, window, cx| view.import_mobile_template(window, cx)))))
+            })
     }
 
     fn appearance_settings(&self, cx: &Context<Self>) -> Div {

@@ -1,17 +1,24 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{Context, Task, Window};
 
-use super::{Workspace, edge_surface::exit_fraction};
+use super::{Workspace, edge_surface::Reveal};
 use crate::templates::DocumentView;
 
 #[derive(Default)]
 pub(super) struct WritingTools {
     pub writing: bool,
-    pub opacity: f32,
+    pub amount: f32,
     shown: bool,
-    hiding_since: Option<Instant>,
+    reveal: Reveal,
     idle: Option<Task<()>>,
+}
+
+impl WritingTools {
+    pub fn visible(&self) -> bool {
+        // Mount the controls even on the first frame of an edge hover.
+        self.reveal.open || self.amount > 0.
+    }
 }
 
 impl Workspace {
@@ -39,14 +46,18 @@ impl Workspace {
             self.tools = WritingTools {
                 writing,
                 shown: true,
-                opacity: 1.,
                 ..Default::default()
             };
+            self.tools.reveal.open = true;
             self.sidebar.drawer = false;
             self.sidebar.reveal = Default::default();
             if writing {
                 self.delay_hiding_tools(Duration::from_millis(950), cx);
             }
+        }
+        if !writing {
+            self.tools.amount = 1.;
+            return;
         }
         let pinned = self.sidebar.drawer
             || (self.form.is_some() && self.chapter_form().is_none())
@@ -55,22 +66,10 @@ impl Workspace {
                 .visible_panes()
                 .iter()
                 .any(|pane| pane.panel == Some(super::documents::SidePanel::Connections));
-        // Make the controls clickable on the very first frame at the edge.
-        // Only the exit fades, and returning cancels it immediately.
-        self.tools.opacity = if !writing || pinned || self.tools.shown {
-            self.tools.hiding_since = None;
-            1.
-        } else if cx.reduce_motion() {
-            0.
-        } else {
-            let now = cx.background_executor().now();
-            let start = *self.tools.hiding_since.get_or_insert(now);
-            let opacity = 1. - exit_fraction(start, now);
-            if opacity > 0. {
-                window.request_animation_frame();
-            }
-            opacity
-        };
+        self.tools.amount = self
+            .tools
+            .reveal
+            .animate(pinned || self.tools.shown, window, cx);
     }
 
     pub(super) fn set_tools_visible(&mut self, shown: bool, cx: &mut Context<Self>) {

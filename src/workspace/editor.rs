@@ -15,7 +15,8 @@ use super::{AUTOSAVE, Page, Workspace, prose_start};
 use crate::{
     templates::{self, DocumentView},
     vault::{
-        ChapterCreation, ChapterListEdit, Kind, OpenedChapter, PlannedChapter, Vault, text_title_end,
+        ChapterCreation, ChapterListEdit, Kind, OpenedChapter, PlannedChapter, Vault,
+        text_title_end,
     },
 };
 
@@ -54,6 +55,7 @@ struct ChapterStep {
     after: ChapterPosition,
 }
 
+#[derive(Clone)]
 enum ChapterEdit {
     Create(ChapterCreation),
     Attach(ChapterListEdit),
@@ -86,6 +88,23 @@ impl ChapterPosition {
 }
 
 impl ChapterEdit {
+    fn from_opened(opened: OpenedChapter) -> (PathBuf, Self) {
+        match opened {
+            OpenedChapter::Attached { path, change } => (path, Self::Attach(change)),
+            OpenedChapter::Created(creation) => (creation.path.clone(), Self::Create(creation)),
+        }
+    }
+
+    fn apply(&self, vault: &mut Vault, redo: bool) -> anyhow::Result<()> {
+        match self {
+            Self::Create(creation) if redo => vault.redo_chapter_creation(creation),
+            Self::Create(creation) => vault.undo_chapter_creation(creation),
+            Self::Attach(change) | Self::Remove(change) => {
+                vault.apply_chapter_list_edit(change, redo)
+            }
+        }
+    }
+
     fn touches(&self, path: &Path) -> bool {
         match self {
             Self::Create(creation) => creation.touches(path),
@@ -324,6 +343,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A tap in a manuscript can target a different file. Stage it
+        // through the provider before giving an editor a writable buffer.
+        if self.mobile.is_some() && self.mobile_editor_path() != Some(&path) {
+            return self.follow_mobile_at(path, caret, window, cx);
+        }
         if !self.flush_inline(cx) {
             return;
         }
@@ -438,6 +462,7 @@ impl Workspace {
                         pane.chapter_history.redo.clear();
                     }
                     editor.reveal.set(Some(CaretReveal::KeepVisible));
+                    view.index_mobile_links(&input, cx);
                     view.editor_changed(cx);
                 }
                 InputEvent::Focus => {
@@ -449,7 +474,9 @@ impl Workspace {
                 InputEvent::Blur
                     if view.panes[slot].selected_editor.as_ref() == Some(&event_path) =>
                 {
-                    view.panes[slot].editors[&event_path].completion.set(Default::default());
+                    view.panes[slot].editors[&event_path]
+                        .completion
+                        .set(Default::default());
                     view.panes[slot].enter = None;
                     cx.notify();
                 }
@@ -569,8 +596,7 @@ impl Workspace {
             }
             let backspace = key.key == "backspace" && !key.modifiers.modified();
             if backspace {
-                if self.undo_enter(slot, window, cx) || self.remove_empty_chapter(slot, window, cx)
-                {
+                if self.chapter_backspace(slot, window, cx) {
                     return true;
                 }
             } else {
@@ -584,6 +610,15 @@ impl Workspace {
         false
     }
 
+    pub(super) fn chapter_backspace(
+        &mut self,
+        slot: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.undo_enter(slot, window, cx) || self.remove_empty_chapter(slot, window, cx)
+    }
+
     fn undo_enter(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let pane = &mut self.panes[slot];
         let Some(editor) = pane.editor() else {
@@ -591,9 +626,11 @@ impl Workspace {
         };
         let field = editor.input.read(cx);
         if std::mem::take(&mut pane.chapter_history.backspace)
-            && pane.chapter_history.undo.last().is_some_and(|step| {
-                field.selection() == step.after.selection
-            })
+            && pane
+                .chapter_history
+                .undo
+                .last()
+                .is_some_and(|step| field.selection() == step.after.selection)
             && self.step_chapter_history(slot, false, window, cx)
         {
             return true;
@@ -659,51 +696,98 @@ impl Workspace {
 
         let open_elsewhere = !redo
             && matches!(&step.edit, ChapterEdit::Create(creation)
-            if self.panes[1 - slot].document() == Some(creation.path.as_path()));
+            if self.panes[1 - slot].document() == Some(creation.path.as_path())
+                || self.mobile.is_some() && self.mobile_chapter_target_open(&creation.path));
         let unsaved_changes = self
             .panes
             .iter()
             .flat_map(|pane| pane.editors.values())
             .any(|editor| step.edit.touches(&editor.path) && editor.dirty(cx));
-        let split_words = |vault: &Vault| {
-            step.before.editor.iter().chain(
-                match &step.edit {
-                    ChapterEdit::Create(creation) => Some(&creation.path),
-                    _ => None,
-                }
-            ).filter_map(|path| vault.entries.get(path))
-                .map(|entry| writing_words(&entry.text)).sum::<i64>()
+        let source = step.before.editor.clone();
+        let change = move |vault: &mut Vault, edit: &ChapterEdit| -> anyhow::Result<i64> {
+            let count = |vault: &Vault| match edit {
+                ChapterEdit::Create(creation) => source
+                    .iter()
+                    .chain([&creation.path])
+                    .filter_map(|path| vault.entries.get(path))
+                    .map(|entry| writing_words(&entry.text))
+                    .sum::<i64>(),
+                _ => 0,
+            };
+            let before = count(vault);
+            edit.apply(vault, redo)?;
+            Ok(count(vault) - before)
         };
-        let words_before = matches!(&step.edit, ChapterEdit::Create(_))
-            .then(|| split_words(self.vault.as_ref().unwrap()));
-        let result = if open_elsewhere || unsaved_changes {
-            Err(anyhow::anyhow!(
-                "A chapter involved in this edit is open elsewhere or has unsaved changes"
-            ))
-        } else {
-            let vault = self.vault.as_mut().unwrap();
-            match &step.edit {
-                ChapterEdit::Create(creation) if redo => vault.redo_chapter_creation(creation),
-                ChapterEdit::Create(creation) => vault.undo_chapter_creation(creation),
-                ChapterEdit::Attach(change) | ChapterEdit::Remove(change) => {
-                    vault.apply_chapter_list_edit(change, redo)
-                }
-            }
-        };
-        if let Err(error) = result {
-            self.set_status(error, cx);
+        if self.mobile.is_some() && !open_elsewhere && !unsaved_changes {
+            let edit = step.edit.clone();
+            let target = if redo { &step.after } else { &step.before };
+            let path = target.editor.as_ref().unwrap_or(&target.document).clone();
+            let selection = target.selection.clone();
             let history = &mut self.panes[slot].chapter_history;
             if redo {
                 history.redo.push(step)
             } else {
                 history.undo.push(step)
             }
+            self.edit_mobile(
+                window,
+                cx,
+                move |vault| change(vault, &edit),
+                move |view, word_delta, window, cx| {
+                    if word_delta != 0 {
+                        view.record_vault_work(word_delta, cx);
+                    }
+                    view.show_recorded_chapter(
+                        path,
+                        Some(selection.start),
+                        window,
+                        cx,
+                        move |view, _, cx| {
+                            let pane = &mut view.panes[slot];
+                            if let Some(editor) = pane.editor() {
+                                editor
+                                    .input
+                                    .update(cx, |input, cx| input.select(selection, cx));
+                            }
+                            let history = &mut pane.chapter_history;
+                            history.backspace = false;
+                            if redo {
+                                if let Some(step) = history.redo.pop() {
+                                    history.undo.push(step);
+                                }
+                            } else if let Some(step) = history.undo.pop() {
+                                history.redo.push(step);
+                            }
+                        },
+                    );
+                },
+            );
             return true;
         }
+        let result = if open_elsewhere || unsaved_changes {
+            Err(anyhow::anyhow!(
+                "A chapter involved in this edit is open elsewhere or has unsaved changes"
+            ))
+        } else {
+            let vault = self.vault.as_mut().unwrap();
+            change(vault, &step.edit)
+        };
+        let word_delta = match result {
+            Ok(delta) => delta,
+            Err(error) => {
+                self.set_status(error, cx);
+                let history = &mut self.panes[slot].chapter_history;
+                if redo {
+                    history.redo.push(step)
+                } else {
+                    history.undo.push(step)
+                }
+                return true;
+            }
+        };
 
         let target = if redo { &step.after } else { &step.before };
         let vault = self.vault.as_ref().unwrap();
-        let word_delta = words_before.map(|before| split_words(vault) - before).unwrap_or(0);
         for pane in &mut self.panes {
             pane.editors.retain(|path, editor| {
                 if !step.edit.touches(path) {
@@ -797,6 +881,7 @@ impl Workspace {
             self.status = None;
         }
         if let Some(words) = words {
+            self.sync_mobile(cx);
             self.record_vault_work(words, cx);
         }
         if let Some(error) = error {
@@ -825,6 +910,7 @@ impl Workspace {
         let Some(editor) = self.manuscript_editor(slot) else {
             return false;
         };
+        // Only unlink the empty chapter. Its Markdown file remains in the vault.
         if !empty_prose(editor.input.read(cx)) {
             return false;
         }
@@ -868,6 +954,37 @@ impl Workspace {
                             .map(|path| (path.clone(), false))
                     })
             });
+        if self.mobile.is_some() {
+            let book = before.document.clone();
+            let chapter = chapter.to_owned();
+            let (path, caret) = neighbor.map_or_else(
+                || (book.clone(), None),
+                |(path, previous)| {
+                    let text = templates::without_binding(
+                        &self.vault.as_ref().unwrap().entries[&path].text,
+                    );
+                    let start = prose_start(text);
+                    (
+                        path,
+                        Some(if previous {
+                            text.trim_end().len().max(start)
+                        } else {
+                            start
+                        }),
+                    )
+                },
+            );
+            return self.edit_mobile(
+                window,
+                cx,
+                move |vault| vault.remove_manuscript_chapter(&book, &chapter),
+                move |view, change, window, cx| {
+                    view.show_recorded_chapter(path, caret, window, cx, move |view, _, cx| {
+                        view.record_chapter_step(slot, before, ChapterEdit::Remove(change), cx);
+                    });
+                },
+            );
+        }
         match self
             .vault
             .as_mut()
@@ -926,28 +1043,44 @@ impl Workspace {
         let field = input.read(cx);
         let selection = field.selection();
         let source = &vault.entries[&current].text;
-        let words_before = writing_words(source);
         let mut head = field.text()[..selection.start].to_owned();
         let split_at = templates::restore_binding(source, &mut head) + selection.start;
         let tail = field.text()[selection.end..].to_owned();
-        match vault.split_chapter(&book, &current, head, tail) {
-            Ok(mut creation) => {
-                creation.restore_selection(split_at, &field.text()[selection]);
-                let path = creation.path.clone();
-                let words = writing_words(&vault.entries[&current].text)
-                    + writing_words(&vault.entries[&path].text)
-                    - words_before;
-                self.panes[slot].editors.remove(&current);
-                self.open_changed_chapter(
-                    slot,
-                    path,
-                    before,
-                    ChapterEdit::Create(creation),
-                    window,
-                    cx,
-                );
-                self.record_vault_work(words, cx);
+        let selected = field.text()[selection].to_owned();
+        let original = current.clone();
+        let split = move |vault: &mut Vault| -> anyhow::Result<_> {
+            let words_before = writing_words(&vault.entries[&original].text);
+            let mut creation = vault.split_chapter(&book, &original, head, tail)?;
+            // The vault records head + tail. Undo must also put back any
+            // selection that was replaced when the chapter was split.
+            creation.restore_selection(split_at, &selected);
+            let words = writing_words(&vault.entries[&original].text)
+                + writing_words(&vault.entries[&creation.path].text)
+                - words_before;
+            Ok((creation, words))
+        };
+        let finish = move |view: &mut Self,
+                           (creation, words): (ChapterCreation, i64),
+                           window: &mut Window,
+                           cx: &mut Context<Self>| {
+            if view.mobile.is_none() {
+                view.panes[slot].editors.remove(&current);
             }
+            view.open_changed_chapter(
+                slot,
+                creation.path.clone(),
+                before,
+                ChapterEdit::Create(creation),
+                window,
+                cx,
+            );
+            view.record_vault_work(words, cx);
+        };
+        if self.mobile.is_some() {
+            return self.edit_mobile(window, cx, split, finish);
+        }
+        match split(vault) {
+            Ok(result) => finish(self, result, window, cx),
             Err(error) => self.set_status(error, cx),
         }
     }
@@ -969,12 +1102,22 @@ impl Workspace {
         let Some(before) = ChapterPosition::capture(&self.panes[slot], cx) else {
             return;
         };
+        if self.mobile.is_some() {
+            let book = book.to_owned();
+            let planned = planned.clone();
+            return self.edit_mobile(
+                window,
+                cx,
+                move |vault| vault.start_planned_chapter(&book, &planned),
+                move |view, opened, window, cx| {
+                    let (path, edit) = ChapterEdit::from_opened(opened);
+                    view.open_changed_chapter(slot, path, before, edit, window, cx);
+                },
+            );
+        }
         let vault = self.vault.as_mut().unwrap();
         let (path, edit) = match vault.start_planned_chapter(book, planned) {
-            Ok(OpenedChapter::Attached { path, change }) => (path, ChapterEdit::Attach(change)),
-            Ok(OpenedChapter::Created(creation)) => {
-                (creation.path.clone(), ChapterEdit::Create(creation))
-            }
+            Ok(opened) => ChapterEdit::from_opened(opened),
             Err(error) => {
                 self.set_status(error, cx);
                 return;
@@ -995,13 +1138,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.status = None;
-        self.sync_manuscript_editors(slot, window, cx);
         let caret = if matches!(edit, ChapterEdit::Create(_)) {
             0
         } else {
             let source = &self.vault.as_ref().unwrap().entries[&path].text;
             prose_start(templates::without_binding(source))
         };
+        if self.mobile.is_some() {
+            return self.show_recorded_chapter(
+                path,
+                Some(caret),
+                window,
+                cx,
+                move |view, _, cx| {
+                    view.record_chapter_step(slot, before, edit, cx);
+                },
+            );
+        }
+        self.sync_manuscript_editors(slot, window, cx);
         self.start_editor(slot, path, Some(caret), window, cx);
         self.record_chapter_step(slot, before, edit, cx);
     }
@@ -1026,7 +1180,12 @@ impl Workspace {
             }
         }
     }
-    fn write_manuscript_enter(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn write_manuscript_enter(
+        &mut self,
+        slot: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(editor) = self.manuscript_editor(slot) else {
             return;
         };

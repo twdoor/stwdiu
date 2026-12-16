@@ -180,31 +180,42 @@ impl Workspace {
                                         .px_3()
                                         .pb_3()
                                         .gap_1()
-                                        .child(div().id(("wiki-overview-context", slot))
-                                            .on_mouse_down(MouseButton::Right, cx.listener({
-                                                let root = root.clone();
-                                                move |view, event, window, cx| {
-                                                    let actions = Self::wiki_context_actions(slot, &root);
-                                                    view.show_context_actions(event, window, actions, cx);
-                                                }
-                                            }))
-                                            .child(button(
-                                            ("wiki-overview", slot),
-                                            "Overview",
-                                            IconName::Globe,
-                                            cx,
-                                            {
-                                                let root = root.clone();
-                                                move |view, window, cx| {
-                                                    view.navigate(
-                                                        slot,
-                                                        Page::Wiki(root.clone()),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                }
-                                            },
-                                        )))
+                                        .child(
+                                            div()
+                                                .id(("wiki-overview-context", slot))
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    cx.listener({
+                                                        let root = root.clone();
+                                                        move |view, event, window, cx| {
+                                                            let actions =
+                                                                Self::wiki_context_actions(
+                                                                    slot, &root,
+                                                                );
+                                                            view.show_context_actions(
+                                                                event, window, actions, cx,
+                                                            );
+                                                        }
+                                                    }),
+                                                )
+                                                .child(button(
+                                                    ("wiki-overview", slot),
+                                                    "Overview",
+                                                    IconName::Globe,
+                                                    cx,
+                                                    {
+                                                        let root = root.clone();
+                                                        move |view, window, cx| {
+                                                            view.navigate(
+                                                                slot,
+                                                                Page::Wiki(root.clone()),
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        }
+                                                    },
+                                                )),
+                                        )
                                         .children(
                                             self.wiki_tree(slot, &root, 0, &query, vault, cx),
                                         ),
@@ -326,10 +337,13 @@ impl Workspace {
                         gpui::transparent_black()
                     })
                     .hover(|style| style.bg(colors.hover))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |view, event, window, cx| {
-                        let actions = Self::wiki_context_actions(slot, &context_path);
-                        view.show_context_actions(event, window, actions, cx);
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |view, event, window, cx| {
+                            let actions = Self::wiki_context_actions(slot, &context_path);
+                            view.show_context_actions(event, window, actions, cx);
+                        }),
+                    )
                     .child(
                         IconButton::new(
                             "toggle-category",
@@ -408,10 +422,13 @@ impl Workspace {
                         gpui::transparent_black()
                     })
                     .hover(|style| style.bg(colors.hover))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |view, event, window, cx| {
-                        let actions = view.document_context_actions(slot, &context_path);
-                        view.show_context_actions(event, window, actions, cx);
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |view, event, window, cx| {
+                            let actions = view.document_context_actions(slot, &context_path);
+                            view.show_context_actions(event, window, actions, cx);
+                        }),
+                    )
                     .child(icon(
                         IconName::FileText,
                         if selected {
@@ -428,6 +445,70 @@ impl Workspace {
             );
         }
         rows
+    }
+
+    pub(super) fn category_fields(
+        &self,
+        slot: usize,
+        folder: &Path,
+        vault: &Vault,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let colors = &cx.theme().colors;
+        let category = vault.wiki_category(folder).cloned().unwrap_or_default();
+        let writing = &self.appearance.typography;
+        let here = folder.to_owned();
+        column()
+            .gap_3()
+            .child(
+                self.wiki_editable_text(
+                    slot,
+                    Form::CategoryDescription,
+                    if category.description.trim().is_empty() {
+                        div().child("Add a description").into_any_element()
+                    } else {
+                        self.reading_view(
+                            slot,
+                            &folder.join(".category.md"),
+                            &category.description,
+                            ReadingMode::ReadOnly,
+                            templates::builtin(Kind::Wiki)
+                                .style
+                                .markdown(&DEFAULT_STYLE),
+                            cx,
+                        )
+                    },
+                    cx,
+                )
+                .text_size(px(writing.writing_size))
+                .line_height(px(writing.line_height))
+                .text_color(colors.fg_muted),
+            )
+            .child(
+                row()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(small_label("Facts for entries here", colors.fg_muted))
+                    .children(category.facts.into_iter().enumerate().map(|(index, fact)| {
+                        let folder = here.clone();
+                        row()
+                            .gap_1()
+                            .px_2()
+                            .rounded(corner_radius(cx))
+                            .bg(colors.surface)
+                            .child(fact)
+                            .child(icon_button(
+                                ("remove-category-fact", index),
+                                "Remove default fact",
+                                IconName::X,
+                                cx,
+                                move |view, window, cx| {
+                                    view.remove_category_fact(&folder, index, window, cx)
+                                },
+                            ))
+                    }))
+                    .child(self.wiki_add_field(slot, Form::CategoryFact, "Add fact", cx)),
+            )
     }
 
     fn wiki_overview(
@@ -454,9 +535,7 @@ impl Workspace {
             .filter(|path| path.starts_with(folder))
             .count();
 
-        let category = vault.wiki_category(folder).cloned().unwrap_or_default();
         let writing = &self.appearance.typography;
-        let here = folder.to_owned();
         ScrollArea::new(("wiki-overview-scroll", slot))
             .vertical()
             .track_scroll(&self.panes[slot].scroll)
@@ -485,57 +564,7 @@ impl Workspace {
                                 if total == 1 { "entry" } else { "entries" }
                             ))),
                     )
-                    .child(
-                        self.wiki_editable_text(
-                            slot,
-                            Form::CategoryDescription,
-                            if category.description.trim().is_empty() {
-                                div().child("Add a description").into_any_element()
-                            } else {
-                                self.reading_view(
-                                    slot,
-                                    &folder.join(".category.md"),
-                                    &category.description,
-                                    ReadingMode::ReadOnly,
-                                    templates::builtin(Kind::Wiki)
-                                        .style
-                                        .markdown(&DEFAULT_STYLE),
-                                    cx,
-                                )
-                            },
-                            cx,
-                        )
-                        .text_size(px(writing.writing_size))
-                        .line_height(px(writing.line_height))
-                        .text_color(colors.fg_muted),
-                    )
-                    .child(
-                        row()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(small_label("Facts for entries here", colors.fg_muted))
-                            .children(category.facts.into_iter().enumerate().map(
-                                |(index, fact)| {
-                                    let folder = here.clone();
-                                    row()
-                                        .gap_1()
-                                        .px_2()
-                                        .rounded(corner_radius(cx))
-                                        .bg(colors.surface)
-                                        .child(fact)
-                                        .child(icon_button(
-                                            ("remove-category-fact", index),
-                                            "Remove default fact",
-                                            IconName::X,
-                                            cx,
-                                            move |view, _, cx| {
-                                                view.remove_category_fact(&folder, index, cx)
-                                            },
-                                        ))
-                                },
-                            ))
-                            .child(self.wiki_add_field(slot, Form::CategoryFact, "Add fact", cx)),
-                    )
+                    .child(self.category_fields(slot, folder, vault, cx))
                     .when(!categories.is_empty(), |body| {
                         body.child(
                             column()
@@ -686,6 +715,33 @@ impl Workspace {
         }
     }
 
+    pub(super) fn edit_category(
+        category: &mut crate::vault::WikiCategory,
+        form: Form,
+        input: &str,
+    ) -> Result<i64> {
+        let mut word_delta = 0;
+        if form == Form::CategoryDescription {
+            if category.description == input {
+                return Ok(0);
+            }
+            word_delta = super::activity::writing_words(input)
+                - super::activity::writing_words(&category.description);
+            category.description = input.to_owned();
+        } else {
+            let name = wiki_fact_name(input)?;
+            ensure!(
+                !category
+                    .facts
+                    .iter()
+                    .any(|fact| fact.eq_ignore_ascii_case(name)),
+                "That fact already exists"
+            );
+            category.facts.push(name.to_owned());
+        }
+        Ok(word_delta)
+    }
+
     pub(super) fn submit_wiki_field(
         &mut self,
         slot: usize,
@@ -701,25 +757,7 @@ impl Workspace {
                 .to_owned();
             let vault = self.vault.as_mut().unwrap();
             let mut category = vault.wiki_category(&folder).cloned().unwrap_or_default();
-            let mut word_delta = 0;
-            if form == Form::CategoryDescription {
-                if category.description == input {
-                    return Ok(());
-                }
-                word_delta = super::activity::writing_words(input)
-                    - super::activity::writing_words(&category.description);
-                category.description = input.to_owned();
-            } else {
-                let name = wiki_fact_name(input)?;
-                ensure!(
-                    !category
-                        .facts
-                        .iter()
-                        .any(|fact| fact.eq_ignore_ascii_case(name)),
-                    "That fact already exists"
-                );
-                category.facts.push(name.to_owned());
-            }
+            let word_delta = Self::edit_category(&mut category, form, input)?;
             vault.save_wiki_category(&folder, category)?;
             self.record_vault_work(word_delta, cx);
             return Ok(());
@@ -757,16 +795,26 @@ impl Workspace {
             _ => unreachable!(),
         }
         self.sync_renamed_editor(&path, cx);
+        self.sync_mobile(cx);
         Ok(())
     }
 
-    fn remove_category_fact(&mut self, folder: &Path, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn remove_category_fact(
+        &mut self,
+        folder: &Path,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let vault = self.vault.as_mut().unwrap();
         let Some(mut category) = vault.wiki_category(folder).cloned() else {
             return;
         };
         if index < category.facts.len() {
             category.facts.remove(index);
+            if self.mobile.is_some() {
+                return self.save_mobile_category(folder.to_owned(), category, 0, window, cx);
+            }
             if let Err(error) = vault.save_wiki_category(folder, category) {
                 self.set_status(error, cx);
             }
@@ -799,7 +847,10 @@ impl Workspace {
             vault.set_wiki_fact(&path, Some(index), None)
         };
         match result {
-            Ok(()) => self.sync_renamed_editor(&path, cx),
+            Ok(()) => {
+                self.sync_renamed_editor(&path, cx);
+                self.sync_mobile(cx);
+            }
             Err(error) => self.set_status(error, cx),
         }
         cx.notify();
@@ -813,6 +864,12 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> gpui::Div {
         let colors = &cx.theme().colors;
+        let touch = self.mobile.is_some();
+        let size = if touch {
+            ControlSize::Lg
+        } else {
+            ControlSize::Sm
+        };
         let facts = wiki_facts(&vault.entries[path].text);
         let writing = &self.appearance.typography;
         row()
@@ -850,15 +907,18 @@ impl Workspace {
                                         alias,
                                         cx,
                                     ))
-                                    .child(icon_button(
-                                        ("remove-alias", index),
-                                        "Remove alias",
-                                        IconName::X,
-                                        cx,
-                                        move |view, _, cx| {
-                                            view.remove_wiki_field(slot, index, true, cx)
-                                        },
-                                    ))
+                                    .child(
+                                        icon_button(
+                                            ("remove-alias", index),
+                                            "Remove alias",
+                                            IconName::X,
+                                            cx,
+                                            move |view, _, cx| {
+                                                view.remove_wiki_field(slot, index, true, cx)
+                                            },
+                                        )
+                                        .size(size),
+                                    )
                             }))
                             .child(self.wiki_add_field(
                                 slot,
@@ -874,19 +934,24 @@ impl Workspace {
                         )
                     } else {
                         let tags = vault.tags(path);
-                        (!tags.is_empty()).then(|| {
+                        (touch || !tags.is_empty()).then(|| {
                             row()
                                 .id("edit-wiki-tags-inline")
                                 .flex_wrap()
                                 .gap_2()
                                 .cursor_text()
+                                .when(touch, |row| {
+                                    row.min_h(px(44.))
+                                        .child(small_label("Tags", colors.fg_muted))
+                                        .child(icon(IconName::Pencil, colors.fg_muted))
+                                })
                                 .children(
                                     tags.into_iter()
                                         .map(|tag| small_label(format!("#{tag}"), colors.fg_muted)),
                                 )
                                 .on_click(cx.listener(
                                     move |view, event: &gpui::ClickEvent, window, cx| {
-                                        if event.click_count() == 2 {
+                                        if touch || event.click_count() == 2 {
                                             view.show_form(slot, Form::WikiTags, window, cx);
                                         }
                                     },
@@ -895,7 +960,7 @@ impl Workspace {
                         })
                     })
                     .child({
-                        let label = if vault.wiki_cover(path).is_some() {
+                        let label = if vault.wiki_cover_path(path).is_some() {
                             "Change cover"
                         } else {
                             "Add cover"
@@ -917,7 +982,7 @@ impl Workspace {
             )
             .child(
                 column()
-                    .w(px(265.))
+                    .when_else(touch, |facts| facts.w_full(), |facts| facts.w(px(265.)))
                     .max_w_full()
                     .flex_shrink_0()
                     .p_2()
@@ -956,7 +1021,7 @@ impl Workspace {
                             )
                             .children(target.map(|target| {
                                 icon_button(
-                                    "fact-link",
+                                    ("fact-link", index),
                                     "Open linked wiki entry",
                                     IconName::ArrowUpRight,
                                     cx,
@@ -970,20 +1035,24 @@ impl Workspace {
                                         )
                                     },
                                 )
+                                .size(size)
                             }))
                             .child(
                                 div()
-                                    .opacity(0.)
+                                    .opacity(if touch { 1. } else { 0. })
                                     .group_hover("wiki-fact", |style| style.opacity(1.))
-                                    .child(icon_button(
-                                        "remove-fact",
-                                        "Remove fact",
-                                        IconName::X,
-                                        cx,
-                                        move |view, _, cx| {
-                                            view.remove_wiki_field(slot, index, false, cx)
-                                        },
-                                    )),
+                                    .child(
+                                        icon_button(
+                                            ("remove-fact", index),
+                                            "Remove fact",
+                                            IconName::X,
+                                            cx,
+                                            move |view, _, cx| {
+                                                view.remove_wiki_field(slot, index, false, cx)
+                                            },
+                                        )
+                                        .size(size),
+                                    ),
                             )
                     }))
                     .child(self.wiki_add_field(slot, Form::WikiFact(None), "Add fact", cx)),
@@ -1077,6 +1146,12 @@ impl Workspace {
                         "Save pending edits before changing the cover"
                     );
                 }
+                if view.mobile.is_some() {
+                    view.change_mobile_book(window, cx, move |vault, page| {
+                        vault.set_wiki_cover(page, image.format.extension(), &image.bytes)
+                    });
+                    return Ok(());
+                }
                 let vault = view.vault.as_mut().unwrap();
                 ensure!(
                     vault.wiki_cover(&path) == expected,
@@ -1120,7 +1195,7 @@ impl Workspace {
         label: impl IntoElement,
         cx: &Context<Self>,
     ) -> gpui::Div {
-        if self.form == Some((slot, form)) {
+        if self.mobile.is_none() && self.form == Some((slot, form)) {
             return div()
                 .w_full()
                 .min_w_0()
@@ -1129,10 +1204,12 @@ impl Workspace {
                 })
                 .child(self.wiki_inline_input(slot, form, cx));
         }
-        let direct_click = matches!(form, Form::WikiFact(_) | Form::CategoryDescription);
+        let direct_click =
+            self.mobile.is_some() || matches!(form, Form::WikiFact(_) | Form::CategoryDescription);
         div().child(
             div()
                 .id(format!("wiki-editable-{form:?}"))
+                .when(self.mobile.is_some(), |field| field.min_h(px(44.)).py_2())
                 .debug_selector(move || format!("wiki-editable-{form:?}"))
                 .cursor_text()
                 .child(label)
@@ -1153,19 +1230,22 @@ impl Workspace {
         label: &'static str,
         cx: &Context<Self>,
     ) -> gpui::Div {
-        if self.form == Some((slot, form)) {
+        if self.mobile.is_none() && self.form == Some((slot, form)) {
             return div()
                 .w_full()
                 .min_w_0()
                 .child(self.wiki_inline_input(slot, form, cx));
         }
-        div().child(button(
-            format!("wiki-add-{form:?}"),
-            label,
-            IconName::Plus,
-            cx,
-            move |view, window, cx| view.show_form(slot, form, window, cx),
-        ))
+        div().child(
+            button(
+                format!("wiki-add-{form:?}"),
+                label,
+                IconName::Plus,
+                cx,
+                move |view, window, cx| view.show_form(slot, form, window, cx),
+            )
+            .when(self.mobile.is_some(), |button| button.size(ControlSize::Lg)),
+        )
     }
 }
 
@@ -1202,7 +1282,9 @@ impl Workspace {
 }
 
 #[gpui::test]
-fn wiki_cover_picker_persists_the_attachment_behind_the_entry_heading(cx: &mut gpui::TestAppContext) {
+fn wiki_cover_picker_persists_the_attachment_behind_the_entry_heading(
+    cx: &mut gpui::TestAppContext,
+) {
     let directory = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let source = tempfile::tempdir().unwrap();

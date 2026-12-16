@@ -367,7 +367,7 @@ impl Workspace {
             }))
     }
 
-    fn show_library_menu(
+    pub(super) fn show_library_menu(
         &mut self,
         menu: LibraryMenu,
         position: gpui::Point<gpui::Pixels>,
@@ -455,7 +455,11 @@ impl Workspace {
                         "Choose a vault cover",
                         window,
                         cx,
-                        move |view, image, _, _| view.save_cover(&path, CoverChoice::Image(image)),
+                        move |view, image, _, cx| {
+                            view.save_cover(&path, CoverChoice::Image(image))?;
+                            view.publish_mobile_history(Some(&path), cx);
+                            Ok(())
+                        },
                     );
                     cx.notify();
                 })),
@@ -570,19 +574,27 @@ impl Workspace {
                 context_menu::item("remove", "Remove from library".into(), IconName::X, cx)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.context_menu = None;
-                        view.forget_vault(&forget, cx);
+                        if view.mobile.is_some() {
+                            view.confirm_mobile_forget(&forget);
+                        } else {
+                            view.forget_vault(&forget, cx);
+                        }
                         cx.notify();
                     })),
             );
         Some(body)
     }
 
-    fn shelf_menu(&self, index: usize, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn shelf_menu(&self, index: usize, cx: &Context<Self>) -> impl IntoElement {
         div()
             .debug_selector(move || format!("shelf-options-{index}"))
             .child(
                 IconButton::new(("shelf-options", index), IconName::Ellipsis)
-                    .size(ControlSize::Sm)
+                    .size(if self.mobile.is_some() {
+                        ControlSize::Lg
+                    } else {
+                        ControlSize::Sm
+                    })
                     .tooltip("Shelf options")
                     .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                         view.show_library_menu(
@@ -618,7 +630,7 @@ impl Workspace {
             )
     }
 
-    fn create_shelf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn create_shelf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shelves = &self.session.shelves;
         let name = std::iter::once("New shelf".to_owned())
             .chain((2..).map(|number| format!("New shelf {number}")))
@@ -661,6 +673,8 @@ impl Workspace {
         self.context_menu = None;
         if let Err(error) = self.save_cover(path, CoverChoice::Generated(color)) {
             self.set_status(error, cx);
+        } else {
+            self.publish_mobile_history(Some(path), cx);
         }
         cx.notify();
     }

@@ -1,7 +1,6 @@
 use ely_core::{primitives::IconName, theme::ActiveTheme};
 use gpui::{
-    AnyElement, App, Div, IntoElement, MouseDownEvent, Pixels, Point, Stateful, Window, div,
-    prelude::*, px,
+    AnyElement, App, Div, MouseDownEvent, Pixels, Point, Stateful, Window, div, prelude::*, px,
 };
 
 use crate::{actions::Action as Command, config::corner_radius};
@@ -10,24 +9,6 @@ use super::{
     edge_surface::Cutout,
     view::{column, icon, row},
 };
-
-pub(super) fn panel(
-    position: Point<Pixels>,
-    body: impl IntoElement,
-    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    Cutout::popup(
-        "context-menu-cutout",
-        position,
-        column()
-            .debug_selector(|| "context-menu-panel".into())
-            .w(px(224.))
-            .p_2()
-            .occlude()
-            .child(body),
-        dismiss,
-    )
-}
 
 pub(super) fn item(id: &'static str, label: String, glyph: IconName, cx: &App) -> Stateful<Div> {
     styled_item(id, label, glyph, false, cx)
@@ -147,7 +128,11 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn context_menu_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn context_menu_view(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let menu = self.context_menu.as_ref()?;
         let body = match &menu.content {
             Content::Library(menu) => self.library_menu_body(menu, cx)?,
@@ -161,6 +146,7 @@ impl Workspace {
                     action.danger,
                     cx,
                 )
+                .when(self.mobile.is_some(), |item| item.min_h(px(46.)))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.context_menu = None;
                     run(view, window, cx);
@@ -168,9 +154,22 @@ impl Workspace {
                 }))
             })),
         };
-        Some(panel(
+        Some(Cutout::popup(
+            window,
+            "context-menu-cutout",
             menu.position,
-            body,
+            column()
+                .id("context-menu")
+                .debug_selector(|| "context-menu-panel".into())
+                .w(px(224.))
+                .p_2()
+                .occlude()
+                .when_some(self.mobile.as_ref(), |panel, phone| {
+                    panel
+                        .max_h(phone.viewport.height - px(16.))
+                        .overflow_y_scroll()
+                })
+                .child(body.flex_shrink_0()),
             cx.listener(|view, _, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -349,6 +348,9 @@ impl Workspace {
                 else {
                     return;
                 };
+                if view.mobile.is_some() {
+                    return view.show_document_rename(0, rename.clone(), &title, window, cx);
+                }
                 view.open_context_document(slot, &rename, false, window, cx);
                 let slot = view.active;
                 if view.panes[slot].document() == Some(rename.as_path()) {
@@ -404,6 +406,9 @@ impl Workspace {
         .map(|(label, glyph, form)| {
             let folder = folder.to_owned();
             Action::new(label, glyph, move |view, window, cx| {
+                if view.mobile.is_some() {
+                    return view.mobile_folder_action(folder.clone(), form, window, cx);
+                }
                 let target = Page::Wiki(folder.clone());
                 view.navigate(slot, target.clone(), window, cx);
                 if let Some(form) = form
@@ -436,15 +441,32 @@ impl Workspace {
             path.to_string_lossy().into_owned()
         };
         let absolute: Option<PathBuf> = self.vault.as_ref().map(|vault| vault.root.join(path));
+        let folder = self.mobile.as_ref().map(|_| {
+            if self
+                .vault
+                .as_ref()
+                .is_some_and(|vault| vault.folders.contains(path))
+            {
+                path.to_owned()
+            } else {
+                path.parent().unwrap_or(Path::new("")).to_owned()
+            }
+        });
         [
             Action::new("Copy vault path", IconName::Copy, move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(relative.clone()));
             }),
             Action::new(
-                "Show in file manager",
+                if folder.is_some() {
+                    "Show in Files"
+                } else {
+                    "Show in file manager"
+                },
                 IconName::FolderOpen,
-                move |_, _, cx| {
-                    if let Some(path) = &absolute {
+                move |view, window, cx| {
+                    if let Some(folder) = &folder {
+                        view.mobile_folder_action(folder.clone(), None, window, cx);
+                    } else if let Some(path) = &absolute {
                         cx.reveal_path(path);
                     }
                 },

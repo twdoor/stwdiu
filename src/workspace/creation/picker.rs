@@ -99,7 +99,7 @@ impl Choice {
 pub(in crate::workspace) struct Picker {
     pick: Pick,
     anchor: Bounds<Pixels>,
-    query: Entity<TextInput>,
+    pub(in crate::workspace) query: Entity<TextInput>,
     focus: FocusHandle,
     selected: usize,
     choices: Rc<Vec<Choice>>,
@@ -563,6 +563,7 @@ impl Workspace {
             );
         }
         Some(Cutout::popup(
+            window,
             "creation-picker-cutout",
             picker.anchor.bottom_left() + point(px(0.), px(4.)),
             column()

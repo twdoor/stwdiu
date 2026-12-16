@@ -496,7 +496,7 @@ pub struct DeviceSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover_color: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    cover_image: Option<String>,
+    pub(crate) cover_image: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<VaultActivity>,
     #[serde(skip_serializing_if = "is_zero")]
@@ -513,6 +513,7 @@ fn is_zero(number: &i64) -> bool {
 
 mod vault_session;
 pub use vault_session::device_id;
+pub(crate) use vault_session::valid_id as valid_device_id;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]

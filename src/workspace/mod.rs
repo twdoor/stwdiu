@@ -19,6 +19,7 @@ mod manuscript_panel;
 mod markdown_images;
 mod markdown_syntax;
 mod markdown_view;
+mod mobile;
 mod outline_view;
 mod pairs;
 mod references;
@@ -239,6 +240,7 @@ struct Pane {
     panel: Option<documents::SidePanel>,
     scroll: ScrollHandle,
     markdown_anchor: Option<(PathBuf, String)>,
+    markdown: visual_text::DocumentCache,
     smooth_scroll: smooth_scroll::SmoothScroll,
     writing_padding: Rc<Cell<(gpui::Pixels, gpui::Pixels)>>,
     outline_closed: HashSet<usize>,
@@ -276,6 +278,7 @@ impl Pane {
 }
 
 pub struct Workspace {
+    mobile: Option<mobile::Mobile>,
     config_dir: PathBuf,
     interface_font: gpui::SharedString,
     sidebar: sidebar::Sidebar,
@@ -426,6 +429,7 @@ impl Workspace {
                     || (event.input_preference == gpui::InputPreference::KeyBindings
                         && view.intercept_workspace_key(&event.keystroke, window, cx))
                     || view.link_completion_key(&event.keystroke, window, cx)
+                    || (view.mobile.is_some() && view.mobile_edit_key(&event.keystroke, window, cx))
                     || view.editor_keystroke(&event.keystroke, window, cx)
                 {
                     cx.stop_propagation();
@@ -436,6 +440,9 @@ impl Workspace {
             subscriptions.push(cx.subscribe(search, |_, _, _: &InputEvent, cx| cx.notify()));
         }
         subscriptions.push(cx.observe_window_activation(window, |view, window, cx| {
+            if view.mobile.is_some() && !window.is_window_active() {
+                view.flush(cx);
+            }
             view.track_vault_time(window, cx);
         }));
         let vault_time_start = (vault.is_some() && window.is_window_active())
@@ -476,6 +483,10 @@ impl Workspace {
         });
         let theme_directory = config_dir.clone();
         let theme_watch = cx.spawn(async move |view, cx| {
+            // The private Android settings directory has no external editors.
+            if cfg!(target_os = "android") {
+                return;
+            }
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(200))
@@ -516,6 +527,7 @@ impl Workspace {
         .find(|name| fonts.iter().any(|family| family == name))
         .map_or_else(|| gpui::Font::default().family, Into::into);
         Self {
+            mobile: None,
             config_dir,
             interface_font,
             sidebar: sidebar::Sidebar::default(),
@@ -634,6 +646,7 @@ impl Workspace {
         else {
             return false;
         };
+        let document = document.to_owned();
         let offset = editor.input.read(cx).cursor() + vault.editor_prefix_len(&editor.path);
         let Some(history) = self
             .session
@@ -643,7 +656,7 @@ impl Workspace {
         else {
             return false;
         };
-        let changed = history.record_cursor(document, &editor.path, offset)
+        let changed = history.record_cursor(&document, &editor.path, offset)
             | history.record_cursor(&editor.path, &editor.path, offset);
         if changed {
             history.touch_navigation();
@@ -654,7 +667,9 @@ impl Workspace {
     fn remember_active_position(&mut self, cx: &Context<Self>) {
         let changed =
             self.remember_cursor(1 - self.active, cx) | self.remember_cursor(self.active, cx);
-        if let Some(document) = self.panes[self.active].document().map(Path::to_owned)
+        if let Some(document) = self.panes[self.active]
+            .document()
+            .map(Path::to_owned)
             && self
                 .session
                 .vaults
@@ -704,6 +719,7 @@ impl Workspace {
             if self.checkpoint_vault_time(false, cx) {
                 self.save_vault_session();
             }
+            self.publish_mobile_history(None, cx);
             self.vault = None;
             self.reset_vault_view(window, cx);
         }
@@ -729,17 +745,7 @@ impl Workspace {
         }
         match Vault::open(path) {
             Ok(vault) => {
-                if self.checkpoint_vault_time(false, cx) {
-                    self.save_vault_session();
-                }
-                self.status = skipped_files(&vault);
-                self.vault = Some(vault);
-                self.reset_vault_view(window, cx);
-                self.session.visit(self.vault.as_ref().unwrap().root.clone(), None);
-                self.refresh_vault_session();
-                self.save_session();
-                self.checkpoint_vault_time(window.is_window_active(), cx);
-                cx.notify();
+                self.adopt_vault(vault, window, cx);
                 true
             }
             Err(error) => {
@@ -747,6 +753,21 @@ impl Workspace {
                 false
             }
         }
+    }
+
+    fn adopt_vault(&mut self, vault: Vault, window: &mut Window, cx: &mut Context<Self>) {
+        if self.checkpoint_vault_time(false, cx) {
+            self.save_vault_session();
+        }
+        self.status = skipped_files(&vault);
+        self.vault = Some(vault);
+        self.reset_vault_view(window, cx);
+        self.session
+            .visit(self.vault.as_ref().unwrap().root.clone(), None);
+        self.refresh_vault_session();
+        self.save_session();
+        self.checkpoint_vault_time(window.is_window_active(), cx);
+        cx.notify();
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -961,6 +982,9 @@ impl Workspace {
             .as_ref()
             .is_some_and(|vault| vault.entries.contains_key(&path))
         {
+            if self.mobile.is_some() && slot == 1 {
+                return self.mobile_beside(path, window, cx);
+            }
             self.navigate(slot, Page::Document(path), window, cx);
         }
     }
@@ -1020,6 +1044,9 @@ impl Workspace {
     }
 
     fn navigate(&mut self, slot: usize, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mobile.is_some() {
+            return self.navigate_mobile(page, window, cx);
+        }
         if !self.flush_inline(cx) {
             return;
         }
@@ -1093,6 +1120,9 @@ impl Workspace {
             _ => None,
         };
         let pane = &mut self.panes[slot];
+        if pane.page != page {
+            pane.markdown = Default::default();
+        }
         pane.page = page;
         pane.picker = None;
         pane.manuscript_panel = Default::default();
@@ -1115,6 +1145,14 @@ impl Workspace {
         self.active = slot;
         self.close_form(window, cx);
         if let Some(path) = document {
+            if self.mobile.is_some() {
+                // Opening a linked document is read-only. Structural changes
+                // are committed separately through the storage provider.
+                self.remember(Some(path));
+                window.focus(&self.focus, cx);
+                cx.notify();
+                return;
+            }
             if let Err(error) = self.vault.as_mut().unwrap().materialize_chapters(&path) {
                 self.set_status(error, cx);
             }
@@ -1127,6 +1165,10 @@ impl Workspace {
     }
 
     fn flush_inline(&mut self, cx: &mut Context<Self>) -> bool {
+        // On touch screens these fields are modal. Only Save commits them.
+        if self.mobile.is_some() {
+            return true;
+        }
         if let Some((slot, Form::CategoryDescription)) = self.form {
             if !self.save_category_description(slot, cx) {
                 return false;
@@ -1176,6 +1218,21 @@ impl Workspace {
     }
 
     fn show_form(&mut self, slot: usize, form: Form, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mobile.is_some()
+            && (form.file_creation() || matches!(form, Form::Files | Form::InsertLink))
+        {
+            return self.request_mobile_form(form, window, cx);
+        }
+        self.present_form(slot, form, window, cx);
+    }
+
+    fn present_form(
+        &mut self,
+        slot: usize,
+        form: Form,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.flush_inline(cx) {
             return;
         }
@@ -1374,7 +1431,7 @@ impl Workspace {
                     view.form_error = None;
                 }
                 if let Some((slot, Form::CategoryDescription)) = view.form {
-                    if *event == InputEvent::Changed {
+                    if *event == InputEvent::Changed && view.mobile.is_none() {
                         view.save_category_description(slot, cx);
                     }
                 } else if let Some((slot, _)) = view.chapter_form()
@@ -1422,6 +1479,9 @@ impl Workspace {
 
     fn document_folder(&self, slot: usize, key: TemplateKey) -> &Path {
         let template = self.templates.get(key);
+        if let Some(folder) = self.mobile_document_folder(template.view.kind()) {
+            return folder;
+        }
         if template.view.kind() == Kind::Wiki
             && let Some((folder, _)) = self.wiki_context(slot)
         {
@@ -1445,14 +1505,17 @@ impl Workspace {
         if let Some((slot, form)) = self.form.take() {
             let started = cx.background_executor().now();
             let from = edge_surface::ease(edge_surface::progress(self.form_opened_at, started));
-            self.closing_form =
-                (chapters.is_none() && form.can_retract() && !cx.reduce_motion() && from > 0.)
-                    .then_some(ClosingForm {
-                        slot,
-                        form,
-                        started,
-                        from,
-                    });
+            self.closing_form = (self.mobile.is_none()
+                && chapters.is_none()
+                && form.can_retract()
+                && !cx.reduce_motion()
+                && from > 0.)
+                .then_some(ClosingForm {
+                    slot,
+                    form,
+                    started,
+                    from,
+                });
             if self.closing_form.is_none() {
                 self.creation_fields = CreationFields::default();
             }
@@ -1465,6 +1528,14 @@ impl Workspace {
             return;
         };
         let input = self.form_input.read(cx).text().trim().to_owned();
+        if self.mobile.is_some() {
+            if self.submit_mobile_edit(form, &input, window, cx) {
+                return;
+            }
+            if form.file_creation() || form == Form::NewFolder {
+                return self.create_mobile(form, window, cx);
+            }
+        }
         match form {
             Form::Commands => self.run_selected_command(slot, false, window, cx),
             Form::Settings
@@ -1515,7 +1586,10 @@ impl Workspace {
             },
             Form::NewVault => self.create_vault(&input, window, cx),
             Form::DailyGoal => match self.set_daily_goal(&input) {
-                Ok(()) => self.close_form(window, cx),
+                Ok(()) => {
+                    self.publish_mobile_history(None, cx);
+                    self.close_form(window, cx);
+                }
                 Err(error) => self.set_status(error, cx),
             },
             Form::RenameShelf(index) => match self.name_shelf(index, input) {
@@ -1537,7 +1611,7 @@ impl Workspace {
                     }
                 }
             }
-            Form::ImageAlt => match self.save_image_alt(&input, cx) {
+            Form::ImageAlt => match self.save_image_alt(&input, window, cx) {
                 Ok(()) => self.close_form(window, cx),
                 Err(error) => {
                     self.form_error = Some(format!("{error:#}"));
@@ -1557,6 +1631,9 @@ impl Workspace {
                 }
                 if self.commit_outline(slot, form, &input, cx) {
                     self.close_form(window, cx);
+                    if self.mobile.is_some() {
+                        return;
+                    }
                     if let Some(index) = match form {
                         Form::OutlineTitle(index) => Some(index),
                         _ => self.added_outline_row(slot, form),
@@ -1569,6 +1646,21 @@ impl Workspace {
         }
     }
 
+    fn outline_field_change(
+        outline: &Outline,
+        source: &str,
+        form: Form,
+        input: &str,
+    ) -> Result<String> {
+        match form {
+            Form::OutlineAdd(parent) => outline.add(source, parent, input),
+            Form::OutlineAfter(index) => outline.add_after(source, index, input),
+            Form::OutlineTitle(index) => outline.rename(source, index, input),
+            Form::OutlineNote(index) => outline.set_note(source, index, input),
+            _ => unreachable!(),
+        }
+    }
+
     fn commit_outline(
         &mut self,
         slot: usize,
@@ -1576,7 +1668,10 @@ impl Workspace {
         input: &str,
         cx: &mut Context<Self>,
     ) -> bool {
-        let chapter = if let Form::OutlineTitle(row) = form {
+        // Linked mobile titles are handled by the provider edit before this point.
+        let chapter = if self.mobile.is_none()
+            && let Form::OutlineTitle(row) = form
+        {
             self.panes[slot].document().and_then(|path| {
                 let outline = Outline::read(self.vault.as_ref()?, path);
                 outline.rows.get(row)?.chapters.first().cloned()
@@ -1587,12 +1682,8 @@ impl Workspace {
         let result = if let Some(chapter) = chapter {
             self.rename_document(&chapter, input, cx)
         } else {
-            self.update_outline(slot, cx, |outline, source| match form {
-                Form::OutlineAdd(parent) => outline.add(source, parent, input),
-                Form::OutlineAfter(index) => outline.add_after(source, index, input),
-                Form::OutlineTitle(index) => outline.rename(source, index, input),
-                Form::OutlineNote(index) => outline.set_note(source, index, input),
-                _ => unreachable!(),
+            self.update_outline(slot, cx, |outline, source| {
+                Self::outline_field_change(outline, source, form, input)
             })
         };
         match result {
@@ -1709,7 +1800,7 @@ impl Workspace {
             }
             return true;
         }
-        self.inline_form_keys(key, window, cx)
+        self.mobile.is_none() && self.inline_form_keys(key, window, cx)
     }
 
     fn inline_form_keys(
@@ -1799,7 +1890,12 @@ impl Workspace {
         let text = change(&outline, previous)?;
         let words = (text != *previous)
             .then(|| activity::writing_words(&text) - activity::writing_words(previous));
-        vault.save_outline(path, text)?;
+        if self.mobile.is_some() {
+            vault.save(path, text)?;
+            self.sync_mobile(cx);
+        } else {
+            vault.save_outline(path, text)?;
+        }
         if let Some(other) = self.panes[1 - slot].document().map(Path::to_owned) {
             self.sync_renamed_editor(&other, cx);
         }
@@ -1829,7 +1925,7 @@ impl Workspace {
         let folder = match &self.panes[slot].page {
             Page::Wiki(folder) => folder,
             Page::Document(path) => path.parent()?,
-            Page::Home => return None,
+            Page::Home => self.mobile_wiki_directory()?,
         };
         Some((folder, wiki_root(folder)?))
     }
@@ -2019,6 +2115,24 @@ impl Workspace {
         results.into_iter().map(|(_, path)| path.clone()).collect()
     }
 
+    fn can_attach_chapter(&self, slot: usize) -> bool {
+        self.mobile.is_none()
+            || self.panes[slot].document().is_some_and(|path| {
+                let vault = self.vault.as_ref().unwrap();
+                !vault.is_export(path)
+                    && !self.panes[slot].editors.contains_key(path)
+                    && matches!(vault.entries[path].kind, Kind::Manuscript | Kind::Outline)
+            })
+    }
+
+    fn can_reorder_chapters(&self, slot: usize) -> bool {
+        let Some(book) = self.panes[slot].document() else {
+            return false;
+        };
+        let vault = self.vault.as_ref().unwrap();
+        !vault.is_export(book)
+    }
+
     fn choose_link(
         &mut self,
         slot: usize,
@@ -2030,9 +2144,15 @@ impl Workspace {
         let Some(current) = self.panes[slot].document().map(Path::to_owned) else {
             return;
         };
+        if self.mobile.is_some() && form != Form::InsertLink {
+            return self.mobile_link_documents(form, path, window, cx);
+        }
         let result = match form {
             Form::Attach(node) => {
-                if !self.save_pane(slot, cx) || !self.save_pane(1 - slot, cx) {
+                if !self.can_attach_chapter(slot)
+                    || !self.save_pane(slot, cx)
+                    || !self.save_pane(1 - slot, cx)
+                {
                     return;
                 }
                 if let Some(index) = node {
@@ -2098,6 +2218,11 @@ impl Workspace {
             Ok(()) => {
                 self.status = None;
                 self.close_form(window, cx);
+                if form == Form::InsertLink
+                    && let Some(phone) = self.mobile.as_mut()
+                {
+                    phone.links_open = false;
+                }
                 if matches!(form, Form::LinkOutline | Form::Attach(_)) {
                     for pane in 0..2 {
                         self.sync_index_editor(pane, cx);
@@ -2177,6 +2302,9 @@ impl Workspace {
             || !self.flush_inline(cx)
         {
             return;
+        }
+        if self.mobile.is_some() {
+            return self.mobile_beside(path, window, cx);
         }
         self.split = true;
         self.open_document(1 - slot, path, window, cx);

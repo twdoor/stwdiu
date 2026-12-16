@@ -122,7 +122,9 @@ impl Workspace {
     }
 
     pub(super) fn is_chapter_form(&self, slot: usize, form: Form) -> bool {
-        form.manuscript_action() && self.is_manuscript(slot)
+        form.manuscript_action()
+            && (self.mobile.is_none() || matches!(form, Form::Contents | Form::AssignOutlineRow(_)))
+            && self.is_manuscript(slot)
     }
 
     pub(super) fn chapter_form(&self) -> Option<(usize, Form)> {
@@ -136,7 +138,12 @@ impl Workspace {
         self.chapter_form()
             .filter(|(owner, _)| *owner == slot)
             .map(|(_, form)| form)
-            .or(self.panes[slot].manuscript_panel.closing)
+            .or_else(|| {
+                self.panes[slot]
+                    .manuscript_panel
+                    .closing
+                    .filter(|_| self.mobile.is_none())
+            })
     }
 
     fn current_chapter_index(&self, slot: usize) -> usize {
@@ -158,7 +165,7 @@ impl Workspace {
         let motion = &mut self.panes[slot].manuscript_panel;
         let anchor = anchor.map(|y| ChapterAnchor {
             y,
-            below_header: self.tools.opacity > 0.,
+            below_header: self.tools.visible(),
         });
         if motion.enter(PanelOrigin::Left, anchor, cx) {
             // Before the first layout the scroll handle has no viewport yet.
@@ -500,8 +507,12 @@ impl Workspace {
                         .pt_2()
                         .debug_selector(move || format!("manuscript-add-popup-{slot}"))
                         .child(
-                            self.chapter_buttons(slot, true, cx)
-                                .opacity(content_opacity(position)),
+                            self.chapter_buttons(
+                                slot,
+                                super::chapter_navigator::ChapterButtons::Bottom,
+                                cx,
+                            )
+                            .opacity(content_opacity(position)),
                         ),
                 ))
             });

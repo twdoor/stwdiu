@@ -85,6 +85,10 @@ pub(super) enum PanelOrigin {
     Bottom,
     Top,
     Center,
+    Pointer(Point<Pixels>),
+    Toolbar {
+        inset: Pixels,
+    },
 }
 
 impl PanelOrigin {
@@ -101,6 +105,10 @@ impl PanelOrigin {
             Self::Top => point(dx / 2., px(0.)),
             Self::Bottom => point(dx / 2., dy),
             Self::Center => point(dx / 2., dy / 2.),
+            Self::Pointer(pointer) => (pointer - bounds.origin) * remaining,
+            Self::Toolbar { inset } => {
+                return Bounds::new(bounds.origin, size(w, inset + (h - inset) * amount));
+            }
         };
         Bounds::new(bounds.origin + offset, size(w - dx, h - dy))
     }
@@ -115,7 +123,7 @@ pub(super) fn page_radius(cx: &App) -> Rems {
 pub(super) fn scroll_edges(
     scroll: &ScrollHandle,
     paper: Hsla,
-    toolbar: Option<(Pixels, f32)>,
+    top_inset: Pixels,
 ) -> impl IntoElement + Styled + use<> {
     let scroll = scroll.clone();
     canvas(
@@ -139,9 +147,7 @@ pub(super) fn scroll_edges(
                 );
                 window.paint_quad(fill(band, ink));
             };
-            let (height, tools) = toolbar.unwrap_or_default();
-            edge(bounds.top(), 180., (offset / fade).min(1.) * (1. - tools));
-            edge(bounds.top() + height, 180., (offset / fade).min(1.) * tools);
+            edge(bounds.top() + top_inset, 180., offset / fade);
             edge(bounds.bottom() - fade, 0., remaining / fade);
         },
     )
@@ -192,6 +198,7 @@ impl Cutout {
     }
 
     pub fn popup(
+        window: &Window,
         id: &'static str,
         position: Point<Pixels>,
         content: impl IntoElement,
@@ -210,7 +217,9 @@ impl Cutout {
             .child(
                 anchored()
                     .position(position)
-                    .snap_to_window_with_margin(px(8.))
+                    .snap_to_window_with_margin(
+                        window.insets().effective().map(|inset| *inset + px(8.)),
+                    )
                     .child(Self::floating(id, content)),
             )
             .into_any_element()
@@ -304,6 +313,14 @@ impl Element for Cutout {
         if self.amount < 1. && self.id.is_some() {
             window.request_animation_frame();
         }
+        // The toolbar already paints the desk and each sheet. Clip them together
+        // without dimming the paper or moving the controls' hitboxes.
+        if matches!(self.origin, PanelOrigin::Toolbar { .. }) {
+            window.with_content_mask(Some(ContentMask { bounds: *visible }), |window| {
+                self.content.paint(window, cx)
+            });
+            return;
+        }
         let radius = page_radius(cx).to_pixels(window.rem_size());
         let mask = if self.amount < 1. {
             let inset = (radius * (1. - self.amount))
@@ -356,7 +373,7 @@ fn paint_cutout(
     cx: &App,
 ) {
     let color = cx.theme().colors.bg;
-    if origin == PanelOrigin::Center {
+    if matches!(origin, PanelOrigin::Center | PanelOrigin::Pointer(_)) {
         let radius = (radius * 1.35)
             .min(bounds.size.height / 2.)
             .min(bounds.size.width / 2.);
@@ -377,7 +394,9 @@ fn paint_cutout(
                 PanelOrigin::Right => point(width - x, y),
                 PanelOrigin::Bottom => point(y, width - x),
                 PanelOrigin::Top => point(y, x),
-                PanelOrigin::Center => unreachable!(),
+                PanelOrigin::Center | PanelOrigin::Pointer(_) | PanelOrigin::Toolbar { .. } => {
+                    unreachable!()
+                }
             }
     };
     let rect = |x1, y1, x2, y2| {

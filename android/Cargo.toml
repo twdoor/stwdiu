@@ -1,0 +1,20 @@
+[package]
+name = "twome-android"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[lib]
+name = "twome_android"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+anyhow = "1"
+android-activity.workspace = true
+ely-core = "=0.2.0"
+gpui-mobile = { path = "gpui-mobile", features = ["clipboard", "file_selector"] }
+jni.workspace = true
+log = "0.4"
+serde_json = "1"
+twome = { path = ".." }

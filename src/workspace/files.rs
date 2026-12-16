@@ -27,7 +27,7 @@ use super::{
 #[derive(Default)]
 pub(super) struct FileBrowser {
     pub(super) folder: PathBuf,
-    selected: BTreeSet<PathBuf>,
+    pub(super) selected: BTreeSet<PathBuf>,
     selection_anchor: Option<PathBuf>,
     newest_first: bool,
     pub(super) return_to_files: bool,
@@ -102,13 +102,7 @@ impl Workspace {
         if removed(&self.file_browser.folder) {
             self.browse_folder(path.parent().unwrap_or(Path::new("")), cx);
         }
-        if let Some(history) = self.active_vault_history_mut() {
-            history.local.recent.retain(|recent| !removed(recent));
-            history
-                .local
-                .cursors
-                .retain(|document, position| !removed(document) && !removed(&position.editor));
-        }
+        self.remove_trashed_history(&path);
         let wiki_parent = path.parent().filter(|folder| {
             self.vault
                 .as_ref()
@@ -143,7 +137,18 @@ impl Workspace {
         }
     }
 
-    fn file_context_actions(&self, slot: usize, path: &Path) -> Vec<Action> {
+    pub(super) fn remove_trashed_history(&mut self, path: &Path) {
+        let removed = |candidate: &Path| candidate.starts_with(path);
+        if let Some(history) = self.active_vault_history_mut() {
+            history.local.recent.retain(|recent| !removed(recent));
+            history
+                .local
+                .cursors
+                .retain(|document, position| !removed(document) && !removed(&position.editor));
+        }
+    }
+
+    pub(super) fn file_context_actions(&self, slot: usize, path: &Path) -> Vec<Action> {
         let mut actions = self.document_context_actions(slot, path);
         if self
             .vault
@@ -169,14 +174,21 @@ impl Workspace {
         actions
     }
 
-    fn folder_context_actions(&self, slot: usize, path: &Path) -> Vec<Action> {
+    pub(super) fn folder_context_actions(&self, slot: usize, path: &Path) -> Vec<Action> {
         let open = path.to_owned();
         let create = open.clone();
         let file = open.clone();
         let mut actions = vec![
-            Action::new("Open folder", IconName::FolderOpen, move |view, _, cx| {
-                view.browse_folder(&open, cx);
-            }),
+            Action::new(
+                "Open folder",
+                IconName::FolderOpen,
+                move |view, window, cx| {
+                    if view.mobile.is_some() {
+                        return view.mobile_folder_action(open.clone(), None, window, cx);
+                    }
+                    view.browse_folder(&open, cx);
+                },
+            ),
             Action::new(
                 "New file here",
                 IconName::FilePlus,
@@ -440,7 +452,11 @@ impl Workspace {
             })
     }
 
-    fn remap_moved_files(&mut self, moves: &BTreeMap<PathBuf, PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn remap_moved_files(
+        &mut self,
+        moves: &BTreeMap<PathBuf, PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         if moves.is_empty() {
             return;
         }
@@ -547,6 +563,15 @@ impl Workspace {
         if !self.flush(cx) {
             return;
         }
+        if self.mobile.is_some() {
+            return self.change_mobile_book(window, cx, move |vault, book| {
+                if import {
+                    vault.import_outline_chapters(book)
+                } else {
+                    vault.apply_outline_order(book)
+                }
+            });
+        }
         let vault = self.vault.as_mut().unwrap();
         let result = if import {
             vault.import_outline_chapters(&book)
@@ -582,8 +607,13 @@ impl Workspace {
         let Some(book) = self.panes[slot].document().map(Path::to_owned) else {
             return;
         };
-        if !self.flush(cx) {
+        if !self.can_reorder_chapters(slot) || !self.flush(cx) {
             return;
+        }
+        if self.mobile.is_some() {
+            return self.change_mobile_book(window, cx, move |vault, book| {
+                vault.move_chapter(book, from, to)
+            });
         }
         match self.vault.as_mut().unwrap().move_chapter(&book, from, to) {
             Ok(()) => {

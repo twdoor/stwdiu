@@ -9,15 +9,12 @@ use anyhow::{Context as _, Result, ensure};
 use ely_core::primitives::IconName;
 use ely_documents::MarkdownBlock;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, ElementId, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Stateful, Styled, WeakEntity, Window, div, prelude::*,
+    AnyElement, ClipboardItem, Context, Div, ElementId, IntoElement, MouseButton, ParentElement,
+    Pixels, Point, Stateful, Styled, WeakEntity, Window, div, prelude::*,
 };
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-use crate::{
-    templates,
-    vault::{Kind, explicit_relative_url, markdown_link},
-};
+use crate::vault::{explicit_relative_url, markdown_link};
 
 use super::{
     Form, Workspace,
@@ -242,7 +239,7 @@ impl Workspace {
         &mut self,
         preview: &ImagePreview,
         source: &ImageSource,
-        event: &MouseDownEvent,
+        position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -255,7 +252,9 @@ impl Workspace {
                 view.open_image_preview(open.clone(), window, cx);
             },
         )];
-        if let Some(address) = preview.original_url() {
+        if (self.mobile.is_none() || preview.file.is_none())
+            && let Some(address) = preview.original_url()
+        {
             actions.push(Action::new(
                 "Open original",
                 IconName::ArrowUpRight,
@@ -265,13 +264,29 @@ impl Workspace {
                 },
             ));
         }
-        if let Some(file) = &preview.file {
+        if let Some(file) = &preview.file
+            && self.mobile.is_none()
+        {
             let file = file.clone();
             actions.push(Action::new(
                 "Show in file manager",
                 IconName::FolderOpen,
                 move |view, window, cx| {
                     cx.reveal_path(&file);
+                    view.focus_pane(slot, window, cx);
+                },
+            ));
+        } else if let Some(file) = &preview.file
+            && let Some(vault) = &self.vault
+            && let Ok(relative) = file.strip_prefix(&vault.root)
+            && let Some(relative) = crate::vault::normalized_join(Path::new(""), relative)
+        {
+            let path = crate::vault::portable_path(&relative).into_owned();
+            actions.push(Action::new(
+                "Copy vault path",
+                IconName::Copy,
+                move |view, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
                     view.focus_pane(slot, window, cx);
                 },
             ));
@@ -300,7 +315,7 @@ impl Workspace {
                     ));
                 }
                 if let Some(offset) = offset
-                    && let Ok(text) = self.image_source(preview.slot, page, cx)
+                    && let Ok(text) = self.markdown_source(preview.slot, page, cx)
                     && let Some(image) = InlineImage::at(
                         &text,
                         preview.slot,
@@ -328,7 +343,7 @@ impl Workspace {
                 actions.push(
                     Action::new("Remove cover", IconName::Trash2, move |view, window, cx| {
                         if let Err(error) =
-                            view.remove_image_cover(&remove, expected.as_deref(), cx)
+                            view.remove_image_cover(&remove, expected.as_deref(), window, cx)
                         {
                             view.set_status(error, cx);
                         }
@@ -339,33 +354,17 @@ impl Workspace {
             }
         }
         self.clear_hover(preview.slot);
-        self.show_context_actions(event, window, actions, cx);
-    }
-
-    fn image_source(&self, slot: usize, page: &Path, cx: &App) -> Result<String> {
-        if let Some(editor) = self.panes[slot]
-            .editors
-            .get(page)
-            .or_else(|| self.other_editor(slot, page))
-        {
-            return Ok(editor.input.read(cx).text().into());
-        }
-        let vault = self.vault.as_ref().context("Open a vault first")?;
-        let entry = vault.entries.get(page).context("The page is missing")?;
-        Ok(if entry.kind == Kind::Wiki {
-            vault.editor_text(page, &entry.text)
-        } else {
-            templates::without_binding(&entry.text).into()
-        })
+        self.open_actions_at(position, window, actions, cx);
     }
 
     fn change_inline_image(
         &mut self,
         image: &InlineImage,
         replacement: Option<&str>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let mut source = self.image_source(image.slot, &image.page, cx)?;
+        let mut source = self.markdown_source(image.slot, &image.page, cx)?;
         image.validate(&source)?;
         let range = if replacement.is_some() {
             image.syntax.clone()
@@ -394,22 +393,24 @@ impl Workspace {
             });
         } else {
             source.replace_range(range, text);
-            self.vault
-                .as_mut()
-                .context("Open a vault first")?
-                .save_editor_text(&image.page, source)?;
+            self.save_rendered_markdown(&image.page, source, window, cx)?;
         }
         cx.notify();
         Ok(())
     }
 
-    pub(super) fn save_image_alt(&mut self, alt: &str, cx: &mut Context<Self>) -> Result<()> {
+    pub(super) fn save_image_alt(
+        &mut self,
+        alt: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         let image = self
             .pending_image_edit
             .clone()
             .context("Choose an image to edit")?;
         if alt != image.alt {
-            self.change_inline_image(&image, Some(&image.markup(alt, &image.url)), cx)?;
+            self.change_inline_image(&image, Some(&image.markup(alt, &image.url)), window, cx)?;
         }
         Ok(())
     }
@@ -425,13 +426,34 @@ impl Workspace {
             window,
             cx,
             move |view, replacement, window, cx| {
-                image.validate(&view.image_source(image.slot, &image.page, cx)?)?;
+                image.validate(&view.markdown_source(image.slot, &image.page, cx)?)?;
+                if view.linked_mobile() {
+                    view.edit_mobile(
+                        window,
+                        cx,
+                        move |vault| {
+                            vault.store_image(replacement.format.extension(), &replacement.bytes)
+                        },
+                        move |view, asset, window, cx| {
+                            let markup = image
+                                .markup(&image.alt, &explicit_relative_url(&image.page, &asset));
+                            if let Err(error) =
+                                view.change_inline_image(&image, Some(&markup), window, cx)
+                            {
+                                view.set_status(error, cx);
+                            } else if view.panes[image.slot].editors.contains_key(&image.page) {
+                                view.focus_pane(image.slot, window, cx);
+                            }
+                        },
+                    );
+                    return Ok(());
+                }
                 let vault = view.vault.as_mut().context("Open a vault first")?;
                 let asset =
                     vault.store_image(replacement.format.extension(), &replacement.bytes)?;
                 let absolute = vault.root.join(&asset);
                 let markup = image.markup(&image.alt, &explicit_relative_url(&image.page, &asset));
-                if let Err(error) = view.change_inline_image(&image, Some(&markup), cx) {
+                if let Err(error) = view.change_inline_image(&image, Some(&markup), window, cx) {
                     let _ = std::fs::remove_file(absolute);
                     return Err(error);
                 }
@@ -447,8 +469,29 @@ impl Workspace {
         &mut self,
         page: &Path,
         expected: Option<&Path>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        if self.linked_mobile() {
+            let vault = self.vault.as_ref().context("Open a vault first")?;
+            let expected = expected
+                .and_then(|file| file.strip_prefix(&vault.root).ok())
+                .map(Path::to_owned);
+            let page = page.to_owned();
+            self.edit_mobile(
+                window,
+                cx,
+                move |vault| {
+                    ensure!(
+                        vault.wiki_cover_path(&page) == expected,
+                        "The cover changed. Open its menu again."
+                    );
+                    vault.remove_wiki_cover(&page)
+                },
+                |_, (), _, _| {},
+            );
+            return Ok(());
+        }
         if let Some(slot) = self
             .panes
             .iter()
@@ -492,7 +535,7 @@ fn inline_image_actions(image: InlineImage) -> [Action; 3] {
             view.replace_inline_image(replace.clone(), window, cx);
         }),
         Action::new("Remove image", IconName::Trash2, move |view, window, cx| {
-            if let Err(error) = view.change_inline_image(&image, None, cx) {
+            if let Err(error) = view.change_inline_image(&image, None, window, cx) {
                 view.set_status(error, cx);
             }
             view.focus_pane(image.slot, window, cx);
@@ -530,7 +573,9 @@ fn image_control(
         })
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             let _ = menu_workspace.update(cx, |view, cx| {
-                view.show_image_menu(&menu_image, &menu_source, event, window, cx);
+                view.show_image_menu(&menu_image, &menu_source, event.position, window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
             });
         })
         .on_click(move |event, window, cx| {
@@ -544,6 +589,8 @@ fn image_control(
                     } = &source
                 {
                     view.follow(preview.slot, page, url, window, cx);
+                } else if view.mobile.is_some() {
+                    view.show_image_menu(&preview, &source, event.position(), window, cx);
                 } else {
                     view.open_image_preview(preview.clone(), window, cx);
                 }

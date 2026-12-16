@@ -141,7 +141,7 @@ impl Workspace {
                                 ),
                             ),
                     )
-                    .child(scroll_edges(&self.sidebar.scroll, colors.bg, None).right(px(8.))),
+                    .child(scroll_edges(&self.sidebar.scroll, colors.bg, px(0.)).right(px(8.))),
             )
     }
 
@@ -316,6 +316,8 @@ impl Workspace {
         let beside = beside && self.can_split;
         if let Page::Document(path) = page {
             self.open_link(slot, path, beside, window, cx);
+        } else if self.mobile.is_some() {
+            self.navigate_mobile(page, window, cx);
         } else if beside && self.flush_inline(cx) {
             self.split = true;
             self.navigate(1 - slot, page, window, cx);

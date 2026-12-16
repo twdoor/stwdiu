@@ -1,0 +1,13 @@
+# Keep debug APK builds fast without changing the desktop build profile.
+[profile.dev.package.twome]
+opt-level = 0
+
+[profile.dev.package.ely-core]
+opt-level = 0
+
+[profile.dev.package.gpui-pre]
+opt-level = 0
+
+# The API 36 emulator crashes in vkSetDebugUtilsObjectNameEXT with Vulkan labels.
+[profile.dev.package.wgpu-types]
+debug-assertions = false

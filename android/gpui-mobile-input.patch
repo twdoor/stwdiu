@@ -1,0 +1,31 @@
+--- a/src/android/text_input.rs
++++ b/src/android/text_input.rs
+@@ -46,11 +46,26 @@
+         if event.session != SESSION.load(Ordering::Acquire) {
+             continue;
+         }
+-        if event.kind == 4 {
++        // Twome's editor owns selection, grapheme boundaries and Markdown
++        // Return behavior. A proxy with no composing text reports ordinary
++        // Backspace as deleteSurroundingText(1, 0), even for a selection.
++        let key = if event.kind == 4 {
++            Some("escape")
++        } else if !COMPOSING.load(Ordering::Acquire) && slot.borrow().is_some() {
++            match (event.kind, event.start, event.end) {
++                (1, _, _) if event.text == "\n" => Some("enter"),
++                (2 | 3, 1, 0) => Some("backspace"),
++                (2 | 3, 0, 1) => Some("delete"),
++                _ => None,
++            }
++        } else {
++            None
++        };
++        if let Some(key) = key {
+             finish_composition(slot);
+             input(PlatformInput::KeyDown(KeyDownEvent {
+                 keystroke: Keystroke {
+-                    key: "escape".into(),
++                    key: key.into(),
+                     key_char: None,
+                     modifiers: Modifiers::default(),
+                 },

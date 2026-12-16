@@ -1,20 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod actions;
-mod config;
-#[cfg(target_os = "linux")]
-mod desktop;
-mod outline;
-mod templates;
-#[cfg(target_os = "linux")]
-mod updates;
-mod vault;
-mod workspace;
-
 use std::path::PathBuf;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
-use workspace::Workspace;
+#[cfg(target_os = "linux")]
+use twome::desktop;
+use twome::{APP_ID, Workspace};
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
@@ -91,5 +82,3 @@ fn main() {
             cx.activate(true);
         });
 }
-
-const APP_ID: &str = "org.twome.Twome";

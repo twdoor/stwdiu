@@ -28,6 +28,7 @@ impl Workspace {
         &mut self,
         path: &Path,
         input: &Entity<TextInput>,
+        window: &mut Window,
         cx: &mut ViewContext<Self>,
     ) {
         let Some(item) = cx.read_from_clipboard() else {
@@ -50,38 +51,63 @@ impl Workspace {
         let Some(image) = image else { return };
         cx.stop_propagation();
         let result = image.and_then(|(image, alt)| {
+            if self.linked_mobile() {
+                let input = input.clone();
+                let path = path.to_owned();
+                self.edit_mobile(
+                    window,
+                    cx,
+                    move |vault| {
+                        let asset = vault.store_image(image.format.extension(), &image.bytes)?;
+                        Ok(Vault::image_link(&path, &asset, &alt))
+                    },
+                    move |view, link, window, cx| {
+                        Self::insert_image_link(&input, &link, cx);
+                        view.focus_pane(0, window, cx);
+                    },
+                );
+                return Ok(());
+            }
             let vault = self
                 .vault
                 .as_mut()
                 .context("Open a vault to paste images")?;
             let destination = vault.store_image(image.format.extension(), &image.bytes)?;
             let link = Vault::image_link(path, &destination, &alt);
-            input.update(cx, |input, cx| {
-                let selection = input.selection();
-                let text = input.text();
-                let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-                let before = &text[..selection.start];
-                let after = &text[selection.end..];
-                let missing = if before.is_empty() || before.ends_with(&newline.repeat(2)) {
-                    0
-                } else if before.ends_with(newline) {
-                    1
-                } else {
-                    2
-                };
-                let following = if after.starts_with(newline) { 1 } else { 2 };
-                let insertion = format!(
-                    "{}{link}{}",
-                    newline.repeat(missing),
-                    newline.repeat(following)
-                );
-                input.insert(&insertion, cx);
-            });
+            Self::insert_image_link(input, &link, cx);
             Ok(())
         });
         if let Err(error) = result {
             self.set_status(error, cx);
         }
+    }
+
+    pub(super) fn insert_image_link(
+        input: &Entity<TextInput>,
+        link: &str,
+        cx: &mut ViewContext<Self>,
+    ) {
+        input.update(cx, |input, cx| {
+            let selection = input.selection();
+            let text = input.text();
+            let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+            let before = &text[..selection.start];
+            let after = &text[selection.end..];
+            let missing = if before.is_empty() || before.ends_with(&newline.repeat(2)) {
+                0
+            } else if before.ends_with(newline) {
+                1
+            } else {
+                2
+            };
+            let following = if after.starts_with(newline) { 1 } else { 2 };
+            let insertion = format!(
+                "{}{link}{}",
+                newline.repeat(missing),
+                newline.repeat(following)
+            );
+            input.insert(&insertion, cx);
+        });
     }
 }
 
@@ -112,7 +138,7 @@ fn image_extension(path: &Path) -> Option<ImageFormat> {
         .and_then(|format| ImageFormat::from_mime_type(format.to_mime_type()))
 }
 
-fn read_image(path: &Path) -> Result<Image> {
+pub(super) fn read_image(path: &Path) -> Result<Image> {
     let bytes = fs::read(path).with_context(|| format!("Open {}", path.display()))?;
     let format = image::guess_format(&bytes)
         .ok()
@@ -131,6 +157,9 @@ impl Workspace {
         on_image: impl FnOnce(&mut Self, Image, &mut Window, &mut ViewContext<Self>) -> Result<()>
         + 'static,
     ) {
+        if self.mobile.is_some() {
+            return self.pick_mobile_image(window, cx, on_image);
+        }
         let root = self.vault.as_ref().map(|vault| vault.root.clone());
         let renderer = cx.svg_renderer();
         let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -189,6 +218,22 @@ pub(super) fn load_local_picture(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<LoadedPicture> {
+    if let Some(media) = cx.try_global::<super::mobile::Media>()
+        && let Ok(relative) = file.strip_prefix(&media.root)
+        && !relative.starts_with(".twome")
+    {
+        let path = crate::vault::normalized_join(Path::new(""), relative);
+        let Some(path) = path.filter(|path| image_extension(path).is_some()) else {
+            return Some(Err("Unsupported vault image path".into()));
+        };
+        return hold::<super::mobile::Media>(
+            id,
+            &(media.root.clone(), path),
+            |loaded| loaded.as_ref().ok().map(|(image, _)| image.clone()),
+            window,
+            cx,
+        );
+    }
     let svg = file
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));

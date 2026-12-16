@@ -1,0 +1,140 @@
+# Twome for Android
+
+Twome starts with a private draft. Tap the **library icon** at the top left to open your vaults. The next launch restores your last screen and, when editing, your cursor position.
+
+## Write by touch
+
+- Tap the page to place the cursor. Swipe over the text to scroll, even with the keyboard open. Double-tap or hold a word to select it, then drag either handle to adjust the selection. You can also keep holding and slide across the text.
+- The toolbar above the keyboard applies bold, italic, strikethrough, highlight, inline code, quotes and bullets. Tap the same style again to remove it. The changes are saved as Markdown.
+- Tap **Edit** for cursor arrows, **Word**, **All**, cut, copy and paste. The arrows step over complete characters, including combined emoji. **All** selects the editable body and leaves a hidden title in place.
+- Press Return to continue a bullet or quote. Press Return on an empty marker to end the block. Use the curved arrows to undo or redo.
+- When a landscape keyboard leaves little room, the controls share one row. Switch between **Edit** and **Aa** to see selection or formatting tools. Tap the checkmark to save and get the full page back.
+
+## Work with a vault
+
+1. Tap **Open folder** and choose an existing vault or make a new folder in Android's picker. Tap **Use this folder** and allow access. You can connect several folders.
+2. Tap a vault cover in the library to open its **Overview**. **Continue writing** takes you back to your last document or manuscript chapter at the saved cursor. **Recent** lists the other documents you opened. Tap the writing goal to edit it.
+3. Choose a collection to browse manuscripts, outlines, wikis or texts. Use **New** to choose a template, destination and optional starting text. A new manuscript can link to an existing outline. For a wiki entry, open the wiki or one of its categories first.
+4. Browse **Files** to create folders and documents. The menu beside a file lets you rename its title, move it or select it. Tap more files to add them to the selection, then choose **Move**. Moving files updates links in indexed Markdown documents. Refresh the overview to rescan the vault.
+5. Twome saves after a pause in typing and when the app loses focus. Tap the checkmark to save and hide the keyboard. **Saved to vault** means the storage provider returned the edited contents when Twome read the file back.
+6. Use Back to retrace your steps or **Go forward** to reopen a page. To disconnect a vault, use the menu below its cover and confirm **Forget folder**. Twome releases the saved permission and clears that folder's working copies. The original files stay in place.
+
+## Organize and customize
+
+- In the library, use **New shelf** to group vaults. The menu on a book lets you assign a shelf, pick a cover image or choose a color.
+- **Settings** includes writing preferences, appearance and keyboard shortcuts. Under **Writing**, choose **Import template folder** and select a desktop plugin folder containing `plugin.toml`, `starter.md` and an optional `style.toml`. Twome validates and copies those files. Reimport a folder with the same template ID to update it. The original folder stays untouched.
+- Open **Toggle sidebar** from the Command panel for project navigation. Use **Split view** inside a document to choose a second document. Wide screens show both panes. Tap a pane to edit it. On narrow screens, use the switch button to move between the two histories. Choose **Switch to single pane** to close the other document.
+
+## Find a file or run a command
+
+Tap the magnifier or press **Ctrl+Space** to open the desktop **Command panel**. Type a title, file path or action name. Tap a result, or use the arrow keys and Return. Type **>** or tap the terminal icon to show commands only. For example, enter `>new outline` to create an outline or `>go to vault home` to return to the overview. The panel prioritizes formatting actions when you select text. Back or Escape dismisses it.
+
+The available actions depend on the screen. The panel searches file names, titles and paths. It does not search the text inside each document.
+
+## Work with linked documents
+
+Open the folder that contains the whole vault so Twome can find chapters, outlines and wiki entries in neighboring folders. Twome recognizes the same Markdown markers and folder conventions as the desktop app.
+
+- **Manuscripts** open as a continuous page with chapters, outline sections and planned drafts. Tap a passage to edit it in place. The other chapters stay on the page. Tap another chapter or use the arrows to switch. Twome saves the current chapter before activating the next one. Back leaves editing mode at the same place in the manuscript.
+- **Chapters** opens the chapter navigator. You can also tap the chapter number in the editor. Search by title or number, jump to a chapter or open a linked outline. Use the chapter menu to rename, move or relink a chapter. From the manuscript you can create or attach chapters, link an outline, import its chapters, apply its order or duplicate a manuscript with its drafts.
+- Tap an unwritten chapter to start a draft. **Split chapter at caret** creates a second file and updates the linked outline. Undo and redo cover these changes. Backspace in an empty chapter removes the link from the manuscript and keeps the file.
+- **Convert to links** replaces a recognized compiled manuscript with links to the original chapters. Twome keeps the numbered snapshot files.
+- **Outlines** show numbered sections, notes and linked drafts. Tap the chevron to fold a branch, a title to rename the section, a note to edit it or a linked draft to open it. Use the section menu to add a subsection, edit a note, move a branch among its siblings or remove it. Removal asks for confirmation and keeps linked files. **Add section** starts a new top-level section.
+- **Source** opens the Markdown for an outline or manuscript. You can create a new draft for a section or attach an existing one. Renaming a section with a linked draft updates the primary draft’s title.
+- **Wiki categories** have editable descriptions and default facts for new entries. Entry covers and inserted images are stored in the vault’s `Attachments` folder. Use the image button on the **Links** screen to insert an image.
+- Tap an image to open its menu. Choose **Open image** for the full-screen viewer. You can also edit alt text, replace the image or remove it from the page. A wiki cover has **Change cover** and **Remove cover** instead. Removing an image from a page leaves the attachment in the vault.
+- Tap a task checkbox directly in a chapter or wiki entry to update the Markdown without entering the editor.
+- **Wiki entries** show aliases, tags, facts and formatted prose. Tap an alias, a fact value or **Tags** to edit it. Use **Add alias** for one alias at a time or **Add fact** for a name and value separated by a colon. Tap the arrow beside a linked fact to open the entry. **Edit** opens the body and keeps the entry's metadata.
+- **Links** (the chain icon in the editor) lists linked documents, wiki mentions and incoming links. Back retraces the documents you opened. Twome waits for pending saves before switching files.
+- Type `[[` to see link suggestions. To create a link with the picker, place the cursor or select a label on one line. Tap the chain icon, then **Insert link**. Search by document title or path and tap a result, or press Return for the first match. Twome inserts a wiki link for a wiki entry and a relative Markdown link for other documents.
+
+## Reopening a vault
+
+The first complete scan saves a private index on this device. Existing vaults build it on their first complete scan after the update. On later opens Twome checks the folder permission, shows the saved overview and checks for changes in the background. New, changed or deleted files may take a moment to appear. Opening a document checks the current file before editing. Pending local drafts stay separate.
+
+Twome compares each document’s ID, modification time and size. If a provider omits this information, Twome reads the contents in the background. A sync tool can preserve the timestamp and file size when replacing content. Use **Refresh vault from disk** to force a full read if the overview looks out of date. **Forget folder** also clears the private index.
+
+If a standalone text reopens without an index, Twome loads it when you request links, start a link draft or search. Large or cloud-backed vaults can take longer. **Stop loading** cancels a full scan after the current provider operation. The index is limited to 10,000 items, 64 MiB of Markdown and folders less than 32 levels deep. An incomplete scan can leave documents out of the overview and search. It does not replace a previously completed index. You can still browse folders directly.
+
+## Shared vault history
+
+Twome uses the same per-device records in `.twome` as desktop. Opening or refreshing a linked vault reads other devices’ recent documents, cursor positions, activity, goals and covers. Each device writes its own record. A folder sync app must include hidden files for these records and wiki category defaults to travel with the vault. Library shelves, app preferences and imported template plugins are local to the device.
+
+## Conflicts and recovery
+
+Twome keeps a working copy and the last confirmed contents of each opened file in private storage. Before a save, it checks that the original still matches. If another writer changed the file or a save fails, choose **Retry** after restoring access or **Keep a private copy** to separate the phone's edits from the shared file. The copy appears under **On this device** in the library. Reopen the folder through the picker if its permission was revoked.
+
+For a change involving multiple files, Twome checks the originals and saves new drafts before linking them. If a write fails, it tries to restore the earlier files and reports conflicts. Android storage providers cannot guarantee that a group of writes will finish together. If the device shuts down during an operation, check the affected files before repeating it. Avoid editing the same file on two devices at once. A provider can report a local save before completing its own cloud sync.
+
+Deleting a file or folder moves it into a unique directory inside `.twome/trash` with its original relative path. A provider that cannot move the item will report an error. To restore it, move it back using a file manager that shows hidden folders.
+
+Clearing Twome's data or uninstalling it removes private drafts, recovery copies and pending edits. With a debug build, you can copy the original private draft to your computer from the repository root.
+
+```sh
+adb exec-out run-as org.twome.twome cat files/Vault/Texts/Draft.md > Draft.md
+```
+
+## Build on Linux
+
+Use Rust 1.95 or newer, a JDK (tested with 21), `patch` and the [Android command-line tools](https://developer.android.com/tools/sdkmanager). Set `JAVA_HOME` to your JDK and `ANDROID_HOME` to your SDK. The script defaults to `~/Android/Sdk`. Add the SDK's `cmdline-tools/latest/bin` and `platform-tools` directories to your PATH.
+
+```sh
+sdkmanager 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
+cargo install cargo-ndk --locked
+rustup target add aarch64-linux-android
+scripts/build-android.sh
+adb install -r dist/Twome-Android-arm64-v8a-debug.apk
+```
+
+The standard build produces only the ARM64 phone APK in `dist/`. The script compiles the Rust application and its dependencies in release mode and packages them in a debug-signed APK. It requires Android 8.0 (API 26) or newer. Keep the same debug signing key when updating an existing install.
+
+### Optional emulator testing
+
+The x86-64 build runs only when explicitly requested and stays under `target/android/`. The test device used here is an Android 16 AVD named `Twome_Test_API_36`. To create it on a new machine with hardware virtualization enabled, run the first two commands once. Start the emulator and wait for the home screen before installing.
+
+```sh
+sdkmanager 'emulator' 'system-images;android-36;default;x86_64'
+avdmanager create avd -n Twome_Test_API_36 -k 'system-images;android-36;default;x86_64' -d pixel_5
+"$ANDROID_HOME/emulator/emulator" -avd Twome_Test_API_36 -gpu host -no-snapshot &
+adb -e wait-for-device
+adb -e shell settings put secure show_ime_with_hard_keyboard 1
+rustup target add x86_64-linux-android
+scripts/build-android.sh x86_64
+adb -e install -r target/android/Twome-Android-x86_64-debug.apk
+adb -e shell am start -n org.twome.twome/.TwomeActivity
+```
+
+## Implementation
+
+Desktop and Android share one Rust workspace and one lockfile. The default member is the desktop app. Desktop builds and tests require no mobile source checkout, SDK or NDK.
+
+### Where to change a workflow
+
+- Both platforms render the [vault overview](../src/workspace/home.rs) and [Command panel](../src/workspace/commands.rs). Change collection ordering, file ranking and command labels there. The [mobile navigation code](../src/workspace/mobile/navigation.rs) filters commands by what the current screen and Android storage can support.
+- The [workspace](../src/workspace/mod.rs) handles form input, link insertion and outline edits. Both platforms use the same [wiki fields](../src/workspace/wiki.rs) and [document templates](../src/templates.rs). The [mobile view](../src/workspace/mobile/view.rs) presents fields full-screen and keeps the controls above the keyboard.
+- Both platforms use the [Markdown renderer and input layer](../src/workspace/markdown_view.rs). The pane caches parsed text for the current page, including its chapters. [Touch selection](../src/workspace/mobile/selection.rs) handles finger drags and selection handles.
+- [Mobile storage](../src/mobile_storage.rs) stages the active file and checks for external edits. The [Android provider bridge](app/src/main/java/org/twome/twome/VaultDocuments.java) uses document IDs from folder listings to scan a vault. On local storage it reuses those IDs to read the current file contents when opening a document. Saves resolve the path again and check the original contents. [Mobile navigation](../src/workspace/mobile.rs) waits for the provider to confirm a write before changing files.
+- The [SQLite index](../src/mobile_storage/index.rs) lives at `files/linked/<id>/index.sqlite` in private app storage. It includes the text, parsed links, titles, word counts and wiki category data. Confirmed edits update individual rows. The index can be rebuilt from the linked folder. Recovery uses the separate working and original copies.
+- Both platforms use the [manuscript page](../src/workspace/documents.rs), [chapter navigator](../src/workspace/chapter_navigator.rs) and [structured outline](../src/workspace/outline_view.rs). The [mobile overview](../src/workspace/mobile/overview.rs) adds the header and chapter navigation while editing. The [edit queue](../src/workspace/mobile/edits.rs) runs desktop vault operations in a [temporary working folder](../src/mobile_storage/changes.rs) and publishes only the changed files. [Session storage](../src/mobile_storage/session.rs) keeps the per-device records separate from document saves.
+
+### Platform build
+
+The build script verifies and unpacks [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile) under `target/android`. The pinned revision includes the [first-tap keyboard fix](https://github.com/itsbalamurali/gpui-mobile/pull/111). The [Android platform manifest](gpui-mobile/Cargo.toml) selects the Android dependencies, clipboard and file picker and uses Twome's GPUI version. When updating the upstream revision, check its Android dependencies and features against this manifest. Gradle packages its Android input host, clipboard, file picker and fallback emoji font. Twome uses [Android's Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files) with a persisted grant for each selected folder. It requests no broad storage permissions.
+
+The build applies [a small Android input patch](gpui-mobile-input.patch) to the unpacked source. Outside an active composition, it sends single Backspace, Delete and Return events through Twome's normal key handling. This keeps deletion within a selection and lets Return continue lists and quotes. Composing text and longer replacement ranges still go through gpui-mobile's input method handler.
+
+## Check editing and persistence
+
+1. Use a test folder with a long, nested Markdown file. Open it through the picker. Swipe over the middle of the text with the keyboard open and closed. Edit the file and check its contents from outside Twome.
+2. Press Home while editing, then reopen Twome. Move the cursor and tap the checkmark. Run `adb shell am force-stop org.twome.twome` and launch Twome again. Check the file, cursor and keyboard.
+3. Change the test file outside Twome while it is open. Type in Twome and keep a private copy. Check both versions, then forget the folder and verify that the external file remains.
+4. Open a manuscript with two chapters, an outline and a wiki link. Tap a passage midway through a chapter. Check that the manuscript stays on screen, edit the passage and immediately switch chapters. Restart the app and check that only the first chapter file changed. Tap the chapter number, search by number and open the result. Clear the search before testing reorder.
+5. From **Chapters**, open the linked outline. Fold and expand a branch, edit a note and move a subsection. Check that its note, links and row ID moved with it and that the chapter files stayed intact. Open a linked chapter, then follow a wiki link, edit a fact and verify the Markdown outside Twome.
+6. Hold a word, drag a handle over a second word, apply bold and check the saved Markdown. Try cutting, pasting and undoing. Select a word again, use **Insert link** and verify that the word becomes the link label.
+7. With the soft keyboard open, rotate the screen, continue a list and exit the empty item. Check that the caret stays visible. Select a word and press Backspace to check that both neighboring characters survive.
+8. Use the magnifier to switch files immediately after typing. Verify the first file saved, then open the overview and check **Recent**. Return to the library and tap **Continue writing** to check the cursor and chapter.
+9. In a disposable vault, split a chapter and check the manuscript, chapter and outline files. Undo and redo the split. Move a draft into another folder and confirm the links still open it. Delete the folder and verify that the entire folder appears under `.twome/trash`.
+10. Open the same vault on another device after sync. Change the daily goal, refresh on the first device, and check the goal, cursor and cover. Open two files side by side on a tablet and switch while typing.
+11. Add a wiki cover and a body image. Preview the cover, return with Back and remove it. Edit the image’s alt text, toggle a task in the entry and check that its tags, facts and attachments survived.
+12. Return to the library, close Twome and reopen a large vault. Add a document, edit a chapter and remove a test file outside Twome. Reopen the vault and check that all three changes appear without manually refreshing.
+13. Run `cargo test --locked --lib workspace::mobile` from the repository root for editing, storage, navigation and lifecycle tests.

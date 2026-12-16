@@ -49,7 +49,11 @@ impl Vault {
         fs::rename(&source, &destination)
             .with_context(|| format!("Move {} to vault trash", path.display()))?;
         let _ = trash.keep();
+        self.forget_trashed(path, folder);
+        Ok(())
+    }
 
+    pub(crate) fn forget_trashed(&mut self, path: &Path, folder: bool) {
         if folder {
             self.entries.retain(|file, _| !file.starts_with(path));
             self.folders.retain(|folder| !folder.starts_with(path));
@@ -59,16 +63,8 @@ impl Vault {
         } else {
             self.entries.remove(path);
         }
-        for path in self.exports.keys() {
-            if let Some(entry) = self.entries.get_mut(path) {
-                entry.kind = Kind::detect(path, &entry.text);
-            }
-        }
-        self.exports.clear();
-        self.exported_copies.clear();
         self.index_exports();
         self.index_wiki();
-        Ok(())
     }
 
     pub fn create_folder(&mut self, name: &str) -> Result<PathBuf> {

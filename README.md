@@ -60,6 +60,8 @@ The [full reference](REFERENCE.md) covers file formats, shortcuts, template plug
 
 Twome uses Rust 1.95 or later, GPUI, and Ely.
 
+**Android preview** — Open a vault with the system folder picker and resume writing from the overview. Edit manuscript chapters in place, work with linked outlines and wikis, import desktop templates, and keep a second document open. The [Android guide](android/README.md) covers shared history, storage, recovery and building an ARM64 phone APK.
+
 **Windows** — Install the native Rust MSVC toolchain for x64 or ARM64, Visual Studio Build Tools with Desktop development with C++, and the Windows SDK with `fxc.exe`. Run these commands in PowerShell.
 
 ```powershell

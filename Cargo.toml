@@ -1,3 +1,12 @@
+[workspace]
+members = ["android", "android/gpui-mobile"]
+default-members = ["."]
+
+[workspace.dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false }
+android-activity = { version = "0.6.1", features = ["native-activity"] }
+jni = "0.22"
+
 [package]
 name = "twome"
 version = "0.6.1"
@@ -14,13 +23,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 dirs = "6"
 ely-core = "=0.2.0"
 ely-documents = "=0.1.1"
-gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["font-kit", "wayland"] }
+gpui.workspace = true
 image = { version = "0.25", default-features = false }
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tempfile = "3"
 toml = "0.9"
 toml_edit = "0.25"
@@ -28,12 +38,14 @@ unicode-segmentation = "1"
 url = "2"
 walkdir = "2"
 
+[target.'cfg(not(target_os = "android"))'.dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["font-kit", "wayland"] }
+
 [build-dependencies]
 embed-resource = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 semver = "1"
-serde_json = "1"
 
 [profile.dev]
 debug = 0

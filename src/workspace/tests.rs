@@ -4111,7 +4111,7 @@ fn wiki_cover_can_open_and_be_removed_without_removing_the_file(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn writing_tools_fade_without_reflow_and_typing_dismisses_navigation(cx: &mut TestAppContext) {
+fn writing_tools_retract_without_reflow_and_typing_dismisses_navigation(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let mut vault = Vault::open(directory.path()).unwrap();
@@ -4138,9 +4138,24 @@ fn writing_tools_fade_without_reflow_and_typing_dismisses_navigation(cx: &mut Te
     let item = app.debug_bounds("project-item/Texts/Draft.md").unwrap();
     app.simulate_click(item.center(), gpui::Modifiers::default());
     assert!(app.debug_bounds("project-sidebar").is_none());
-    assert!(app.debug_bounds("writing-tools").is_some());
+    let bar = app.debug_bounds("writing-tools").unwrap();
+    let painted_height = |app: &mut gpui::VisualTestContext| {
+        app.update(|window, cx| {
+            use ely_core::theme::ActiveTheme;
+            let bounds = bar.scale(window.scale_factor());
+            let backing = window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| quad.bounds == bounds)
+                .unwrap();
+            assert_eq!(backing.background, cx.theme().colors.bg.into());
+            backing.content_mask.bounds.intersect(&bounds).size.height
+        })
+    };
+    let full = painted_height(&mut app);
     let text = app.debug_bounds("visual-markdown-editor").unwrap();
     let page = app.debug_bounds("pane-frame-0").unwrap();
+    let inset = app.update(|window, _| page.top().scale(window.scale_factor()));
     assert!(page.top() > px(0.) && page.left() == page.top());
     advance(&mut app, 1900);
     advance(&mut app, 150);
@@ -4156,19 +4171,27 @@ fn writing_tools_fade_without_reflow_and_typing_dismisses_navigation(cx: &mut Te
     let edge = gpui::point(px(300.), px(5.));
     let body = gpui::point(px(300.), px(350.));
     app.simulate_mouse_move(edge, None, gpui::Modifiers::default());
+    advance(&mut app, 40);
+    let opening = painted_height(&mut app);
+    assert!(opening > inset && opening < full);
+    advance(&mut app, 110);
+    assert_eq!(painted_height(&mut app), full);
     app.simulate_mouse_move(body, None, gpui::Modifiers::default());
     advance(&mut app, 120);
     advance(&mut app, 55);
-    handle
-        .update(cx, |view, _, _| assert!(view.tools.opacity < 1.))
-        .unwrap();
+    let closing = painted_height(&mut app);
+    assert!(closing > inset && closing < full);
+    assert_eq!(app.debug_bounds("visual-markdown-editor"), Some(text));
     app.simulate_mouse_move(edge, None, gpui::Modifiers::default());
-    handle
-        .update(cx, |view, _, _| assert_eq!(view.tools.opacity, 1.))
-        .unwrap();
+    assert_eq!(painted_height(&mut app), closing);
+    advance(&mut app, 150);
+    assert_eq!(painted_height(&mut app), full);
     app.simulate_mouse_move(body, None, gpui::Modifiers::default());
     advance(&mut app, 120);
-    advance(&mut app, 110);
+    advance(&mut app, 80);
+    let last = painted_height(&mut app);
+    assert!(last >= inset && last < closing);
+    advance(&mut app, 30);
     assert!(app.debug_bounds("writing-tools").is_none());
     app.simulate_mouse_move(edge, None, gpui::Modifiers::default());
     let links = app.debug_bounds("toggle-links-0").unwrap();
@@ -4206,6 +4229,11 @@ fn writing_tools_fade_without_reflow_and_typing_dismisses_navigation(cx: &mut Te
     cx.simulate_keystrokes(handle.into(), "escape");
     advance(&mut app, 150);
     assert!(app.debug_bounds("writing-tools").is_some());
+    cx.update(|cx| cx.set_reduce_motion(true));
+    app.simulate_keystrokes("escape");
+    assert!(app.debug_bounds("writing-tools").is_none());
+    app.simulate_keystrokes("escape");
+    assert_eq!(painted_height(&mut app), full);
 }
 
 #[gpui::test]
@@ -4538,6 +4566,14 @@ fn cutouts_grow_on_both_axes_and_shrink_to_their_anchor(cx: &mut TestAppContext)
         (PanelOrigin::Bottom, point(px(100.), px(80.))),
         (PanelOrigin::Top, point(px(100.), px(0.))),
         (PanelOrigin::Center, point(px(100.), px(40.))),
+        (
+            PanelOrigin::Pointer(base - point(px(1.), px(17.))),
+            point(px(-1.), px(-17.)),
+        ),
+        (
+            PanelOrigin::Pointer(base + point(px(201.), px(81.))),
+            point(px(201.), px(81.)),
+        ),
     ] {
         let mut frame = |amount, closing| {
             app.draw(base, full, |_, _| {
@@ -4590,7 +4626,9 @@ fn writing_font_picker_filters_and_commits_inside_settings(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn icon_tooltip_appears_after_hover_and_leaves_the_toolbar_in_place(cx: &mut TestAppContext) {
+fn icon_tooltip_grows_from_the_hover_point_and_leaves_the_toolbar_in_place(
+    cx: &mut TestAppContext,
+) {
     let directory = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     cx.update(ely_core::init_for_tests);
@@ -4604,11 +4642,35 @@ fn icon_tooltip_appears_after_hover_and_leaves_the_toolbar_in_place(cx: &mut Tes
     });
     let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
     let toggle = app.debug_bounds("toggle-sidebar").unwrap();
-    app.simulate_mouse_move(toggle.center(), None, gpui::Modifiers::default());
+    let pointer = toggle.center();
+    app.simulate_mouse_move(pointer, None, gpui::Modifiers::default());
     assert!(app.debug_bounds("twome-tooltip").is_none());
-    cx.dispatcher.advance_clock(Duration::from_millis(600));
+    cx.dispatcher.advance_clock(Duration::from_millis(500));
     app.update(|window, cx| window.simulate_next_frame(cx));
-    assert!(app.debug_bounds("twome-tooltip").is_some());
+    let tooltip = app.debug_bounds("twome-tooltip").unwrap();
+    // A small move on the same button must not drag the origin along with it.
+    app.simulate_mouse_move(
+        pointer + gpui::point(px(6.), px(0.)),
+        None,
+        gpui::Modifiers::default(),
+    );
+    cx.dispatcher.advance_clock(Duration::from_millis(30));
+    app.update(|window, cx| window.simulate_next_frame(cx));
+    app.update(|window, _| {
+        let pointer = pointer.scale(window.scale_factor());
+        let tooltip = tooltip.scale(window.scale_factor());
+        assert!(window.painted_quads().iter().any(|quad| {
+            let bounds = quad.bounds;
+            bounds.left() >= pointer.x
+                && bounds.left() <= tooltip.left()
+                && bounds.top() > pointer.y
+                && bounds.top() < tooltip.top()
+                && bounds.size.width < tooltip.size.width
+        }));
+    });
+    cx.dispatcher.advance_clock(Duration::from_millis(120));
+    app.update(|window, cx| window.simulate_next_frame(cx));
+    assert_eq!(app.debug_bounds("twome-tooltip"), Some(tooltip));
     assert_eq!(app.debug_bounds("toggle-sidebar"), Some(toggle));
     app.simulate_mouse_move(
         gpui::point(px(500.), px(400.)),
