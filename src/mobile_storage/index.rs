@@ -128,7 +128,7 @@ impl Index {
                 .and_then(Option::as_ref)
                 .map(serde_json::to_vec)
                 .transpose()?;
-            put.execute(params![path.to_str(), stamp, data])?;
+            put.execute(params![portable_path(path).as_ref(), stamp, data])?;
             Ok(())
         };
         for (path, entry) in &docs.entries {
@@ -142,7 +142,7 @@ impl Index {
         }
         let mut folder = tx.prepare_cached("INSERT OR IGNORE INTO files(path) VALUES (?)")?;
         for path in &docs.folders {
-            folder.execute([path.to_str()])?;
+            folder.execute([portable_path(path).as_ref()])?;
         }
         Ok(())
     }
@@ -175,7 +175,7 @@ impl Index {
                 .filter(|p| !delta.versions.contains_key(*p))
                 .chain(folders.difference(&delta.folders))
             {
-                remove.execute([path.to_str()])?;
+                remove.execute([portable_path(path).as_ref()])?;
             }
         }
         Self::store(&tx, &delta)?;
@@ -210,7 +210,7 @@ impl Index {
                 } else {
                     tx.execute(
                         "DELETE FROM files WHERE path = ?1 OR substr(path,1,length(?1)+1) = ?1 || '/'",
-                        [path.to_str()],
+                        [portable_path(path).as_ref()],
                     )?;
                 }
             }

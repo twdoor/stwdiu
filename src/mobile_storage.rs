@@ -15,7 +15,7 @@ use crate::{
     templates,
     vault::{
         Entry, Kind, Vault, WIKI_CATEGORY_FILE, WikiCategory, file_title, is_markdown,
-        visible_path, wiki_root,
+        portable_path, visible_path, wiki_root,
     },
 };
 
@@ -258,7 +258,7 @@ fn list_items(
 fn validate(path: &Path) -> Result<()> {
     let name = path.to_str().context("Unsupported name")?;
     ensure!(
-        visible_path(name)? == path && !name.contains('\\'),
+        visible_path(name)? == path && (cfg!(windows) || !name.contains('\\')),
         "Invalid vault path"
     );
     Ok(())
@@ -273,7 +273,7 @@ pub(crate) fn new_document(
 ) -> Result<(PathBuf, String)> {
     let filename = visible_path(name)?;
     ensure!(
-        filename.file_name() == Some(filename.as_os_str()),
+        filename.file_name() == Some(filename.as_os_str()) && !name.contains('\\'),
         "Enter a filename without folders"
     );
     let (path, text) = vault.prepare_document(template, directory, name, initial)?;
