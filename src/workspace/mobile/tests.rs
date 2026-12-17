@@ -115,6 +115,10 @@ fn mobile_never_replaces_an_unreadable_draft(cx: &mut TestAppContext) {
 
 #[derive(Default)]
 struct FakeProvider {
+    update_available: AtomicBool,
+    allow_install: AtomicBool,
+    valid_download: AtomicBool,
+    prompted: AtomicBool,
     denied: AtomicBool,
     no_versions: AtomicBool,
     hardware_keyboard: AtomicBool,
@@ -122,12 +126,56 @@ struct FakeProvider {
     fail_listing: AtomicBool,
     fail_write: std::sync::Mutex<Option<PathBuf>>,
     images: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<u8>>>,
+    exports: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<u8>>>,
     picture: std::sync::Mutex<Option<Vec<u8>>>,
     docs: std::sync::Mutex<std::collections::BTreeMap<PathBuf, String>>,
     selection: std::sync::Mutex<Option<(String, String)>>,
 }
 
 impl VaultProvider for FakeProvider {
+    fn http_get(&self, url: &str, _: usize) -> Result<Vec<u8>> {
+        if url.starts_with("https://api.github.com/repos/twdoor/stwdiu/releases?") {
+            if !self.update_available.load(Ordering::Relaxed) {
+                return Ok(b"[]".to_vec());
+            }
+            return Ok(br#"[{"tag_name":"v9.1.0","draft":false,"prerelease":false,
+                "assets":[{"name":"Stwdiu-Android-arm64-v8a.apk","state":"uploaded"},
+                          {"name":"SHA256SUMS","state":"uploaded"}]}]"#
+                .to_vec());
+        }
+        assert_eq!(
+            url,
+            "https://github.com/twdoor/stwdiu/releases/download/v9.1.0/SHA256SUMS"
+        );
+        assert!(self.allow_install.load(Ordering::Relaxed));
+        Ok(format!("{}  Stwdiu-Android-arm64-v8a.apk", "a".repeat(64)).into_bytes())
+    }
+
+    fn request_install_permission(&self) -> Result<bool> {
+        Ok(self.allow_install.load(Ordering::Relaxed))
+    }
+
+    fn download_file(&self, url: &str, destination: &Path, _: usize) -> Result<String> {
+        assert_eq!(
+            url,
+            "https://github.com/twdoor/stwdiu/releases/download/v9.1.0/Stwdiu-Android-arm64-v8a.apk"
+        );
+        fs::write(destination, b"apk")?;
+        Ok(if self.valid_download.load(Ordering::Relaxed) {
+            "a"
+        } else {
+            "b"
+        }
+        .repeat(64))
+    }
+
+    fn install_apk(&self, path: &Path, version: &str) -> Result<()> {
+        assert_eq!(version, "9.1.0");
+        assert_eq!(fs::read(path)?, b"apk");
+        self.prompted.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
     fn check_access(&self, _: &str) -> Result<()> {
         anyhow::ensure!(!self.denied.load(Ordering::Relaxed), "permission revoked");
         Ok(())
@@ -158,6 +206,14 @@ impl VaultProvider for FakeProvider {
 
     fn create_image(&self, _: &str, path: &Path, source: &Path) -> Result<()> {
         self.images
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), fs::read(source)?);
+        Ok(())
+    }
+
+    fn export_file(&self, _: &str, path: &Path, source: &Path, _: &str) -> Result<()> {
+        self.exports
             .lock()
             .unwrap()
             .insert(path.to_owned(), fs::read(source)?);
@@ -2682,8 +2738,7 @@ fn on_device_vault_supports_full_overview_files_manuscripts_and_wikis(cx: &mut T
                 }
             );
             view.show_form(0, Form::new_document(Kind::Manuscript), window, cx);
-            view.form_input
-                .update(cx, |f, cx| f.set_text("Novel", cx));
+            view.form_input.update(cx, |f, cx| f.set_text("Novel", cx));
             view.submit_form(window, cx);
         })
         .unwrap();
@@ -2850,17 +2905,15 @@ fn drag_touch(
     dispatch_touch(cx, handle, TouchPhase::Started, from);
     if long_press {
         cx.dispatcher.advance_clock(
-            gpui::GestureTuning::default().long_press_duration + std::time::Duration::from_millis(5),
+            gpui::GestureTuning::default().long_press_duration
+                + std::time::Duration::from_millis(5),
         );
         cx.run_until_parked();
     }
     let steps = 5;
     for step in 1..=steps {
         let t = step as f32 / steps as f32;
-        let pos = gpui::point(
-            from.x + (to.x - from.x) * t,
-            from.y + (to.y - from.y) * t,
-        );
+        let pos = gpui::point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
         dispatch_touch(cx, handle, TouchPhase::Moved, pos);
         cx.run_until_parked();
     }
@@ -3175,7 +3228,10 @@ fn external_keyboard_gates_shortcuts_ui_and_dispatch(cx: &mut TestAppContext) {
             view.sync_hardware_keyboard(cx);
             assert!(view.platform().hardware_keyboard);
             assert!(view.action_shortcut(&Action::Bold).is_some());
-            assert!(view.action_hint(&Action::Settings, "Settings").contains('('));
+            assert!(
+                view.action_hint(&Action::Settings, "Settings")
+                    .contains('(')
+            );
         })
         .unwrap();
     app.run_until_parked();
@@ -3183,7 +3239,10 @@ fn external_keyboard_gates_shortcuts_ui_and_dispatch(cx: &mut TestAppContext) {
     tap(&mut app, "settings-shortcuts");
     handle
         .update(cx, |view, _, _| {
-            assert_eq!(view.settings_tab, crate::workspace::settings::Tab::Shortcuts);
+            assert_eq!(
+                view.settings_tab,
+                crate::workspace::settings::Tab::Shortcuts
+            );
         })
         .unwrap();
 
@@ -3193,7 +3252,10 @@ fn external_keyboard_gates_shortcuts_ui_and_dispatch(cx: &mut TestAppContext) {
             view.mobile_back(window, cx);
             assert!(view.action_available(0, &Action::Shortcuts));
             view.run_action(0, Action::Shortcuts, window, cx);
-            assert_eq!(view.settings_tab, crate::workspace::settings::Tab::Shortcuts);
+            assert_eq!(
+                view.settings_tab,
+                crate::workspace::settings::Tab::Shortcuts
+            );
         })
         .unwrap();
     app.run_until_parked();
@@ -3212,4 +3274,218 @@ fn external_keyboard_gates_shortcuts_ui_and_dispatch(cx: &mut TestAppContext) {
             assert!(!view.action_available(0, &Action::Shortcuts));
         })
         .unwrap();
+}
+
+#[gpui::test]
+fn mobile_parity_vault_search_find_replace_export_spellcheck_and_soft_keyboard_typography(
+    cx: &mut TestAppContext,
+) {
+    use crate::actions::Action;
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+
+    // Install a minimal English dictionary in the mobile config directory.
+    let dicts = files.path().join("config").join("dictionaries");
+    fs::create_dir_all(&dicts).unwrap();
+    fs::write(dicts.join("en_US.aff"), "SET UTF-8\n").unwrap();
+    fs::write(
+        dicts.join("en_US.dic"),
+        "6\nlantern\nbeacon\nquiet\nwrite\nstudy\ncitation\n",
+    )
+    .unwrap();
+
+    let provider = Arc::new(FakeProvider::default());
+    provider.docs.lock().unwrap().insert(
+        "Texts/Study.md".into(),
+        "# Study\n\nA quiet lantern and a mistyped lantrn[^ref].\n\n[^ref]: J. Author, *Notes*, 2025.\n"
+            .into(),
+    );
+
+    let handle = cx.open_window(size(px(390.), px(820.)), |window, cx| {
+        Workspace::mobile(files.path().to_owned(), provider.clone(), window, cx)
+    });
+    handle
+        .update(cx, |view, window, cx| {
+            let phone = view.phone_mut();
+            let id = phone
+                .library
+                .link(&phone.files, "tree:study".into(), "Study Vault".into())
+                .unwrap();
+            view.load_mobile_home(id, HomeStart::Overview, window, cx);
+        })
+        .unwrap();
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    // 1. Mobile Vault Search opens as a mobile sheet, finds the hit, and jumps into the document.
+    handle
+        .update(cx, |view, window, cx| {
+            view.run_action(0, Action::SearchVault, window, cx);
+            assert_eq!(view.form, Some((0, Form::VaultSearch)));
+            view.form_input
+                .update(cx, |input, cx| input.set_text("lantern", cx));
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("vault-search-panel").is_some());
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_selected_vault_hit(0, false, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    // 2. Touch Spellcheck suggestion bar appears when cursor is on a misspelled word in editor.
+    handle
+        .update(cx, |view, window, cx| {
+            // Enter editing mode on the opened document.
+            view.go_mobile(Destination::Edit, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            let editor = view.panes[0].editor().expect("mobile editor open");
+            let pos = editor.input.read(cx).text().find("lantrn").unwrap() + 2;
+            editor
+                .input
+                .update(cx, |input, cx| input.select(pos..pos, cx));
+            let focus = editor.input.read(cx).focus().clone();
+            window.focus(&focus, cx);
+            cx.notify();
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("mobile-spellcheck-bar").is_some());
+
+    // 3. Mobile Find & Replace mounts inside the editor and Back dismisses it cleanly.
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.action_available(0, &Action::Find));
+            assert!(view.action_available(0, &Action::Replace));
+            view.run_action(0, Action::Replace, window, cx);
+            let bar = view.find_bar.as_ref().expect("mobile find bar open");
+            bar.query_input
+                .update(cx, |input, cx| input.set_text("lantern", cx));
+            bar.replace_input
+                .update(cx, |input, cx| input.set_text("beacon", cx));
+            view.replace_all_matches(window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("find-bar").is_some());
+
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(
+                view.panes[0]
+                    .editor()
+                    .unwrap()
+                    .input
+                    .read(cx)
+                    .text()
+                    .contains("A quiet beacon")
+            );
+            view.mobile_back(window, cx);
+            assert!(view.find_bar.is_none());
+            // Still inside the editor (Back only dismissed the find bar).
+            assert!(view.panes[0].editor().is_some());
+        })
+        .unwrap();
+
+    // 4. Soft-keyboard smart typography converts IME single-char & word commits cleanly.
+    let input = handle
+        .update(cx, |view, window, cx| {
+            view.run_action(0, Action::SmartTypography, window, cx);
+            let input = view.panes[0].editor().unwrap().input.clone();
+            let end = input.read(cx).text().len();
+            input.update(cx, |f, cx| f.select(end..end, cx));
+            input
+        })
+        .unwrap();
+    for commit in [
+        "\n", "\"", "h", "i", "\"", " ", "don't", " ", "g", "o", "-", "-", "n", "o", "w", ".", ".",
+        ".",
+    ] {
+        handle
+            .update(cx, |_, _, cx| {
+                input.update(cx, |f, cx| f.insert(commit, cx));
+            })
+            .unwrap();
+        app.run_until_parked();
+    }
+    handle
+        .update(cx, |_, _, cx| {
+            let text = input.read(cx).text().to_owned();
+            assert!(
+                text.contains("\u{201c}hi\u{201d} don\u{2019}t go\u{2014}now\u{2026}"),
+                "soft-keyboard smart typography failed: {text:?}"
+            );
+        })
+        .unwrap();
+
+    // 5. Mobile Print Preview & Export opens on a 390px phone and writes PDF via SAF provider.
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.action_available(0, &Action::Export));
+            view.run_action(0, Action::Export, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("export-page").is_some());
+
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.phone().export_open);
+            let state = view.panes[0].export.as_mut().expect("mobile export state");
+            state.template_id = "ieee".into();
+            state.cached_key = None;
+            view.trigger_export(0, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    let exports = provider.exports.lock().unwrap();
+    let pdf = exports
+        .get(Path::new("Exports/Study.pdf"))
+        .expect("PDF exported to SAF vault Exports/Study.pdf");
+    assert!(pdf.starts_with(b"%PDF-1.7"));
+    drop(exports);
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.mobile_back(window, cx);
+            assert!(!view.phone().export_open);
+            assert!(view.panes[0].export.is_none());
+        })
+        .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn mobile_update_requires_permission_and_matching_checksum(cx: &mut TestAppContext) {
+    let files = tempfile::tempdir().unwrap();
+    cx.update(ely_core::init_for_tests);
+    let provider = Arc::new(FakeProvider::default());
+    provider.update_available.store(true, Ordering::Relaxed);
+    let handle = cx.open_window(size(px(360.), px(640.)), |window, cx| {
+        Workspace::mobile(files.path().to_owned(), provider.clone(), window, cx)
+    });
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    cx.run_until_parked();
+    tap(&mut app, "review-update");
+    cx.run_until_parked();
+    tap(&mut app, "install-update");
+    cx.run_until_parked();
+    assert!(!provider.prompted.load(Ordering::Relaxed));
+    provider.allow_install.store(true, Ordering::Relaxed);
+    tap(&mut app, "continue-update");
+    cx.run_until_parked();
+    assert!(!provider.prompted.load(Ordering::Relaxed));
+    provider.valid_download.store(true, Ordering::Relaxed);
+    tap(&mut app, "install-update");
+    cx.run_until_parked();
+    assert!(provider.prompted.load(Ordering::Relaxed));
 }

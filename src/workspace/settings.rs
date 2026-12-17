@@ -19,7 +19,7 @@ pub(super) enum Tab {
     Writing,
     Appearance,
     Shortcuts,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     Updates,
 }
 
@@ -96,7 +96,7 @@ impl Workspace {
                 Tab::Shortcuts,
             ));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         tabs.push((
             "settings-updates",
             "Updates",
@@ -146,7 +146,7 @@ impl Workspace {
             Tab::Writing => ("writing-settings", self.writing_settings(cx)),
             Tab::Appearance => ("appearance-settings", self.appearance_settings(cx)),
             Tab::Shortcuts => return self.shortcuts_view(max_height, cx),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             Tab::Updates => ("update-settings", self.update_settings(cx)),
         };
         column().child(
@@ -231,11 +231,124 @@ impl Workspace {
                         cx,
                     ))
                     .child(self.setting_switch(
+                        "smart-typography",
+                        Preference::SmartTypography,
+                        layout.smart_typography,
+                        cx,
+                    ))
+                    .child(self.setting_switch(
+                        "typewriter-mode",
+                        Preference::TypewriterMode,
+                        layout.typewriter_mode,
+                        cx,
+                    ))
+                    .child(self.setting_switch(
+                        "focus-mode",
+                        Preference::FocusMode,
+                        layout.focus_mode,
+                        cx,
+                    ))
+                    .child(self.setting_switch(
                         "writing-hints",
                         Preference::WritingHints,
                         layout.writing_hints,
                         cx,
-                    )),
+                    ))
+                    .child(self.setting_switch(
+                        "spellcheck",
+                        Preference::Spellcheck,
+                        layout.spellcheck,
+                        cx,
+                    ))
+                    .when(layout.spellcheck, |group| {
+                        let missing = self.missing_spellcheck_download();
+                        let downloading = self.spellcheck_downloading.clone();
+                        let download_error = self.spellcheck_download_error.clone();
+                        let for_vault = self.vault_spellcheck_language.is_some();
+                        group
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(Preference::SpellcheckLanguage.label())
+                                    .child(
+                                        div()
+                                            .w(px(224.))
+                                            .min_w_0()
+                                            .child(self.settings_trigger(
+                                                Preference::SpellcheckLanguage,
+                                                cx,
+                                            )),
+                                    ),
+                            )
+                            .when(self.vault.is_some(), |group| {
+                                group.child(
+                                    row()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(Preference::VaultSpellcheckLanguage.label())
+                                        .child(
+                                            div()
+                                                .w(px(224.))
+                                                .min_w_0()
+                                                .child(self.settings_trigger(
+                                                    Preference::VaultSpellcheckLanguage,
+                                                    cx,
+                                                )),
+                                        ),
+                                )
+                            })
+                            .when_some(downloading, |group, code| {
+                                group.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(colors.fg_muted)
+                                        .child(format!(
+                                            "Downloading {} dictionary…",
+                                            crate::spellcheck::language_label(&code)
+                                        )),
+                                )
+                            })
+                            .when_some(download_error, |group, error| {
+                                group.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(colors.danger)
+                                        .child(error),
+                                )
+                            })
+                            .when(self.spellcheck_downloading.is_none(), |group| {
+                                if let Some(entry) = missing {
+                                    let code = entry.code;
+                                    let label = format!(
+                                        "Download {} dictionary",
+                                        crate::spellcheck::language_label(code)
+                                    );
+                                    group.child(
+                                        Button::new("download-missing-dictionary", label)
+                                            .icon(IconName::Download)
+                                            .size(ControlSize::Sm)
+                                            .variant(ButtonVariant::Subtle)
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                view.download_and_select_dictionary(
+                                                    code, for_vault, cx,
+                                                );
+                                            })),
+                                    )
+                                } else if self.dictionaries.is_empty() {
+                                    group.child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(colors.fg_muted)
+                                            .child(
+                                                "Pick a language above to download a Hunspell dictionary, or drop .aff and .dic files into your dictionaries folder.",
+                                            ),
+                                    )
+                                } else {
+                                    group
+                                }
+                            })
+                    }),
             )
             .when(self.platform().import_templates, |settings| {
                 settings.child(column().gap_2()

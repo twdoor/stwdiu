@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use gpui_mobile::{android::jni as platform, packages::file_selector};
 use jni::objects::JValue;
 use serde_json::{Value, json};
-use twome::mobile_storage::{FolderItem, VaultProvider};
+use stwdiu::mobile_storage::{FolderItem, VaultProvider};
 
 static HARDWARE_KEYBOARD: AtomicBool = AtomicBool::new(false);
 static KEYBOARD_CHANGE: Mutex<(u64, Option<Waker>)> = Mutex::new((0, None));
@@ -91,6 +91,14 @@ pub unsafe extern "C" fn Java_org_twdoor_twome_TwomeActivity_nativeHardwareKeybo
 pub struct AndroidFolders;
 
 fn request(args: Value) -> Result<Value> {
+    activity_request(args, false)
+}
+
+fn update_request(args: Value) -> Result<Value> {
+    activity_request(args, true)
+}
+
+fn activity_request(args: Value, update: bool) -> Result<Value> {
     let reply = platform::with_env(|env| {
         let activity = platform::activity(env)?;
         let payload = env
@@ -99,7 +107,11 @@ fn request(args: Value) -> Result<Value> {
         let result = env
             .call_method(
                 &activity,
-                jni::jni_str!("vaultRequest"),
+                if update {
+                    jni::jni_str!("updateRequest")
+                } else {
+                    jni::jni_str!("vaultRequest")
+                },
                 jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
                 &[JValue::Object(&payload)],
             )
@@ -117,11 +129,38 @@ fn request(args: Value) -> Result<Value> {
     }
     Ok(reply
         .get_mut("value")
-        .context("Missing folder response")?
+        .context("Missing activity response")?
         .take())
 }
 
 impl VaultProvider for AndroidFolders {
+    fn open_release(&self, url: &str) -> Result<()> {
+        update_request(json!({"op":"release","url":url}))?;
+        Ok(())
+    }
+
+    fn http_get(&self, url: &str, max_bytes: usize) -> Result<Vec<u8>> {
+        let response = update_request(json!({"op":"httpGet","url":url,"maxBytes":max_bytes}))?;
+        Ok(serde_json::from_value::<String>(response)?.into_bytes())
+    }
+
+    fn request_install_permission(&self) -> Result<bool> {
+        Ok(serde_json::from_value(update_request(
+            json!({"op":"permission"}),
+        )?)?)
+    }
+
+    fn download_file(&self, url: &str, destination: &Path, max_bytes: usize) -> Result<String> {
+        Ok(serde_json::from_value(update_request(json!({
+            "op":"downloadFile","url":url,"destination":destination,"maxBytes":max_bytes
+        }))?)?)
+    }
+
+    fn install_apk(&self, apk: &Path, version: &str) -> Result<()> {
+        update_request(json!({"op":"installApk","apk":apk,"version":version}))?;
+        Ok(())
+    }
+
     fn check_access(&self, tree: &str) -> Result<()> {
         request(json!({"op":"access", "tree":tree}))?;
         Ok(())
@@ -154,6 +193,11 @@ impl VaultProvider for AndroidFolders {
 
     fn create_image(&self, tree: &str, path: &Path, source: &Path) -> Result<()> {
         request(json!({"op":"createImage","tree":tree,"path":path,"cache":source}))?;
+        Ok(())
+    }
+
+    fn export_file(&self, tree: &str, path: &Path, source: &Path, mime: &str) -> Result<()> {
+        request(json!({"op":"exportFile","tree":tree,"path":path,"cache":source,"mime":mime}))?;
         Ok(())
     }
 

@@ -26,14 +26,14 @@ fn android_main(app: AndroidApp) {
         .with_assets(ely_core::Assets)
         .run(move |cx| {
             if let Err(error) = ely_core::init(cx) {
-                log::error!("Start Twome: {error:#}");
+                log::error!("Start Stwdiu: {error:#}");
                 cx.quit();
                 return;
             }
             if let Err(error) = cx.open_window(WindowOptions::default(), move |window, cx| {
                 let mut seen = storage::hardware_keyboard_epoch();
                 let workspace = cx.new(|cx| {
-                    twome::Workspace::mobile(
+                    stwdiu::Workspace::mobile(
                         files,
                         std::sync::Arc::new(storage::AndroidFolders),
                         window,
@@ -55,7 +55,7 @@ fn android_main(app: AndroidApp) {
                 .detach();
                 workspace
             }) {
-                log::error!("Open Twome: {error:#}");
+                log::error!("Open Stwdiu: {error:#}");
                 cx.quit();
             }
         });

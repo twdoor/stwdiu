@@ -101,6 +101,11 @@ public final class TwomeActivity extends GpuiInputActivity {
         return vault.handle(getContentResolver(), request);
     }
 
+    // Called on a GPUI worker to check, download, verify, and prompt Android APK updates.
+    public String updateRequest(String request) {
+        return AppUpdater.handle(this, request);
+    }
+
     // Recovers a folder pick if Android killed the process while the system picker was open.
     public String takePendingTreePick() {
         String[] pending = GpuiPickerActivity.getPendingResult(this);
@@ -109,7 +114,7 @@ public final class TwomeActivity extends GpuiInputActivity {
         return uri != null && uri.contains("/tree/") ? uri : null;
     }
 
-    // Keep Android's status and navigation bars in sync with Twome's active light/dark theme.
+    // Keep Android's status and navigation bars in sync with Stwdiu's active light/dark theme.
     @SuppressWarnings("deprecation")
     public void setSystemBars(boolean lightBars, int argb) {
         runOnUiThread(() -> {

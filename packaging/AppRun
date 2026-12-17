@@ -1,4 +1,15 @@
 #!/bin/sh
 set -eu
 appdir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-exec "$appdir/usr/bin/twome" "$@"
+# Twome 0.7 verifies both the download name and its version prefix.
+APPIMAGE=${APPIMAGE:-}
+case "${APPIMAGE##*/}" in
+    Twome-x86_64.AppImage|Twome-aarch64.AppImage)
+        if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+            version=$("$appdir/usr/bin/stwdiu" --version)
+            echo "twome ${version#stwdiu }"
+            exit 0
+        fi
+        ;;
+esac
+exec "$appdir/usr/bin/stwdiu" "$@"

@@ -120,7 +120,10 @@ final class VaultDocuments {
                 }
             }
         }
-        boolean create = op.equals("create") || op.equals("mkdir") || op.equals("createImage");
+        boolean create = op.equals("create")
+                || op.equals("mkdir")
+                || op.equals("createImage")
+                || op.equals("exportFile");
         Uri parent = current;
         for (int i = 0; i < parts.length - (create ? 1 : 0); i++) {
             parent = current;
@@ -177,6 +180,30 @@ final class VaultDocuments {
                 }
                 listed.remove(path);
                 return true;
+            case "exportFile": {
+                String name = parts[parts.length - 1];
+                Uri existing = child(resolver, tree, current, name);
+                if (existing != null) {
+                    DocumentsContract.deleteDocument(resolver, existing);
+                    listed.remove(path);
+                }
+                String mime = args.optString("mime", "application/octet-stream");
+                Uri created = DocumentsContract.createDocument(resolver, current, mime, name);
+                if (created == null) {
+                    throw new IOException("The provider could not create the exported file.");
+                }
+                try {
+                    File file = new File(args.getString("cache"));
+                    copyFromFileToUri(resolver, file, created);
+                    if (!Arrays.equals(digestFile(file), digestUri(resolver, created))) {
+                        throw new IOException("Could not verify the exported file.");
+                    }
+                    return true;
+                } catch (Exception error) {
+                    tryDelete(resolver, created);
+                    throw error;
+                }
+            }
             case "createImage":
             case "create": {
                 String name = parts[parts.length - 1];
@@ -436,7 +463,7 @@ final class VaultDocuments {
             while ((count = input.read(buffer)) != -1) {
                 total += count;
                 if (total > MAX_TEXT_BYTES) {
-                    throw new IOException("File is too large to open in Twome.");
+                    throw new IOException("File is too large to open in Stwdiu.");
                 }
                 output.write(buffer, 0, count);
             }

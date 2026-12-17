@@ -8,7 +8,9 @@ mod documents;
 mod drop_cap;
 mod edge_surface;
 mod editor;
+mod export_view;
 mod files;
+mod find;
 mod formatting;
 mod home;
 mod image_actions;
@@ -33,7 +35,7 @@ mod smooth_scroll;
 mod split_picker;
 mod template_view;
 mod tooltip;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod update_settings;
 mod view;
 mod visual_text;
@@ -86,6 +88,7 @@ enum Form {
     RelinkChapter(usize),
     AssignOutlineRow(usize),
     Commands,
+    VaultSearch,
     New(TemplateKey),
     NewWiki,
     NewCategory,
@@ -144,6 +147,7 @@ impl Form {
         matches!(
             self,
             Self::Commands
+                | Self::VaultSearch
                 | Self::PlaceDocument
                 | Self::Settings
                 | Self::Files
@@ -197,12 +201,13 @@ impl Form {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Page {
     #[default]
     Home,
     Document(PathBuf),
     Wiki(PathBuf),
+    Export(PathBuf),
 }
 
 struct LinkHover {
@@ -252,6 +257,7 @@ struct Pane {
     relation_open: [bool; 3],
     link_hover: Option<LinkHover>,
     hover_close: Option<Task<()>>,
+    export: Option<export_view::ExportState>,
 }
 
 impl Pane {
@@ -334,6 +340,19 @@ pub struct Workspace {
     _font_catalog: Task<()>,
     settings_picker: Option<settings_picker::SettingsPicker>,
     font_choices: Vec<ely_core::forms::Choice>,
+    dictionaries: Vec<crate::spellcheck::DictionaryInfo>,
+    spellchecker: Option<Rc<crate::spellcheck::Spellchecker>>,
+    spellcheck_loaded_lang: Option<String>,
+    spellcheck_wiki_rev: Option<Rc<()>>,
+    vault_spellcheck_language: Option<String>,
+    spellcheck_downloading: Option<String>,
+    spellcheck_download_error: Option<String>,
+    _spellcheck_task: Task<()>,
+    _spellcheck_download_task: Option<Task<()>>,
+    find_bar: Option<find::FindBar>,
+    vault_search: find::VaultSearchState,
+    export_fonts: Option<std::sync::Arc<crate::export::FontCatalog>>,
+    _export_font_task: Option<Task<()>>,
     focus: FocusHandle,
     form_input: Entity<TextInput>,
     creation_fields: CreationFields,
@@ -352,7 +371,7 @@ pub struct Workspace {
     chapter_ghost_bounds: Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     image_preview: Option<Entity<image_actions::ImageViewer>>,
     pending_image_edit: Option<image_actions::InlineImage>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     updates: update_settings::Updates,
     _subscriptions: Vec<Subscription>,
 }
@@ -440,7 +459,7 @@ impl Workspace {
         cx.bind_keys([KeyBinding::new(
             "enter",
             NoAction,
-            Some("TwomeManuscript > ElyInput"),
+            Some("StwdiuManuscript > ElyInput"),
         )]);
         let weak_keys = cx.weak_entity();
         let owner = window.window_handle();
@@ -533,12 +552,77 @@ impl Workspace {
             }
         });
 
+        let vault_spellcheck_language = vault
+            .as_ref()
+            .and_then(|v| crate::spellcheck::load_vault_language(&v.root));
+        let spell_config_dir = config_dir.clone();
+        let spell_enabled = appearance.layout.spellcheck;
+        let spell_pref = vault_spellcheck_language
+            .clone()
+            .unwrap_or_else(|| appearance.layout.spellcheck_language.clone());
+        let spell_initial_vault = vault.as_ref().map(|v| {
+            let (wiki_words, wiki_cased) = crate::spellcheck::extract_wiki_terms(v);
+            (v.root.clone(), wiki_words, wiki_cased)
+        });
+        let spellcheck_task = cx.spawn(async move |view, cx| {
+            let discovered = cx
+                .background_executor()
+                .spawn(async move {
+                    let vault_root = spell_initial_vault
+                        .as_ref()
+                        .map(|(root, _, _)| root.as_path());
+                    let dicts =
+                        crate::spellcheck::discover_dictionaries(&spell_config_dir, vault_root);
+                    let loaded = if spell_enabled
+                        && let Some(info) =
+                            crate::spellcheck::select_dictionary(&dicts, &spell_pref)
+                    {
+                        let personal = crate::spellcheck::load_word_list(
+                            &crate::spellcheck::personal_dictionary_path(&spell_config_dir),
+                        );
+                        let (vault_custom, wiki_words, wiki_cased) =
+                            if let Some((root, wiki_words, wiki_cased)) = spell_initial_vault {
+                                let vault_custom = crate::spellcheck::load_word_list(
+                                    &crate::spellcheck::vault_dictionary_path(&root),
+                                );
+                                (vault_custom, wiki_words, wiki_cased)
+                            } else {
+                                (Default::default(), Default::default(), Vec::new())
+                            };
+                        crate::spellcheck::Spellchecker::load(
+                            info,
+                            personal,
+                            vault_custom,
+                            wiki_words,
+                            wiki_cased,
+                        )
+                        .ok()
+                    } else {
+                        None
+                    };
+                    (dicts, loaded)
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                let (dicts, loaded) = discovered;
+                view.dictionaries = dicts;
+                if let Some(checker) = loaded {
+                    view.spellcheck_loaded_lang = Some(checker.language.clone());
+                    view.spellchecker = Some(Rc::new(checker));
+                    view.spellcheck_wiki_rev =
+                        view.vault.as_ref().map(|v| v.reference_revision.clone());
+                    view.sync_spellcheck_vault_words();
+                }
+                cx.notify();
+            });
+        });
+
         let workspace = cx.entity();
         let manuscript_surfaces = std::array::from_fn(|slot| {
             cx.new(|cx| documents::ManuscriptSurface::new(&workspace, slot, cx))
         });
         let panel_frames = std::array::from_fn(|_| cx.new(|_| manuscript_panel::PanelFrame));
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let updates = update_settings::Updates::new(&config_dir);
         let fonts = cx.text_system().all_font_names();
         let interface_font = [
@@ -586,6 +670,19 @@ impl Workspace {
             _font_catalog: font_catalog,
             settings_picker: None,
             font_choices: Vec::new(),
+            dictionaries: Vec::new(),
+            spellchecker: None,
+            spellcheck_loaded_lang: None,
+            spellcheck_wiki_rev: None,
+            vault_spellcheck_language,
+            spellcheck_downloading: None,
+            spellcheck_download_error: None,
+            _spellcheck_task: spellcheck_task,
+            _spellcheck_download_task: None,
+            find_bar: None,
+            vault_search: find::VaultSearchState::default(),
+            export_fonts: None,
+            _export_font_task: None,
             focus,
             form_input,
             form_subscription: None,
@@ -604,7 +701,7 @@ impl Workspace {
             chapter_ghost_bounds: Default::default(),
             image_preview: None,
             pending_image_edit: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             updates,
             _subscriptions: subscriptions,
         }
@@ -617,8 +714,32 @@ impl Workspace {
                     cx.notify();
                 }
                 if appearance != self.appearance {
+                    let spell_changed = appearance.layout.spellcheck
+                        != self.appearance.layout.spellcheck
+                        || appearance.layout.spellcheck_language
+                            != self.appearance.layout.spellcheck_language;
+                    let typewriter_changed =
+                        appearance.layout.typewriter_mode != self.appearance.layout.typewriter_mode;
                     appearance.apply(Some(&self.appearance), cx);
                     self.appearance = appearance;
+                    if spell_changed {
+                        self.reload_spellchecker(cx);
+                    }
+                    if typewriter_changed {
+                        if self.appearance.layout.typewriter_mode {
+                            for pane in &self.panes {
+                                if let Some(editor) = pane.editor() {
+                                    editor
+                                        .reveal
+                                        .set(Some(markdown_view::CaretReveal::Center));
+                                }
+                            }
+                        } else {
+                            for pane in &self.panes {
+                                pane.writing_padding.set((gpui::px(0.), gpui::px(0.)));
+                            }
+                        }
+                    }
                     self.sync_mobile_system_bars(cx);
                     cx.notify();
                 }
@@ -630,6 +751,299 @@ impl Workspace {
                     cx.notify();
                 }
             }
+        }
+    }
+
+    pub(super) fn active_spellchecker(&self) -> Option<Rc<crate::spellcheck::Spellchecker>> {
+        self.appearance
+            .layout
+            .spellcheck
+            .then(|| self.spellchecker.clone())
+            .flatten()
+    }
+
+    pub(super) fn effective_spellcheck_language(&self) -> &str {
+        self.vault_spellcheck_language
+            .as_deref()
+            .unwrap_or(&self.appearance.layout.spellcheck_language)
+    }
+
+    pub(super) fn spellcheck_language_display(&self) -> String {
+        let pref = self.appearance.layout.spellcheck_language.as_str();
+        if pref.is_empty() || pref.eq_ignore_ascii_case("auto") {
+            if let Some(selected) = crate::spellcheck::select_dictionary(&self.dictionaries, "auto")
+            {
+                format!("Auto ({})", selected.label)
+            } else {
+                "Auto".to_owned()
+            }
+        } else {
+            self.dictionaries
+                .iter()
+                .find(|dict| dict.code.eq_ignore_ascii_case(pref))
+                .map(|dict| dict.label.clone())
+                .unwrap_or_else(|| crate::spellcheck::language_label(pref))
+        }
+    }
+
+    pub(super) fn vault_spellcheck_language_display(&self) -> String {
+        match &self.vault_spellcheck_language {
+            Some(code) => self
+                .dictionaries
+                .iter()
+                .find(|dict| dict.code.eq_ignore_ascii_case(code))
+                .map(|dict| dict.label.clone())
+                .unwrap_or_else(|| crate::spellcheck::language_label(code)),
+            None => format!("Use default ({})", self.spellcheck_language_display()),
+        }
+    }
+
+    pub(super) fn missing_spellcheck_download(
+        &self,
+    ) -> Option<&'static crate::spellcheck::DownloadableDictionary> {
+        let pref = self.effective_spellcheck_language();
+        if pref.is_empty() || pref.eq_ignore_ascii_case("auto") {
+            return None;
+        }
+        let installed = self
+            .dictionaries
+            .iter()
+            .any(|dict| dict.code.eq_ignore_ascii_case(pref));
+        if installed {
+            return None;
+        }
+        crate::spellcheck::downloadable_dictionary(pref)
+    }
+
+    pub(super) fn set_vault_spellcheck_language(
+        &mut self,
+        code: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.vault.as_ref().map(|v| v.root.clone()) else {
+            return;
+        };
+        let normalized = code
+            .map(str::trim)
+            .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("default"))
+            .map(ToOwned::to_owned);
+        match crate::spellcheck::save_vault_language(&root, normalized.as_deref()) {
+            Ok(()) => {
+                self.vault_spellcheck_language = normalized;
+                self.reload_spellchecker(cx);
+                cx.notify();
+            }
+            Err(error) => self.set_status(error, cx),
+        }
+    }
+
+    pub(super) fn download_and_select_dictionary(
+        &mut self,
+        code: &str,
+        for_vault: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = crate::spellcheck::downloadable_dictionary(code) else {
+            return;
+        };
+        self.spellcheck_downloading = Some(entry.code.to_owned());
+        self.spellcheck_download_error = None;
+        let config_dir = self.config_dir.clone();
+        let vault_root = self.vault.as_ref().map(|v| v.root.clone());
+        let code = entry.code.to_owned();
+        self._spellcheck_download_task = Some(cx.spawn(async move |view, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::spellcheck::download_dictionary(&config_dir, entry)?;
+                    Ok::<_, anyhow::Error>(crate::spellcheck::discover_dictionaries(
+                        &config_dir,
+                        vault_root.as_deref(),
+                    ))
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.spellcheck_downloading = None;
+                match outcome {
+                    Ok(dicts) => {
+                        view.dictionaries = dicts;
+                        view.spellcheck_download_error = None;
+                        view.spellcheck_loaded_lang = None;
+                        if for_vault {
+                            view.set_vault_spellcheck_language(Some(&code), cx);
+                        } else {
+                            view.save_preference(
+                                config::Preference::SpellcheckLanguage,
+                                &code,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        view.spellcheck_download_error = Some(format!("{error:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn sync_spellcheck_vault_words(&mut self) {
+        let Some(checker) = &self.spellchecker else {
+            return;
+        };
+        let current_rev = self.vault.as_ref().map(|vault| vault.reference_revision.clone());
+        let unchanged = match (&self.spellcheck_wiki_rev, &current_rev) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        let (vault_custom, wiki_words, wiki_cased) = if let Some(vault) = &self.vault {
+            let vault_custom = crate::spellcheck::load_word_list(
+                &crate::spellcheck::vault_dictionary_path(&vault.root),
+            );
+            let (wiki_words, wiki_cased) = crate::spellcheck::extract_wiki_terms(vault);
+            (vault_custom, wiki_words, wiki_cased)
+        } else {
+            (Default::default(), Default::default(), Vec::new())
+        };
+        self.spellchecker = Some(Rc::new(checker.with_vault_words(
+            vault_custom,
+            wiki_words,
+            wiki_cased,
+        )));
+        self.spellcheck_wiki_rev = current_rev;
+    }
+
+    pub(super) fn reload_spellchecker(&mut self, cx: &mut Context<Self>) {
+        if !self.appearance.layout.spellcheck {
+            return;
+        }
+        let pref = self.effective_spellcheck_language().to_owned();
+        let config_dir = self.config_dir.clone();
+        let vault_data = self.vault.as_ref().map(|vault| {
+            let (wiki_words, wiki_cased) = crate::spellcheck::extract_wiki_terms(vault);
+            (vault.root.clone(), wiki_words, wiki_cased)
+        });
+        let loaded_lang = self.spellcheck_loaded_lang.clone();
+        let has_checker = self.spellchecker.is_some();
+        self._spellcheck_task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let vault_root = vault_data.as_ref().map(|(root, _, _)| root.as_path());
+                    let dicts = crate::spellcheck::discover_dictionaries(&config_dir, vault_root);
+                    let selected = crate::spellcheck::select_dictionary(&dicts, &pref);
+                    if let Some(info) = selected
+                        && has_checker
+                        && loaded_lang.as_deref() == Some(info.code.as_str())
+                        && vault_root.is_none_or(|root| !info.dic.starts_with(root))
+                    {
+                        return (dicts, None, true);
+                    }
+                    let loaded = selected.and_then(|info| {
+                        let personal = crate::spellcheck::load_word_list(
+                            &crate::spellcheck::personal_dictionary_path(&config_dir),
+                        );
+                        let (vault_custom, wiki_words, wiki_cased) =
+                            if let Some((root, wiki_words, wiki_cased)) = vault_data {
+                                let vault_custom = crate::spellcheck::load_word_list(
+                                    &crate::spellcheck::vault_dictionary_path(&root),
+                                );
+                                (vault_custom, wiki_words, wiki_cased)
+                            } else {
+                                (Default::default(), Default::default(), Vec::new())
+                            };
+                        crate::spellcheck::Spellchecker::load(
+                            info,
+                            personal,
+                            vault_custom,
+                            wiki_words,
+                            wiki_cased,
+                        )
+                        .ok()
+                    });
+                    (dicts, loaded, false)
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                let (dicts, loaded, keep_existing) = result;
+                view.dictionaries = dicts;
+                if keep_existing {
+                    view.sync_spellcheck_vault_words();
+                } else if let Some(checker) = loaded {
+                    view.spellcheck_loaded_lang = Some(checker.language.clone());
+                    view.spellchecker = Some(Rc::new(checker));
+                    view.spellcheck_wiki_rev =
+                        view.vault.as_ref().map(|v| v.reference_revision.clone());
+                    view.sync_spellcheck_vault_words();
+                } else {
+                    view.spellcheck_loaded_lang = None;
+                    view.spellchecker = None;
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub(super) fn toggle_spellcheck(&mut self, cx: &mut Context<Self>) {
+        let next = !self.appearance.layout.spellcheck;
+        self.save_preference(config::Preference::Spellcheck, &next.to_string(), cx);
+    }
+
+    pub(super) fn toggle_typewriter_mode(&mut self, cx: &mut Context<Self>) {
+        let next = !self.appearance.layout.typewriter_mode;
+        self.save_preference(config::Preference::TypewriterMode, &next.to_string(), cx);
+    }
+
+    pub(super) fn toggle_focus_mode(&mut self, cx: &mut Context<Self>) {
+        let next = !self.appearance.layout.focus_mode;
+        self.save_preference(config::Preference::FocusMode, &next.to_string(), cx);
+    }
+
+    pub(super) fn toggle_smart_typography(&mut self, cx: &mut Context<Self>) {
+        let next = !self.appearance.layout.smart_typography;
+        self.save_preference(config::Preference::SmartTypography, &next.to_string(), cx);
+    }
+
+    fn caret_reveal_mode(&self) -> markdown_view::CaretReveal {
+        if self.appearance.layout.typewriter_mode {
+            markdown_view::CaretReveal::Center
+        } else {
+            markdown_view::CaretReveal::KeepVisible
+        }
+    }
+
+    pub(super) fn add_word_to_vault_dictionary(&mut self, word: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.vault.as_ref().map(|v| v.root.clone()) else {
+            return;
+        };
+        let path = crate::spellcheck::vault_dictionary_path(&root);
+        match crate::spellcheck::append_word_to_list(&path, word) {
+            Ok(_) => {
+                if let Some(checker) = &self.spellchecker {
+                    self.spellchecker = Some(Rc::new(checker.with_vault_word(word)));
+                }
+                cx.notify();
+            }
+            Err(error) => self.set_status(error, cx),
+        }
+    }
+
+    pub(super) fn add_word_to_personal_dictionary(&mut self, word: &str, cx: &mut Context<Self>) {
+        let path = crate::spellcheck::personal_dictionary_path(&self.config_dir);
+        match crate::spellcheck::append_word_to_list(&path, word) {
+            Ok(_) => {
+                if let Some(checker) = &self.spellchecker {
+                    self.spellchecker = Some(Rc::new(checker.with_personal_word(word)));
+                }
+                cx.notify();
+            }
+            Err(error) => self.set_status(error, cx),
         }
     }
 
@@ -751,6 +1165,9 @@ impl Workspace {
             }
             self.publish_mobile_history(None, cx);
             self.vault = None;
+            self.vault_spellcheck_language = None;
+            self.spellcheck_wiki_rev = None;
+            self.reload_spellchecker(cx);
             self.reset_vault_view(window, cx);
         }
     }
@@ -762,6 +1179,7 @@ impl Workspace {
         self.split = false;
         self.split_fraction = 0.5;
         self.split_resize = None;
+        self.find_bar = None;
         self.panes = std::array::from_fn(|_| Pane::default());
         for input in &self.wiki_search {
             input.update(cx, |input, cx| input.set_text("", cx));
@@ -790,7 +1208,10 @@ impl Workspace {
             self.save_vault_session();
         }
         self.status = skipped_files(&vault);
+        self.vault_spellcheck_language = crate::spellcheck::load_vault_language(&vault.root);
         self.vault = Some(vault);
+        self.spellcheck_wiki_rev = None;
+        self.reload_spellchecker(cx);
         self.reset_vault_view(window, cx);
         self.session
             .visit(self.vault.as_ref().unwrap().root.clone(), None);
@@ -866,7 +1287,11 @@ impl Workspace {
         match Vault::open(&vault.root) {
             Ok(vault) => {
                 self.status = skipped_files(&vault);
+                self.vault_spellcheck_language =
+                    crate::spellcheck::load_vault_language(&vault.root);
                 self.vault = Some(vault);
+                self.spellcheck_wiki_rev = None;
+                self.reload_spellchecker(cx);
                 self.refresh_vault_session();
                 let active = self.active;
                 self.close_form(window, cx);
@@ -1137,23 +1562,37 @@ impl Workspace {
     ) {
         let cursor_changed = self.remember_cursor(slot, cx);
         let Some(vault) = &self.vault else { return };
-        let document = match &page {
-            Page::Document(path) if vault.entries.contains_key(path) => Some(path.clone()),
+        let (document, export_target) = match &page {
+            Page::Document(path) if vault.entries.contains_key(path) => (Some(path.clone()), None),
             Page::Document(_) => {
                 page = Page::Home;
-                None
+                (None, None)
             }
             Page::Wiki(path) if !vault.wiki_folders.contains(path) => {
                 page = Page::Home;
-                None
+                (None, None)
             }
-            _ => None,
+            Page::Export(path) if vault.entries.contains_key(path) => (None, Some(path.clone())),
+            Page::Export(_) => {
+                page = Page::Home;
+                (None, None)
+            }
+            _ => (None, None),
         };
         let pane = &mut self.panes[slot];
-        if pane.page != page {
+        let changed_page = pane.page != page;
+        if changed_page {
             pane.markdown = Default::default();
+            pane.export = None;
         }
         pane.page = page;
+        if changed_page && let Some(bar) = &mut self.find_bar && bar.slot == slot {
+            if pane.document().is_none() {
+                self.find_bar = None;
+            } else {
+                bar.current = 0;
+            }
+        }
         pane.picker = None;
         pane.manuscript_panel = Default::default();
         pane.links_reveal = Default::default();
@@ -1188,6 +1627,12 @@ impl Workspace {
             }
             self.remember(Some(path.clone()));
             self.resume_document(slot, &path, window, cx);
+        } else if let Some(path) = export_target {
+            if cursor_changed {
+                self.save_session();
+            }
+            self.prepare_export_state(slot, path, window, cx);
+            window.focus(&self.focus, cx);
         } else if cursor_changed {
             self.save_session();
         }
@@ -1359,6 +1804,10 @@ impl Workspace {
                     "Search commands"
                 }
             }
+            Form::VaultSearch => {
+                self.vault_search.reset();
+                "Search text across vault"
+            }
             Form::Attach(_) | Form::LinkOutline | Form::InsertLink | Form::RelinkChapter(_) => {
                 self.search_panel.reset();
                 "Search by title or path"
@@ -1503,6 +1952,10 @@ impl Workspace {
                     && *event == InputEvent::Changed
                 {
                     view.search_panel.reset();
+                } else if view.form.is_some_and(|(_, form)| form == Form::VaultSearch)
+                    && *event == InputEvent::Changed
+                {
+                    view.vault_search.reset();
                 } else if view.settings_tab == settings::Tab::Shortcuts
                     && *event == InputEvent::Changed
                 {
@@ -1597,6 +2050,7 @@ impl Workspace {
         }
         match form {
             Form::Commands => self.run_selected_command(slot, false, window, cx),
+            Form::VaultSearch => self.open_selected_vault_hit(slot, false, window, cx),
             Form::Settings
             | Form::PlaceDocument
             | Form::Contents
@@ -1857,6 +2311,19 @@ impl Workspace {
         if self.intercept_shortcut(key, window, cx) {
             return true;
         }
+        if self.form.is_none() && self.find_bar_key(key, window, cx) {
+            return true;
+        }
+        if let Some((slot, Form::VaultSearch)) = self.form {
+            return self.vault_search_key(slot, key, window, cx);
+        }
+        if self.form.is_none()
+            && self.context_menu.is_none()
+            && matches!(self.panes[self.active].page, Page::Export(_))
+            && self.export_page_key(self.active, key, window, cx)
+        {
+            return true;
+        }
         if let Some((slot, form)) = self.form
             && (form == Form::Commands || form.picks_document())
             && self.chapter_form().is_none()
@@ -1998,7 +2465,7 @@ impl Workspace {
         let folder = match &self.panes[slot].page {
             Page::Wiki(folder) => folder,
             Page::Document(path) => path.parent()?,
-            Page::Home => self.mobile_wiki_directory()?,
+            Page::Home | Page::Export(_) => self.mobile_wiki_directory()?,
         };
         Some((folder, wiki_root(folder)?))
     }

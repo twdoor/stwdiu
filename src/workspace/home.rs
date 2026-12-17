@@ -655,7 +655,7 @@ impl Workspace {
                     format!("{} {label}", format_count(count as u64)),
                 )
             }
-            Page::Home => unreachable!(),
+            Page::Home | Page::Export(_) => unreachable!(),
         };
         let id = format!("home-card/{}", crate::vault::portable_path(path));
         let target = page.clone();
@@ -683,7 +683,7 @@ impl Workspace {
                     let actions = match &context_target {
                         Page::Document(path) => view.document_context_actions(slot, path),
                         Page::Wiki(folder) => Self::wiki_context_actions(slot, folder),
-                        Page::Home => return,
+                        Page::Home | Page::Export(_) => return,
                     };
                     view.show_context_actions(event, window, actions, cx);
                 }),

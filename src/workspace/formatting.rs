@@ -128,7 +128,7 @@ impl Markdown {
                 result.marks.push(Mark::new(span, width));
             }
         }
-        // Highlight is a Twome extension, outside CommonMark's emphasis rules.
+        // Highlight is a Stwdiu extension, outside CommonMark's emphasis rules.
         if marker == "==" {
             let start = text[..selection.start].rfind('\n').map_or(0, |i| i + 1);
             let end = text[selection.end..]

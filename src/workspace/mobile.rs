@@ -49,6 +49,7 @@ enum Destination {
     Chapter(PathBuf),
     Edit,
     Links,
+    Export,
 }
 
 struct OtherPage {
@@ -82,7 +83,7 @@ struct ChapterPosition {
 pub(super) struct Mobile {
     files: PathBuf,
     window: AnyWindowHandle,
-    provider: Arc<dyn VaultProvider>,
+    pub(super) provider: Arc<dyn VaultProvider>,
     sessions: mobile_storage::Sessions,
     pub(super) library: Library,
     pub(super) viewport: Size<Pixels>,
@@ -93,6 +94,7 @@ pub(super) struct Mobile {
     index_check: Option<Arc<AtomicBool>>,
     cancel_scan: Option<Arc<AtomicBool>>,
     pub(super) links_open: bool,
+    pub(super) export_open: bool,
     edit_tools: bool,
     pub(super) library_scroll: ScrollHandle,
     pub(in crate::workspace) last_scroll_doc: Option<PathBuf>,
@@ -153,6 +155,7 @@ impl Workspace {
             index_check: None,
             cancel_scan: None,
             links_open: false,
+            export_open: false,
             edit_tools: false,
             library_scroll: ScrollHandle::new(),
             last_scroll_doc: None,
@@ -171,6 +174,8 @@ impl Workspace {
             after_save: None,
             sync_error: None,
         });
+        #[cfg(any(target_os = "linux", all(target_os = "android", target_arch = "aarch64")))]
+        workspace.check_for_update(cx);
         workspace.tools.amount = 1.;
         workspace.sync_mobile_system_bars(cx);
         if let Ok(Some((tree, name))) = workspace.phone().provider.take_pending_pick() {
@@ -1014,6 +1019,7 @@ impl Workspace {
             }
             Destination::Form(form) => return self.mobile_panel(Some(form), window, cx),
             Destination::Links => return self.mobile_panel(None, window, cx),
+            Destination::Export => return self.open_mobile_export(window, cx),
             Destination::Library => return self.show_mobile_library(window, cx),
             Destination::Home => return self.show_mobile_home(id, window, cx),
             Destination::Edit => {
@@ -1184,6 +1190,9 @@ impl Workspace {
             }
             return;
         }
+        if self.close_find_bar(window, cx) {
+            return;
+        }
         if self.sidebar.drawer || self.panes[1].picker.is_some() {
             self.sidebar.drawer = false;
             self.panes[1].picker = None;
@@ -1192,6 +1201,13 @@ impl Workspace {
         }
         if self.panes[0].panel == Some(super::documents::SidePanel::Chapters) {
             return self.close_chapters(0, window, cx);
+        }
+        if self.phone().export_open {
+            self.phone_mut().export_open = false;
+            self.panes[0].export = None;
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
         }
         if self.phone().links_open || self.phone().forgetting.is_some() {
             self.phone_mut().links_open = false;
@@ -1215,6 +1231,52 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    pub(in crate::workspace) fn open_mobile_vault_hit(
+        &mut self,
+        path: PathBuf,
+        caret: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_mobile(Destination::Follow(path, Some(caret)), window, cx);
+    }
+
+    pub(super) fn open_mobile_export(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.panes[0].document().map(PathBuf::from) else {
+            return;
+        };
+        self.close_form(window, cx);
+        self.find_bar = None;
+        self.phone_mut().links_open = false;
+        self.phone_mut().export_open = true;
+        self.prepare_export_state(0, path, window, cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn mobile_export_target(
+        &self,
+    ) -> Option<(
+        Option<(Arc<dyn VaultProvider>, String)>,
+        PathBuf,
+        PathBuf,
+    )> {
+        let phone = self.mobile.as_ref()?;
+        let id = phone.library.current.id()?;
+        let vault_root = self.vault.as_ref()?.root.clone();
+        let remote = if phone.library.is_local(id) {
+            None
+        } else {
+            let tree = phone.library.folder(id).ok()?.tree.clone();
+            Some((phone.provider.clone(), tree))
+        };
+        Some((remote, vault_root, phone.files.join("exports")))
     }
 
     fn finish_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {

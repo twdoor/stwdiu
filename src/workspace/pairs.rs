@@ -8,14 +8,16 @@ pub(super) struct Pairs {
     pending: Vec<Pair>,
     previous: String,
     edits: u64,
+    suppress_smart_change: bool,
 }
 
 #[derive(Clone, Copy)]
 struct Pair {
     open: usize,
     close: usize,
-    opener: u8,
-    closer: u8,
+    opener: char,
+    closer: char,
+    typed_closer: char,
     multiline: bool,
 }
 
@@ -63,7 +65,99 @@ impl Pairs {
         self.remember(field);
     }
 
-    pub(super) fn key(&mut self, key: &Keystroke, input: &Entity<TextInput>, cx: &mut App) -> bool {
+    /// Applies smart typography to short insertions committed outside `key()`
+    /// (for example, Android software keyboard / IME single-char or word commits).
+    pub(super) fn after_change(
+        &mut self,
+        input: &Entity<TextInput>,
+        smart_typography: bool,
+        cx: &mut App,
+    ) {
+        if self.suppress_smart_change {
+            self.suppress_smart_change = false;
+            return;
+        }
+        if !smart_typography {
+            return;
+        }
+        let field = input.read(cx);
+        let (_, composing) = field.edits();
+        if composing || !field.selection().is_empty() {
+            return;
+        }
+        let at = field.cursor();
+        let prev = field.edited_from();
+        if at <= prev.start || at - prev.start > 64 {
+            return;
+        }
+        let source = field.text();
+        let Some(inserted) = source.get(prev.start..at) else {
+            return;
+        };
+        if !inserted.contains(['-', '.', '"', '\'']) {
+            return;
+        }
+        // Single-character IME commit (standard soft-keyboard typing).
+        if at == prev.start + 1 {
+            let before_at = at - 1;
+            if escaped(source, before_at) || in_literal_context(source, before_at) {
+                return;
+            }
+            let ch = inserted.chars().next().unwrap();
+            let replacement: Option<(Range<usize>, &str)> = match ch {
+                '-' if should_em_dash(source, before_at) => Some((before_at - 1..at, "—")),
+                '.' if source[..before_at].ends_with("..") => Some((before_at - 2..at, "…")),
+                '"' => Some((
+                    before_at..at,
+                    if is_opening_quote(source, before_at) {
+                        "\u{201c}"
+                    } else {
+                        "\u{201d}"
+                    },
+                )),
+                '\'' => Some((
+                    before_at..at,
+                    if is_opening_quote(source, before_at) {
+                        "\u{2018}"
+                    } else {
+                        "\u{2019}"
+                    },
+                )),
+                _ => None,
+            };
+            if let Some((range, text)) = replacement {
+                let end = range.start + text.len();
+                self.suppress_smart_change = true;
+                self.replace(input, range, text, end..end, cx);
+                self.suppress_smart_change = false;
+            }
+            return;
+        }
+
+        // Multi-character IME word commit (e.g. Android Gboard swipe-typing `don't`).
+        if escaped(source, prev.start) || in_literal_context(source, prev.start) {
+            return;
+        }
+        let converted = convert_smart_slice(source, prev.start, at);
+        if converted != inserted {
+            let end = prev.start + converted.len();
+            self.suppress_smart_change = true;
+            self.replace(input, prev.start..at, &converted, end..end, cx);
+            self.suppress_smart_change = false;
+        }
+    }
+
+    pub(super) fn key(
+        &mut self,
+        key: &Keystroke,
+        input: &Entity<TextInput>,
+        auto_pairs: bool,
+        smart_typography: bool,
+        cx: &mut App,
+    ) -> bool {
+        if !auto_pairs && !smart_typography {
+            return false;
+        }
         let field = input.read(cx);
         if field.edits().1
             || key.modifiers.control
@@ -76,7 +170,9 @@ impl Pairs {
         let selection = field.selection();
         let source = field.text();
         let at = selection.start;
-        if key.key == "enter"
+
+        if auto_pairs
+            && key.key == "enter"
             && !key.modifiers.modified()
             && self.pending.iter().any(|pair| {
                 pair.multiline
@@ -88,23 +184,32 @@ impl Pairs {
             self.replace(input, selection, "\n", at + 1..at + 1, cx);
             return true;
         }
+
         let pending = selection
             .is_empty()
             .then(|| self.pending.iter().position(|pair| pair.close == at))
             .flatten();
-        let typed = key.key_char.as_deref().map(str::as_bytes);
+        let typed = single_char(key.key_char.as_deref());
 
-        if let Some(index) = pending {
+        if auto_pairs && let Some(index) = pending {
             let pair = self.pending[index];
+            let open_len = pair.opener.len_utf8();
+            let close_len = pair.closer.len_utf8();
             if !key.modifiers.modified() {
-                if key.key == "backspace" && pair.open + 1 == at {
-                    self.replace(input, pair.open..at + 1, "", pair.open..pair.open, cx);
+                if key.key == "backspace" && pair.open + open_len == at {
+                    self.replace(
+                        input,
+                        pair.open..at + close_len,
+                        "",
+                        pair.open..pair.open,
+                        cx,
+                    );
                     return true;
                 }
                 if key.key == "enter"
                     && let Some((indent, count)) = line_pair(source, pair)
                 {
-                    if matches!(pair.opener, b'*' | b'_') {
+                    if matches!(pair.opener, '*' | '_') {
                         self.replace(input, at..at + count, "", at..at, cx);
                         return false;
                     }
@@ -115,9 +220,9 @@ impl Pairs {
                     return true;
                 }
             }
-            if typed == Some(b" ")
-                && pair.opener == b'*'
-                && pair.open + 1 == at
+            if typed == Some(' ')
+                && pair.opener == '*'
+                && pair.open + open_len == at
                 && source[..pair.open]
                     .rsplit('\n')
                     .next()
@@ -125,69 +230,119 @@ impl Pairs {
                     .trim_matches([' ', '\t', '>'])
                     .is_empty()
             {
-                self.replace(input, at..at + 1, " ", at + 1..at + 1, cx);
+                self.replace(input, at..at + close_len, " ", at + 1..at + 1, cx);
                 return true;
             }
-            if typed == Some(&[pair.closer])
+            if typed.is_some_and(|ch| ch == pair.closer || ch == pair.typed_closer)
                 && !escaped(source, at)
-                && !(pair.open + 1 == at && repeatable(pair.opener))
+                && !(pair.open + open_len == at && repeatable(pair.opener))
             {
                 self.pending.remove(index);
                 self.remember(field);
-                input.update(cx, |input, cx| input.select(at + 1..at + 1, cx));
+                let next = at + close_len;
+                input.update(cx, |input, cx| input.select(next..next, cx));
                 return true;
             }
         }
 
-        let Some(&[opener]) = typed else {
+        let Some(typed_char) = typed else {
             return false;
         };
-        let closer = match opener {
-            b'(' => b')',
-            b'[' => b']',
-            b'{' => b'}',
-            b'\'' | b'"' | b'`' | b'$' | b'*' | b'_' | b'~' => opener,
+
+        // Smart typography conversions (outside code/math/links/comments and when not escaped).
+        if smart_typography && !escaped(source, at) && !in_literal_context(source, at) {
+            if typed_char == '-' && selection.is_empty() && should_em_dash(source, at) {
+                let start = at - 1;
+                let end = start + '—'.len_utf8();
+                self.replace(input, start..at, "—", end..end, cx);
+                return true;
+            }
+            if typed_char == '.' && selection.is_empty() && source[..at].ends_with("..") {
+                let start = at - 2;
+                let end = start + '…'.len_utf8();
+                self.replace(input, start..at, "…", end..end, cx);
+                return true;
+            }
+            if matches!(typed_char, '"' | '\'') {
+                let (open_q, close_q) = if typed_char == '"' {
+                    ('\u{201c}', '\u{201d}')
+                } else {
+                    ('\u{2018}', '\u{2019}')
+                };
+                if auto_pairs
+                    && (!selection.is_empty()
+                        || (can_open(source, at, typed_char, pending.is_some())
+                            && is_opening_quote(source, at)))
+                {
+                    self.insert_pair(input, selection, open_q, close_q, typed_char, cx);
+                    return true;
+                }
+                let ch = if selection.is_empty() && is_opening_quote(source, at) {
+                    open_q
+                } else {
+                    close_q
+                };
+                let mut buf = [0u8; 4];
+                let s = ch.encode_utf8(&mut buf);
+                let end = at + s.len();
+                self.replace(input, selection, s, end..end, cx);
+                return true;
+            }
+        }
+
+        if !auto_pairs {
+            return false;
+        }
+
+        let closer = match typed_char {
+            '(' => ')',
+            '[' => ']',
+            '{' => '}',
+            '\'' | '"' | '`' | '$' | '*' | '_' | '~' => typed_char,
             _ => return false,
         };
         if escaped(source, at)
-            || (selection.is_empty() && !can_open(source, at, opener, pending.is_some()))
+            || (selection.is_empty() && !can_open(source, at, typed_char, pending.is_some()))
         {
             return false;
         }
 
-        let selected = &source[selection.clone()];
-        let close = selection.end + 1;
+        self.insert_pair(input, selection, typed_char, closer, closer, cx);
+        true
+    }
+
+    fn insert_pair(
+        &mut self,
+        input: &Entity<TextInput>,
+        selection: Range<usize>,
+        opener: char,
+        closer: char,
+        typed_closer: char,
+        cx: &mut App,
+    ) {
+        let at = selection.start;
+        let open_len = opener.len_utf8();
+        let selected = input.read(cx).text()[selection.clone()].to_owned();
+        let close = selection.end + open_len;
         if selected.contains("\r\n") {
             // TextInput normalizes inserted line endings. Insert just the delimiters
             // around existing CRLF text so the selected content stays intact.
             let end = selection.end;
-            self.replace(
-                input,
-                end..end,
-                &char::from(closer).to_string(),
-                end..end,
-                cx,
-            );
-            self.replace(
-                input,
-                at..at,
-                &char::from(opener).to_string(),
-                at + 1..close,
-                cx,
-            );
+            self.replace(input, end..end, &closer.to_string(), end..end, cx);
+            self.replace(input, at..at, &opener.to_string(), at + open_len..close, cx);
         } else {
-            let replacement = format!("{}{selected}{}", char::from(opener), char::from(closer));
-            self.replace(input, selection, &replacement, at + 1..close, cx);
+            let replacement = format!("{opener}{selected}{closer}");
+            self.replace(input, selection, &replacement, at + open_len..close, cx);
         }
         self.pending.push(Pair {
             open: at,
             close,
             opener,
             closer,
+            typed_closer,
             multiline: false,
         });
         self.remember(input.read(cx));
-        true
     }
 
     fn replace(
@@ -228,17 +383,25 @@ impl Pairs {
     }
 
     fn remember(&mut self, field: &TextInput) {
-        let source = field.text().as_bytes();
+        let source = field.text();
         self.pending.retain(|pair| {
-            source.get(pair.open) == Some(&pair.opener)
-                && source.get(pair.close) == Some(&pair.closer)
+            source.get(pair.open..).is_some_and(|s| s.starts_with(pair.opener))
+                && source
+                    .get(pair.close..)
+                    .is_some_and(|s| s.starts_with(pair.closer))
         });
         self.previous.clear();
         if !self.pending.is_empty() {
-            self.previous.push_str(field.text());
+            self.previous.push_str(source);
             self.edits = field.edits().0;
         }
     }
+}
+
+fn single_char(text: Option<&str>) -> Option<char> {
+    let mut chars = text?.chars();
+    let ch = chars.next()?;
+    chars.next().is_none().then_some(ch)
 }
 
 fn escaped(source: &str, at: usize) -> bool {
@@ -251,19 +414,187 @@ fn escaped(source: &str, at: usize) -> bool {
         != 0
 }
 
-fn repeatable(opener: u8) -> bool {
-    matches!(opener, b'`' | b'$' | b'*' | b'_' | b'~')
+fn repeatable(opener: char) -> bool {
+    matches!(opener, '`' | '$' | '*' | '_' | '~')
 }
 
-fn can_open(source: &str, at: usize, opener: u8, inside_pair: bool) -> bool {
+fn can_open(source: &str, at: usize, opener: char, inside_pair: bool) -> bool {
     let before = source[..at].chars().next_back();
     let after = source[at..].chars().next();
     (inside_pair || after.is_none_or(|ch| ch.is_whitespace() || ")]}>,.:;!?".contains(ch)))
-        && (!matches!(opener, b'\'' | b'"' | b'_') || !before.is_some_and(char::is_alphanumeric))
+        && (!matches!(opener, '\'' | '"' | '_') || !before.is_some_and(char::is_alphanumeric))
+}
+
+fn is_opening_quote(source: &str, at: usize) -> bool {
+    match source[..at].chars().next_back() {
+        None => true,
+        Some(ch) => {
+            ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '(' | '[' | '{' | '<' | '-' | '—' | '–' | '/' | '*' | '_' | '~' | '>'
+                        | '\u{201c}'
+                        | '\u{2018}'
+                )
+        }
+    }
+}
+
+fn convert_smart_slice(source: &str, start: usize, end: usize) -> String {
+    let slice = &source[start..end];
+    let mut out = String::with_capacity(slice.len());
+    let mut prev_char = source[..start].chars().next_back();
+    let chars: Vec<char> = slice.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '.' && i + 2 < chars.len() && chars[i + 1] == '.' && chars[i + 2] == '.' {
+            out.push('…');
+            prev_char = Some('…');
+            i += 3;
+            continue;
+        }
+        if ch == '-'
+            && i + 1 < chars.len()
+            && chars[i + 1] == '-'
+            && prev_char.is_some_and(|p| p != '\n' && p != '-')
+        {
+            out.push('—');
+            prev_char = Some('—');
+            i += 2;
+            continue;
+        }
+        let opening = prev_char.is_none_or(|p| {
+            p.is_whitespace()
+                || matches!(
+                    p,
+                    '(' | '[' | '{' | '<' | '-' | '—' | '–' | '/' | '*' | '_' | '~' | '>'
+                        | '\u{201c}'
+                        | '\u{2018}'
+                )
+        });
+        let mapped = match ch {
+            '"' => {
+                if opening {
+                    '\u{201c}'
+                } else {
+                    '\u{201d}'
+                }
+            }
+            '\'' => {
+                if opening {
+                    '\u{2018}'
+                } else {
+                    '\u{2019}'
+                }
+            }
+            other => other,
+        };
+        out.push(mapped);
+        prev_char = Some(mapped);
+        i += 1;
+    }
+    out
+}
+
+fn should_em_dash(source: &str, at: usize) -> bool {
+    let before = &source[..at];
+    if !before.ends_with('-') {
+        return false;
+    }
+    // Keep HTML comments (`<!--`) intact.
+    if before.ends_with("<!-") {
+        return false;
+    }
+    // Keep horizontal rules / YAML frontmatter (`---`) and list items at line start intact.
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let line_prefix = &before[line_start..];
+    if line_prefix
+        .trim_matches(|ch: char| ch.is_whitespace() || ch == '-' || ch == '>')
+        .is_empty()
+    {
+        return false;
+    }
+    true
+}
+
+/// Returns true when the caret sits inside a fenced code block, inline code span,
+/// LaTeX math span, HTML comment, or link destination where smart punctuation
+/// should never alter ASCII syntax.
+pub(super) fn in_literal_context(source: &str, at: usize) -> bool {
+    let prefix = &source[..at];
+
+    // Check fenced code blocks (``` or ~~~) and display math blocks ($$).
+    let mut fence: Option<char> = None;
+    let mut in_display_math = false;
+    for line in prefix.split('\n') {
+        let trimmed = line.trim_start();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(&marker.to_string().repeat(3)) {
+                fence = None;
+            }
+        } else if trimmed.starts_with("```") {
+            fence = Some('`');
+        } else if trimmed.starts_with("~~~") {
+            fence = Some('~');
+        } else if trimmed == "$$" || trimmed.starts_with("$$") && !trimmed[2..].contains("$$") {
+            in_display_math = !in_display_math;
+        }
+    }
+    if fence.is_some() || in_display_math {
+        return true;
+    }
+
+    // Current-line checks: inline code, inline math, wiki/markdown links, HTML comments.
+    let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
+    let line = &prefix[line_start..];
+
+    if count_unescaped(line, '`') % 2 == 1 {
+        return true;
+    }
+    if count_unescaped(line, '$') % 2 == 1 {
+        return true;
+    }
+    if let Some(open) = line.rfind("[[")
+        && !line[open + 2..].contains("]]")
+    {
+        return true;
+    }
+    if let Some(open) = line.rfind("](")
+        && !line[open + 2..].contains(')')
+    {
+        return true;
+    }
+    if let Some(open) = line.rfind("<!--")
+        && !line[open + 4..].contains("-->")
+    {
+        return true;
+    }
+
+    false
+}
+
+fn count_unescaped(text: &str, needle: char) -> usize {
+    let mut count = 0;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == needle {
+            count += 1;
+        }
+    }
+    count
 }
 
 fn line_pair(source: &str, pair: Pair) -> Option<(&str, usize)> {
-    let marker = char::from(pair.opener);
+    let marker = pair.opener;
     let minimum = match marker {
         '$' => 2,
         '`' | '~' | '*' | '_' => 3,
@@ -273,18 +604,63 @@ fn line_pair(source: &str, pair: Pair) -> Option<(&str, usize)> {
     let line = &source[line_start..pair.close];
     let opening = line.trim_start_matches([' ', '\t']);
     let indent = &line[..line.len() - opening.len()];
-    let count = opening
-        .bytes()
-        .take_while(|byte| *byte == pair.opener)
-        .count();
-    let info = &opening[count..];
+    let count = opening.chars().take_while(|&ch| ch == pair.opener).count();
+    let info = &opening[count * pair.opener.len_utf8()..];
     let tail = source[pair.close..].split(['\r', '\n']).next()?;
-    let closing = tail.bytes().take_while(|byte| *byte == pair.closer).count();
+    let closing = tail.chars().take_while(|&ch| ch == pair.closer).count();
     (count >= minimum
-        && pair.open < line_start + indent.len() + count
+        && pair.open < line_start + indent.len() + count * pair.opener.len_utf8()
         && (matches!(marker, '`' | '~') || info.trim().is_empty())
         && (marker != '`' || !info.contains('`'))
         && count == closing
-        && tail[closing..].trim().is_empty())
+        && tail[closing * pair.closer.len_utf8()..].trim().is_empty())
     .then_some((indent, count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literal_context_protects_code_math_links_and_comments() {
+        let code = "Before `inline code ";
+        assert!(in_literal_context(code, code.len()));
+        let after_code = "Before `inline` prose ";
+        assert!(!in_literal_context(after_code, after_code.len()));
+
+        let fenced = "```rust\nlet x = ";
+        assert!(in_literal_context(fenced, fenced.len()));
+        let after_fenced = "```rust\nlet x = 1;\n```\nProse ";
+        assert!(!in_literal_context(after_fenced, after_fenced.len()));
+
+        let math = "Energy $E = ";
+        assert!(in_literal_context(math, math.len()));
+        let link = "See [[Wiki ";
+        assert!(in_literal_context(link, link.len()));
+        let md_link = "See [text](https://example.com/";
+        assert!(in_literal_context(md_link, md_link.len()));
+        let comment = "<!-- twome: ";
+        assert!(in_literal_context(comment, comment.len()));
+    }
+
+    #[test]
+    fn em_dash_skips_horizontal_rules_and_html_comments() {
+        assert!(!should_em_dash("-", 1));
+        assert!(!should_em_dash("--", 2));
+        assert!(!should_em_dash("  -", 3));
+        assert!(!should_em_dash("<!-", 3));
+        assert!(should_em_dash("word-", 5));
+        assert!(should_em_dash("word -", 6));
+    }
+
+    #[test]
+    fn opening_vs_closing_quote_detection() {
+        assert!(is_opening_quote("", 0));
+        assert!(is_opening_quote("He said ", 8));
+        assert!(is_opening_quote("(", 1));
+        assert!(is_opening_quote("wait—", "wait—".len()));
+        assert!(!is_opening_quote("don", 3));
+        assert!(!is_opening_quote("Hello", 5));
+        assert!(!is_opening_quote("Hello.", 6));
+    }
 }

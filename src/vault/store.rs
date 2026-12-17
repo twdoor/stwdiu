@@ -394,7 +394,7 @@ fn write_file(
             );
             ensure!(
                 fs::read_to_string(path)? == expected,
-                "The file changed outside Twome. Your edits are still in the editor"
+                "The file changed outside Stwdiu. Your edits are still in the editor"
             );
             temporary
                 .as_file()
@@ -416,7 +416,7 @@ fn write_file(
 fn remove_unchanged(path: &Path, expected: &str) -> Result<()> {
     ensure!(
         fs::symlink_metadata(path)?.is_file() && fs::read_to_string(path)? == expected,
-        "{} changed outside Twome",
+        "{} changed outside Stwdiu",
         path.display()
     );
     fs::remove_file(path).with_context(|| format!("Remove {}", path.display()))

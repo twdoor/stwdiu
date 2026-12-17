@@ -62,10 +62,27 @@ pub(super) struct OpenMenu {
     pub content: Content,
 }
 
+pub(super) struct SpellMenu {
+    pub path: PathBuf,
+    pub span: std::ops::Range<usize>,
+    pub word: String,
+    pub suggestions: Vec<String>,
+}
+
+impl SpellMenu {
+    fn item_count(&self, has_vault: bool) -> usize {
+        self.suggestions.len() + usize::from(has_vault) + 1
+    }
+}
+
 pub(super) enum Content {
     Library(LibraryMenu),
     Actions(Vec<Action>),
-    Writing { slot: usize, selected: usize },
+    Writing {
+        slot: usize,
+        selected: usize,
+        spell: Option<SpellMenu>,
+    },
 }
 
 type RunAction = dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
@@ -136,7 +153,11 @@ impl Workspace {
         let menu = self.context_menu.as_ref()?;
         let body = match &menu.content {
             Content::Library(menu) => self.library_menu_body(menu, cx)?,
-            Content::Writing { slot, selected } => self.writing_menu(*slot, *selected, cx),
+            Content::Writing {
+                slot,
+                selected,
+                spell,
+            } => self.writing_menu(*slot, *selected, spell.as_ref(), cx),
             Content::Actions(actions) => column().children(actions.iter().map(|action| {
                 let run = action.run.clone();
                 styled_item(
@@ -209,8 +230,23 @@ impl Workspace {
             return;
         };
         editor.visual.reset_navigation();
+        let at = editor
+            .input
+            .read(cx)
+            .text()
+            .floor_char_boundary(offset);
+        let spell = self.active_spellchecker().and_then(|checker| {
+            let text = editor.input.read(cx).text();
+            let span = crate::spellcheck::word_at(text, at)?;
+            let word = text[span.clone()].to_owned();
+            (!checker.is_correct(&word)).then(|| SpellMenu {
+                path: path.to_owned(),
+                span,
+                suggestions: checker.suggestions(&word, 5),
+                word,
+            })
+        });
         editor.input.update(cx, |field, cx| {
-            let at = field.text().floor_char_boundary(offset);
             let selection = field.selection();
             if selection.is_empty() || !(selection.start..=selection.end).contains(&at) {
                 field.select(at..at, cx);
@@ -221,8 +257,11 @@ impl Workspace {
         self.clear_hover(slot);
         window.focus(&self.focus, cx);
         // Keep the selected line visible above or below the menu.
+        let spell_rows = spell
+            .as_ref()
+            .map_or(0, |menu| menu.item_count(self.vault.is_some()));
         let row_height = px((self.appearance.typography.line_height * 0.75).max(18.));
-        let menu_height = px(29. * Command::FORMATTING.len() as f32 + 16.);
+        let menu_height = px(29. * (Command::FORMATTING.len() + spell_rows) as f32 + 24.);
         let mut position = event.position;
         if position.y + row_height + menu_height > window.viewport_size().height
             && position.y > menu_height + row_height
@@ -233,7 +272,11 @@ impl Workspace {
         }
         self.context_menu = Some(OpenMenu {
             position,
-            content: Content::Writing { slot, selected: 0 },
+            content: Content::Writing {
+                slot,
+                selected: 0,
+                spell,
+            },
         });
         window.prevent_default();
         cx.stop_propagation();
@@ -247,12 +290,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let has_keyboard = self.platform().hardware_keyboard;
-        let Some(Content::Writing { slot, selected }) =
-            self.context_menu.as_mut().map(|m| &mut m.content)
+        let has_vault = self.vault.is_some();
+        let Some(Content::Writing {
+            slot,
+            selected,
+            spell,
+        }) = self.context_menu.as_mut().map(|m| &mut m.content)
         else {
             return false;
         };
-        let count = Command::FORMATTING.len();
+        let spell_count = spell
+            .as_ref()
+            .map_or(0, |menu| menu.item_count(has_vault));
+        let count = spell_count + Command::FORMATTING.len();
         // Run a bound shortcut against the same selection as a menu click.
         if has_keyboard
             && crate::config::keybinds::shortcut(key)
@@ -270,9 +320,23 @@ impl Workspace {
             "up" => *selected = (*selected + count - 1) % count,
             "enter" | "space" => {
                 let slot = *slot;
-                let action = Command::FORMATTING[*selected].clone();
-                self.context_menu = None;
-                self.run_action(slot, action, window, cx);
+                let chosen = *selected;
+                let menu = self.context_menu.take();
+                if chosen < spell_count {
+                    if let Some(OpenMenu {
+                        content:
+                            Content::Writing {
+                                spell: Some(spell), ..
+                            },
+                        ..
+                    }) = menu
+                    {
+                        self.apply_spell_menu_choice(slot, &spell, chosen, window, cx);
+                    }
+                } else {
+                    let action = Command::FORMATTING[chosen - spell_count].clone();
+                    self.run_action(slot, action, window, cx);
+                }
             }
             "escape" => return false,
             _ => return true,
@@ -281,13 +345,166 @@ impl Workspace {
         true
     }
 
-    fn writing_menu(&self, slot: usize, selected: usize, cx: &Context<Self>) -> Div {
+    fn apply_spell_menu_choice(
+        &mut self,
+        slot: usize,
+        spell: &SpellMenu,
+        chosen: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(suggestion) = spell.suggestions.get(chosen) {
+            self.replace_word_in_editor(slot, &spell.path, spell.span.clone(), suggestion, window, cx);
+            return;
+        }
+        let vault_option = self.vault.is_some();
+        if vault_option && chosen == spell.suggestions.len() {
+            self.add_word_to_vault_dictionary(&spell.word, cx);
+        } else {
+            self.add_word_to_personal_dictionary(&spell.word, cx);
+        }
+        self.focus_pane(slot, window, cx);
+    }
+
+    fn replace_word_in_editor(
+        &mut self,
+        slot: usize,
+        path: &Path,
+        span: std::ops::Range<usize>,
+        replacement: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(input) = self.panes[slot]
+            .editors
+            .get(path)
+            .map(|editor| editor.input.clone())
+        else {
+            return;
+        };
+        let end = span.start + replacement.len();
+        self.focus_pane(slot, window, cx);
+        input.update(cx, |field, cx| {
+            let len = field.text().len();
+            if span.end <= len && field.text().is_char_boundary(span.start) && field.text().is_char_boundary(span.end) {
+                field.select(span, cx);
+                field.insert(replacement, cx);
+                field.select(end..end, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn writing_menu(
+        &self,
+        slot: usize,
+        selected: usize,
+        spell: Option<&SpellMenu>,
+        cx: &Context<Self>,
+    ) -> Div {
         let colors = &cx.theme().colors;
-        column().debug_selector(|| "writing-menu".into()).children(
+        let has_vault = self.vault.is_some();
+        let mut menu = column().debug_selector(|| "writing-menu".into());
+        let mut item_index = 0usize;
+
+        if let Some(spell) = spell {
+            for suggestion in &spell.suggestions {
+                let index = item_index;
+                item_index += 1;
+                let path = spell.path.clone();
+                let span = spell.span.clone();
+                let replacement = suggestion.clone();
+                menu = menu.child(
+                    styled_item("spell-suggestion", suggestion.clone(), IconName::Check, false, cx)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .when(index == selected, |item| item.bg(colors.active))
+                        .on_mouse_move(cx.listener(move |view, _, _, cx| {
+                            if let Some(Content::Writing { selected, .. }) =
+                                view.context_menu.as_mut().map(|m| &mut m.content)
+                                && *selected != index
+                            {
+                                *selected = index;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.context_menu = None;
+                            view.replace_word_in_editor(
+                                slot,
+                                &path,
+                                span.clone(),
+                                &replacement,
+                                window,
+                                cx,
+                            );
+                        })),
+                );
+            }
+            if has_vault {
+                let index = item_index;
+                item_index += 1;
+                let word = spell.word.clone();
+                menu = menu.child(
+                    styled_item(
+                        "spell-add-vault",
+                        "Add to vault dictionary".into(),
+                        IconName::BookOpen,
+                        false,
+                        cx,
+                    )
+                    .when(index == selected, |item| item.bg(colors.active))
+                    .on_mouse_move(cx.listener(move |view, _, _, cx| {
+                        if let Some(Content::Writing { selected, .. }) =
+                            view.context_menu.as_mut().map(|m| &mut m.content)
+                            && *selected != index
+                        {
+                            *selected = index;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.context_menu = None;
+                        view.add_word_to_vault_dictionary(&word, cx);
+                        view.focus_pane(slot, window, cx);
+                    })),
+                );
+            }
+            let index = item_index;
+            item_index += 1;
+            let word = spell.word.clone();
+            menu = menu.child(
+                styled_item(
+                    "spell-add-personal",
+                    "Add to personal dictionary".into(),
+                    IconName::Plus,
+                    false,
+                    cx,
+                )
+                .when(index == selected, |item| item.bg(colors.active))
+                .on_mouse_move(cx.listener(move |view, _, _, cx| {
+                    if let Some(Content::Writing { selected, .. }) =
+                        view.context_menu.as_mut().map(|m| &mut m.content)
+                        && *selected != index
+                    {
+                        *selected = index;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.context_menu = None;
+                    view.add_word_to_personal_dictionary(&word, cx);
+                    view.focus_pane(slot, window, cx);
+                })),
+            );
+            menu = menu.child(div().h(px(1.)).my_1().bg(colors.border));
+        }
+
+        menu.children(
             Command::FORMATTING
                 .iter()
                 .enumerate()
-                .map(|(index, command)| {
+                .map(|(offset, command)| {
+                    let index = item_index + offset;
                     let label = self.action_label(command);
                     let key = self.action_shortcut(command);
                     styled_item("format", label, command.icon(), false, cx)

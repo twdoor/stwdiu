@@ -13,5 +13,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = 'Twome'
+rootProject.name = 'Stwdiu'
 include ':app'

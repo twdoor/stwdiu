@@ -95,7 +95,7 @@ impl Workspace {
             }
         };
         let removed_page = |page: &Page| match page {
-            Page::Document(path) | Page::Wiki(path) => removed(path),
+            Page::Document(path) | Page::Wiki(path) | Page::Export(path) => removed(path),
             Page::Home => false,
         };
         self.file_browser.selected.retain(|file| !removed(file));

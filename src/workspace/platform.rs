@@ -97,7 +97,7 @@ impl Workspace {
                     "Create a vault".into()
                 },
                 description: sheet.then(|| {
-                    "Stored inside Twome on this device. Use Open folder for a synced Android folder.".into()
+                    "Stored inside Stwdiu on this device. Use Open folder for a synced Android folder.".into()
                 }),
                 submit_label: "Create vault",
                 danger: false,
@@ -157,7 +157,7 @@ impl Workspace {
                     "Delete file?".into()
                 },
                 description: Some(if sheet {
-                    "Twome will move this item and its contents into the vault’s .twome/trash folder."
+                    "Stwdiu will move this item and its contents into the vault’s .twome/trash folder."
                         .into()
                 } else if folder {
                     "This folder and everything in it will move to .twome/trash. Links to its files may stop working."
@@ -201,6 +201,13 @@ impl Workspace {
                 title: "Command panel".into(),
                 description: None,
                 submit_label: "Run",
+                danger: false,
+                confirm_only: false,
+            },
+            Form::VaultSearch => FormSpec {
+                title: "Search in vault".into(),
+                description: None,
+                submit_label: "Open",
                 danger: false,
                 confirm_only: false,
             },

@@ -41,6 +41,12 @@ pub enum Preference {
     ReduceMotion,
     WritingHints,
     AutoPairs,
+    SmartTypography,
+    TypewriterMode,
+    FocusMode,
+    Spellcheck,
+    SpellcheckLanguage,
+    VaultSpellcheckLanguage,
     Background,
     SidebarColor,
     Surface,
@@ -76,6 +82,12 @@ impl Preference {
             Self::ReduceMotion => "Reduce motion",
             Self::WritingHints => "Show writing hints",
             Self::AutoPairs => "Pair brackets, quotes and Markdown marks",
+            Self::SmartTypography => "Smart quotes, em-dashes and ellipses",
+            Self::TypewriterMode => "Typewriter scrolling (center active line)",
+            Self::FocusMode => "Focus dimming (fade surrounding paragraphs)",
+            Self::Spellcheck => "Check spelling",
+            Self::SpellcheckLanguage => "Default language",
+            Self::VaultSpellcheckLanguage => "This vault's language",
             Self::Background => "Background",
             Self::SidebarColor => "Pane background",
             Self::Surface => "Surface",
@@ -99,6 +111,13 @@ impl Preference {
             Self::ReduceMotion => ("layout", "reduce_motion"),
             Self::WritingHints => ("layout", "writing_hints"),
             Self::AutoPairs => ("layout", "auto_pairs"),
+            Self::SmartTypography => ("layout", "smart_typography"),
+            Self::TypewriterMode => ("layout", "typewriter_mode"),
+            Self::FocusMode => ("layout", "focus_mode"),
+            Self::Spellcheck => ("layout", "spellcheck"),
+            Self::SpellcheckLanguage | Self::VaultSpellcheckLanguage => {
+                ("layout", "spellcheck_language")
+            }
             Self::Background => ("colors", "background"),
             Self::SidebarColor => ("colors", "sidebar"),
             Self::Surface => ("colors", "surface"),
@@ -145,10 +164,28 @@ impl Typography {
 pub struct Layout {
     pub writing_hints: bool,
     pub auto_pairs: bool,
+    #[serde(default)]
+    pub smart_typography: bool,
+    #[serde(default)]
+    pub typewriter_mode: bool,
+    #[serde(default)]
+    pub focus_mode: bool,
+    #[serde(default = "default_spellcheck")]
+    pub spellcheck: bool,
+    #[serde(default = "default_spellcheck_language")]
+    pub spellcheck_language: String,
     pub reduce_motion: bool,
     pub corner_radius: f32,
     pub sidebar_width: f32,
     pub writing_width: f32,
+}
+
+fn default_spellcheck() -> bool {
+    true
+}
+
+fn default_spellcheck_language() -> String {
+    "auto".to_owned()
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -674,7 +711,7 @@ fn write_toml(directory: &Path, path: &Path, content: &str, replace: bool) -> Re
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn include_prereleases(directory: &Path) -> bool {
     read_toml(&directory.join("config.toml"), true)
         .ok()
@@ -683,7 +720,7 @@ pub fn include_prereleases(directory: &Path) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn write_include_prereleases(directory: &Path, include: bool) -> Result<()> {
     let path = directory.join("config.toml");
     let mut document: toml_edit::DocumentMut = fs::read_to_string(&path)?.parse()?;
@@ -712,11 +749,19 @@ pub fn write_preference(
     let (table, key) = preference.key();
     let mut minimum_line_height = None;
     let value = match preference {
-        Preference::ReduceMotion | Preference::WritingHints | Preference::AutoPairs => {
-            toml_edit::value(input.parse::<bool>()?)
-        }
+        Preference::ReduceMotion
+        | Preference::WritingHints
+        | Preference::AutoPairs
+        | Preference::SmartTypography
+        | Preference::TypewriterMode
+        | Preference::FocusMode
+        | Preference::Spellcheck => toml_edit::value(input.parse::<bool>()?),
         Preference::Font => {
             ensure!(!input.is_empty(), "Enter a font family");
+            toml_edit::value(input)
+        }
+        Preference::SpellcheckLanguage => {
+            ensure!(!input.is_empty(), "Choose a dictionary language");
             toml_edit::value(input)
         }
         Preference::Size
@@ -813,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn update_channel_preserves_existing_config() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("config.toml");

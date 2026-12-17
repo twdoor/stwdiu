@@ -1,4 +1,4 @@
-1 ICON "twome.ico"
+1 ICON "stwdiu.ico"
 
 1 VERSIONINFO
 FILEVERSION @NUMERIC_VERSION@
@@ -10,10 +10,10 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "Twome"
+            VALUE "FileDescription", "Stwdiu"
             VALUE "FileVersion", "@VERSION@"
-            VALUE "OriginalFilename", "twome.exe"
-            VALUE "ProductName", "Twome"
+            VALUE "OriginalFilename", "stwdiu.exe"
+            VALUE "ProductName", "Stwdiu"
             VALUE "ProductVersion", "@VERSION@"
         END
     END

@@ -1,5 +1,6 @@
+use std::cmp::Ordering;
+#[cfg(target_os = "linux")]
 use std::{
-    cmp::Ordering,
     env,
     fs::{self, File, Permissions},
     io::Read,
@@ -14,14 +15,16 @@ use serde::Deserialize;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const API: &str = "https://api.github.com/repos/twdoor/twome/releases";
-const RELEASE_PAGE: &str = "https://github.com/twdoor/twome/releases/tag";
-const DOWNLOAD: &str = "https://github.com/twdoor/twome/releases/download";
+const API: &str = "https://api.github.com/repos/twdoor/stwdiu/releases";
+const RELEASE_PAGE: &str = "https://github.com/twdoor/stwdiu/releases/tag";
+const DOWNLOAD: &str = "https://github.com/twdoor/stwdiu/releases/download";
 const CHECKSUMS: &str = "SHA256SUMS";
+pub const ANDROID_ASSET: &str = "Stwdiu-Android-arm64-v8a.apk";
+#[cfg(target_os = "linux")]
 const ASSET: &str = if cfg!(target_arch = "aarch64") {
-    "Twome-aarch64.AppImage"
+    "Stwdiu-aarch64.AppImage"
 } else if cfg!(target_arch = "x86_64") {
-    "Twome-x86_64.AppImage"
+    "Stwdiu-x86_64.AppImage"
 } else {
     ""
 };
@@ -48,14 +51,91 @@ struct Asset {
     state: String,
 }
 
-pub fn check(include_prereleases: bool) -> Result<Option<Update>> {
-    if ASSET.is_empty() {
+pub fn check_with(
+    include_prereleases: bool,
+    asset: &str,
+    mut fetch_json: impl FnMut(&str) -> Result<Vec<u8>>,
+) -> Result<Option<Update>> {
+    if asset.is_empty() {
         return Ok(None);
     }
     let installed = Version::parse(VERSION)?;
     let mut latest = None;
     for page in 1.. {
         let url = format!("{API}?per_page={PAGE_SIZE}&page={page}");
+        let body = fetch_json(&url)?;
+        let releases: Vec<Release> =
+            serde_json::from_slice(&body).context("Invalid GitHub release data")?;
+        let done = releases.len() < PAGE_SIZE;
+        for release in releases {
+            if let Some(update) = release.update_for_asset(&installed, include_prereleases, asset)
+                && latest.as_ref().is_none_or(|previous: &Update| {
+                    update.version.cmp_precedence(&previous.version).is_gt()
+                })
+            {
+                latest = Some(update);
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    Ok(latest)
+}
+
+pub fn install_android(
+    provider: &dyn crate::mobile_storage::VaultProvider,
+    directory: &std::path::Path,
+    update: &Update,
+) -> Result<crate::mobile_storage::ApkInstallStatus> {
+    use crate::mobile_storage::ApkInstallStatus;
+    ensure!(update.can_verify, "This release has no checksum");
+    if !provider.request_install_permission()? {
+        return Ok(ApkInstallStatus::PermissionRequested);
+    }
+    let (manifest, url) = android_download_urls(update);
+    let bytes = provider.http_get(&manifest, 128 * 1024)?;
+    let expected = expected_checksum_for(std::str::from_utf8(&bytes)?, ANDROID_ASSET)?;
+    let staging = tempfile::tempdir_in(directory)?;
+    let apk = staging.path().join(ANDROID_ASSET);
+    let actual = provider.download_file(&url, &apk, 512 * 1024 * 1024)?;
+    verify_sha256_hex(expected, &actual, ANDROID_ASSET)?;
+    provider.install_apk(&apk, &update.version.to_string())?;
+    Ok(ApkInstallStatus::Prompted)
+}
+
+fn android_download_urls(update: &Update) -> (String, String) {
+    let base = format!("{DOWNLOAD}/v{}", update.version);
+    (
+        format!("{base}/{CHECKSUMS}"),
+        format!("{base}/{ANDROID_ASSET}"),
+    )
+}
+
+pub fn expected_checksum_for<'a>(checksums: &'a str, asset: &str) -> Result<&'a str> {
+    checksums
+        .lines()
+        .find_map(|line| {
+            let (hash, name) = line.split_once(char::is_whitespace)?;
+            (name.trim_start().trim_start_matches('*') == asset
+                && hash.len() == 64
+                && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then_some(hash)
+        })
+        .with_context(|| format!("The release has no valid checksum for {asset}"))
+}
+
+pub fn verify_sha256_hex(expected: &str, actual: &str, asset: &str) -> Result<()> {
+    ensure!(
+        actual.len() == 64 && actual.eq_ignore_ascii_case(expected),
+        "The downloaded {asset} checksum did not match"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn check(include_prereleases: bool) -> Result<Option<Update>> {
+    check_with(include_prereleases, ASSET, |url| {
         let output = Command::new("curl")
             .args([
                 "--disable",
@@ -74,32 +154,18 @@ pub fn check(include_prereleases: bool) -> Result<Option<Update>> {
                 "--header",
                 "Accept: application/vnd.github+json",
                 "--user-agent",
-                "Twome",
-                &url,
+                "Stwdiu",
+                url,
             ])
             .stdin(Stdio::null())
             .output()
             .context("Could not run curl")?;
         ensure!(output.status.success(), "Could not reach GitHub Releases");
-        let releases: Vec<Release> =
-            serde_json::from_slice(&output.stdout).context("Invalid GitHub release data")?;
-        let done = releases.len() < PAGE_SIZE;
-        for release in releases {
-            if let Some(update) = release.update(&installed, include_prereleases)
-                && latest.as_ref().is_none_or(|previous: &Update| {
-                    update.version.cmp_precedence(&previous.version).is_gt()
-                })
-            {
-                latest = Some(update);
-            }
-        }
-        if done {
-            break;
-        }
-    }
-    Ok(latest)
+        Ok(output.stdout)
+    })
 }
 
+#[cfg(target_os = "linux")]
 pub fn executable_path() -> Result<PathBuf> {
     let executable = env::current_exe()?;
     if let (Some(app_dir), Some(app_image)) = (env::var_os("APPDIR"), env::var_os("APPIMAGE"))
@@ -112,6 +178,7 @@ pub fn executable_path() -> Result<PathBuf> {
     Ok(executable)
 }
 
+#[cfg(target_os = "linux")]
 pub fn is_appimage(path: &Path) -> bool {
     let mut header = [0; 11];
     path.is_file()
@@ -122,6 +189,7 @@ pub fn is_appimage(path: &Path) -> bool {
         && &header[8..] == b"AI\x02"
 }
 
+#[cfg(target_os = "linux")]
 pub fn install(update: &Update, appimage: &Path) -> Result<()> {
     ensure!(update.can_verify, "This release has no checksum");
     let target = appimage
@@ -129,7 +197,7 @@ pub fn install(update: &Update, appimage: &Path) -> Result<()> {
         .context("Could not locate the running AppImage")?;
     ensure!(
         is_appimage(&target),
-        "In-app updates require the Twome AppImage"
+        "In-app updates require the Stwdiu AppImage"
     );
     let parent = target
         .parent()
@@ -156,28 +224,30 @@ pub fn install(update: &Update, appimage: &Path) -> Result<()> {
     directory.lock()?;
     ensure!(
         appimage.canonicalize()? == target && is_appimage(&target),
-        "The Twome AppImage moved or changed during the update"
+        "The Stwdiu AppImage moved or changed during the update"
     );
     match appimage_version(&target)?.cmp_precedence(&update.version) {
         Ordering::Greater => {
-            anyhow::bail!("A newer Twome version is already installed. Restart Twome.")
+            anyhow::bail!("A newer Stwdiu version is already installed. Restart Stwdiu.")
         }
         Ordering::Equal => return Ok(()),
         Ordering::Less => {}
     }
-    fs::rename(candidate, &target).context("Could not replace the Twome AppImage")?;
+    fs::rename(candidate, &target).context("Could not replace the Stwdiu AppImage")?;
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub fn restart(appimage: &Path, vault: Option<&Path>) -> Result<()> {
     let mut command = appimage_command(appimage);
     if let Some(vault) = vault {
         command.arg("--").arg(vault);
     }
-    command.spawn().context("Could not restart Twome")?;
+    command.spawn().context("Could not restart Stwdiu")?;
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn appimage_command(path: &Path) -> Command {
     let mut command = Command::new(path);
     command
@@ -189,20 +259,23 @@ fn appimage_command(path: &Path) -> Command {
     command
 }
 
+#[cfg(target_os = "linux")]
 fn appimage_version(path: &Path) -> Result<Version> {
     let output = appimage_command(path)
         .env("APPIMAGE_EXTRACT_AND_RUN", "1")
         .arg("--version")
         .output()
-        .context("Could not run the Twome AppImage")?;
-    ensure!(output.status.success(), "The Twome AppImage failed to run");
-    let version = std::str::from_utf8(&output.stdout)?
-        .trim()
-        .strip_prefix("twome ")
-        .context("The AppImage did not report a Twome version")?;
+        .context("Could not run the Stwdiu AppImage")?;
+    ensure!(output.status.success(), "The Stwdiu AppImage failed to run");
+    let reported = std::str::from_utf8(&output.stdout)?.trim();
+    let version = reported
+        .strip_prefix("stwdiu ")
+        .or_else(|| reported.strip_prefix("twome "))
+        .context("The AppImage did not report a Stwdiu version")?;
     Ok(Version::parse(version)?)
 }
 
+#[cfg(target_os = "linux")]
 fn download(base: &str, asset: &str, path: &Path, max_size: &str) -> Result<()> {
     let output = Command::new("curl")
         .args([
@@ -238,17 +311,9 @@ fn download(base: &str, asset: &str, path: &Path, max_size: &str) -> Result<()> 
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn verify_checksum(candidate: &Path, checksums: &str) -> Result<()> {
-    let expected = checksums
-        .lines()
-        .find_map(|line| {
-            let (hash, name) = line.split_once(char::is_whitespace)?;
-            (name.trim_start().trim_start_matches('*') == ASSET
-                && hash.len() == 64
-                && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .then_some(hash)
-        })
-        .context("The release has no valid AppImage checksum")?;
+    let expected = expected_checksum_for(checksums, ASSET)?;
     let output = Command::new("sha256sum")
         .arg("--")
         .arg(candidate)
@@ -266,7 +331,17 @@ fn verify_checksum(candidate: &Path, checksums: &str) -> Result<()> {
 }
 
 impl Release {
+    #[cfg(all(test, target_os = "linux"))]
     fn update(self, installed: &Version, include_prereleases: bool) -> Option<Update> {
+        self.update_for_asset(installed, include_prereleases, ASSET)
+    }
+
+    fn update_for_asset(
+        self,
+        installed: &Version,
+        include_prereleases: bool,
+        expected_asset: &str,
+    ) -> Option<Update> {
         let version = Version::parse(self.tag_name.strip_prefix('v')?).ok()?;
         if self.draft
             || (!include_prereleases && (self.prerelease || !version.pre.is_empty()))
@@ -274,7 +349,7 @@ impl Release {
             || !self
                 .assets
                 .iter()
-                .any(|asset| asset.name == ASSET && asset.state == "uploaded")
+                .any(|asset| asset.name == expected_asset && asset.state == "uploaded")
         {
             return None;
         }
@@ -289,7 +364,7 @@ impl Release {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
@@ -309,16 +384,16 @@ mod tests {
     fn skips_downloads_for_other_architectures() -> Result<()> {
         let installed = Version::parse("1.0.0")?;
         for asset in [
-            "Twome-x86_64.AppImage",
-            "Twome-aarch64.AppImage",
-            "Twome-Windows-x64.zip",
-            "Twome-Windows-ARM64.zip",
+            "Stwdiu-x86_64.AppImage",
+            "Stwdiu-aarch64.AppImage",
+            "Stwdiu-Windows-x64.zip",
+            "Stwdiu-Windows-ARM64.zip",
         ] {
             let mut candidate = release("v2.0.0", false);
             candidate.assets[0].name = asset.into();
             let expected = match std::env::consts::ARCH {
-                "x86_64" => asset == "Twome-x86_64.AppImage",
-                "aarch64" => asset == "Twome-aarch64.AppImage",
+                "x86_64" => asset == "Stwdiu-x86_64.AppImage",
+                "aarch64" => asset == "Stwdiu-aarch64.AppImage",
                 _ => false,
             };
             assert_eq!(candidate.update(&installed, false).is_some(), expected);

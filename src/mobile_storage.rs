@@ -33,6 +33,14 @@ pub struct FileVersion {
     pub size: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApkInstallStatus {
+    /// Android's system package installer confirmation dialog was opened.
+    Prompted,
+    /// Opened Android's "Install unknown apps" permission page for Stwdiu.
+    PermissionRequested,
+}
+
 /// Calls run on a worker. A write must reject an unexpected original. None
 /// means create a new file without replacing anything at the same path.
 pub trait VaultProvider: Send + Sync + 'static {
@@ -42,6 +50,13 @@ pub trait VaultProvider: Send + Sync + 'static {
     fn pick_image(&self, destination: &Path) -> Result<bool>;
     fn read_image(&self, tree: &str, path: &Path, destination: &Path) -> Result<()>;
     fn create_image(&self, tree: &str, path: &Path, source: &Path) -> Result<()>;
+    /// Write an exported document (PDF, EPUB, or Markdown) from a local cache file into the vault.
+    fn export_file(&self, tree: &str, path: &Path, source: &Path, _mime: &str) -> Result<()> {
+        let bytes = fs::read(source)?;
+        let text = String::from_utf8(bytes)
+            .context("This storage provider only supports UTF-8 exports")?;
+        self.write(tree, path, None, &text)
+    }
     fn list(&self, tree: &str, path: &Path) -> Result<Vec<FolderItem>>;
     fn read(&self, tree: &str, path: &Path) -> Result<String>;
     fn optional(&self, tree: &str, path: &Path) -> Result<Option<String>>;
@@ -54,7 +69,7 @@ pub trait VaultProvider: Send + Sync + 'static {
     fn remove(&self, tree: &str, path: &Path, expected: &str) -> Result<()>;
     fn create_folder(&self, tree: &str, path: &Path) -> Result<()>;
     fn forget(&self, tree: &str) -> Result<()>;
-    /// Sync OS status/navigation bars with Twome's active theme (`0xRRGGBB`).
+    /// Sync OS status/navigation bars with Stwdiu's active theme (`0xRRGGBB`).
     fn sync_system_bars(&self, _dark: bool, _bg_rgb: u32) {}
     /// Recover a pending SAF folder pick if Android killed the process while the picker was open.
     fn take_pending_pick(&self) -> Result<Option<(String, String)>> {
@@ -63,6 +78,24 @@ pub trait VaultProvider: Send + Sync + 'static {
     /// Whether a physical external keyboard is currently connected.
     fn has_hardware_keyboard(&self) -> bool {
         false
+    }
+    fn open_release(&self, _url: &str) -> Result<()> {
+        anyhow::bail!("Cannot open the release page")
+    }
+    /// HTTPS GET returning UTF-8/raw response bytes (used for GitHub Releases & checksums).
+    fn http_get(&self, _url: &str, _max_bytes: usize) -> Result<Vec<u8>> {
+        anyhow::bail!("HTTPS requests are unavailable on this provider")
+    }
+    /// Streams an HTTPS download directly to `destination` and returns its lowercase SHA-256 hex.
+    fn download_file(&self, _url: &str, _destination: &Path, _max_bytes: usize) -> Result<String> {
+        anyhow::bail!("File downloads are unavailable on this provider")
+    }
+    /// Opens the per-app permission screen if needed, before downloading the APK.
+    fn request_install_permission(&self) -> Result<bool> {
+        anyhow::bail!("APK installation is unavailable on this provider")
+    }
+    fn install_apk(&self, _apk: &Path, _version: &str) -> Result<()> {
+        anyhow::bail!("APK installation is unavailable on this provider")
     }
 }
 

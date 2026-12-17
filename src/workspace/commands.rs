@@ -243,13 +243,22 @@ impl Workspace {
                 || self.form.is_some_and(|(_, form)| form != Form::Commands)
                 || phone.forgetting.is_some()
                 || phone.links_open
+                || phone.export_open
             {
                 return false;
             }
         }
         let platform = self.platform();
         match action {
-            Palette | Settings | Appearance | Browse | NewVault => return true,
+            Palette
+            | Settings
+            | Appearance
+            | Browse
+            | NewVault
+            | Spellcheck
+            | TypewriterMode
+            | FocusMode
+            | SmartTypography => return true,
             Shortcuts => return platform.hardware_keyboard,
             Open => return platform.raw_paths,
             _ => {}
@@ -264,7 +273,19 @@ impl Workspace {
             pane.writing_input().is_some()
         };
         match action {
-            Palette | Settings | Shortcuts | Appearance | Browse | Open | NewVault => unreachable!(),
+            Palette
+            | Settings
+            | Shortcuts
+            | Appearance
+            | Browse
+            | Open
+            | NewVault
+            | Spellcheck
+            | TypewriterMode
+            | FocusMode
+            | SmartTypography => {
+                unreachable!()
+            }
             Library => self.mobile.as_ref().map_or(true, |phone| {
                 phone.library.current != crate::mobile_storage::Location::Library
             }),
@@ -296,7 +317,10 @@ impl Workspace {
                     crate::mobile_storage::Location::Folder { .. }
                 )
             }),
-            Refresh | NewText | NewManuscript | NewOutline | NewWiki | NewFolder => true,
+            Refresh | NewText | NewManuscript | NewOutline | NewWiki | NewFolder | SearchVault => {
+                true
+            }
+            Find | Replace | Export => pane.document().is_some(),
             Save => {
                 if self.mobile.is_some() {
                     editing
@@ -382,11 +406,17 @@ impl Workspace {
         }
         let allowed = match action {
             Action::Palette
+            | Action::SearchVault
             | Action::Settings
             | Action::Appearance
             | Action::Shortcuts
+            | Action::Spellcheck
+            | Action::TypewriterMode
+            | Action::FocusMode
+            | Action::SmartTypography
             | Action::Save
             | Action::Open => true,
+            Action::Find | Action::Replace => self.form.is_none() && self.context_menu.is_none(),
             Action::NewText => !self.form.is_some_and(|(_, form)| form.file_creation()),
             Action::Bold
             | Action::Italic
@@ -447,6 +477,19 @@ impl Workspace {
                 self.format_text(slot, &action, window, cx)
             }
             Link => self.show_form(slot, Form::InsertLink, window, cx),
+            Find => self.open_find_bar(slot, false, window, cx),
+            Replace => self.open_find_bar(slot, true, window, cx),
+            SearchVault => {
+                if matches!(self.form, Some((_, Form::VaultSearch))) {
+                    self.close_form(window, cx);
+                } else {
+                    self.show_form(slot, Form::VaultSearch, window, cx);
+                }
+            }
+            Spellcheck => self.toggle_spellcheck(cx),
+            TypewriterMode => self.toggle_typewriter_mode(cx),
+            FocusMode => self.toggle_focus_mode(cx),
+            SmartTypography => self.toggle_smart_typography(cx),
             Undo | Redo => {
                 if !self.step_chapter_history(slot, action == Redo, window, cx)
                     && self.panes[slot].writing_input().is_some()
@@ -486,6 +529,7 @@ impl Workspace {
                 }
             }
             Move => self.move_current_document(slot, window, cx),
+            Export => self.open_export_page(slot, window, cx),
             Chapters => self.show_form(slot, Form::Contents, window, cx),
             NewChapter => self.show_form(slot, Form::NewChapter, window, cx),
             Attach => self.show_form(slot, Form::Attach(None), window, cx),

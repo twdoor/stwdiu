@@ -2,24 +2,24 @@
 set -eu
 
 if [ "${1:-}" = "--help" ]; then
-    printf 'Usage: sh install.sh [vVERSION]\nInstall or update to the latest stable Twome release, or select a release tag.\n'
+    printf 'Usage: sh install.sh [vVERSION]\nInstall or update to the latest stable Stwdiu release, or select a release tag.\n'
     exit 0
 fi
 
 fail() {
-    printf 'Twome installer: %s\n' "$*" >&2
+    printf 'Stwdiu installer: %s\n' "$*" >&2
     exit 1
 }
 
 [ "$#" -le 1 ] || fail 'Usage: sh install.sh [vVERSION]'
 case "$(uname -s)-$(uname -m)" in
-    Linux-x86_64|Linux-amd64) asset=Twome-x86_64.AppImage ;;
-    Linux-aarch64|Linux-arm64) asset=Twome-aarch64.AppImage ;;
-    *) fail 'Twome AppImages are available for x86-64 and ARM64 Linux.' ;;
+    Linux-x86_64|Linux-amd64) asset=Stwdiu-x86_64.AppImage ;;
+    Linux-aarch64|Linux-arm64) asset=Stwdiu-aarch64.AppImage ;;
+    *) fail 'Stwdiu AppImages are available for x86-64 and ARM64 Linux.' ;;
 esac
 [ "$(id -u)" -ne 0 ] || fail 'Run the installer as your regular user.'
 
-releases=https://github.com/twdoor/twome/releases
+releases=https://github.com/twdoor/stwdiu/releases
 release=$releases/latest/download
 if [ "$#" -eq 1 ]; then
     case "$1" in
@@ -30,9 +30,9 @@ if [ "$#" -eq 1 ]; then
 fi
 
 bin_dir=$HOME/.local/bin
-target=$bin_dir/twome
+target=$bin_dir/stwdiu
 mkdir -p -- "$bin_dir"
-stage=$(mktemp -d "$bin_dir/.twome-install.XXXXXX")
+stage=$(mktemp -d "$bin_dir/.stwdiu-install.XXXXXX")
 rollback=false
 
 cleanup() {
@@ -76,10 +76,10 @@ chmod 755 -- "$stage/$asset"
 version=$(APPIMAGE_EXTRACT_AND_RUN=1 "$stage/$asset" --version) ||
     fail 'The downloaded AppImage could not run.'
 case "$version" in
-    'twome '[0-9]*) ;;
-    *) fail 'The downloaded AppImage did not report a Twome version.' ;;
+    'stwdiu '[0-9]*) ;;
+    *) fail 'The downloaded AppImage did not report a Stwdiu version.' ;;
 esac
-if [ "$#" -eq 1 ] && [ "$1" != "v${version#twome }" ]; then
+if [ "$#" -eq 1 ] && [ "$1" != "v${version#stwdiu }" ]; then
     fail 'The downloaded AppImage version did not match the requested tag.'
 fi
 
@@ -100,5 +100,5 @@ rollback=false
 printf '%s %s at %s\n' "$action" "$version" "$target"
 case :$PATH: in
     *:"$bin_dir":*) ;;
-    *) printf 'Add %s to your PATH to use twome from the terminal.\n' "$bin_dir" ;;
+    *) printf 'Add %s to your PATH to use stwdiu from the terminal.\n' "$bin_dir" ;;
 esac

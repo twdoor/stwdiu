@@ -80,19 +80,32 @@ fn reveal_visual_caret(
     let (mut top, mut bottom) = padding.get();
     let target = match mode {
         CaretReveal::Center => {
-            let target = offset.y + viewport.center().y - caret.center().y;
-            if target > px(0.) {
-                top += target;
-            } else if target < -scroll.max_offset().y {
-                // Add only the room needed to center the caret near the end of the document.
-                let content_height = scroll
-                    .bounds_for_item(0)
-                    .map_or(viewport.size.height, |content| content.size.height);
-                bottom += (viewport.size.height - content_height - target)
-                    .max(px(0.))
-                    .ceil();
+            let delta = viewport.center().y - caret.center().y;
+            if delta.abs() <= px(1.) {
+                offset.y
+            } else {
+                let wanted = offset.y + delta;
+                let adjusted = if wanted > px(0.) {
+                    top += wanted;
+                    px(0.)
+                } else if top > px(0.) {
+                    let reclaim = (-wanted).min(top);
+                    top -= reclaim;
+                    wanted + reclaim
+                } else {
+                    wanted
+                };
+                if adjusted < -scroll.max_offset().y {
+                    // Add only the room needed to center the caret near the end of the document.
+                    let content_height = scroll
+                        .bounds_for_item(0)
+                        .map_or(viewport.size.height, |content| content.size.height);
+                    bottom += (viewport.size.height - content_height - adjusted)
+                        .max(px(0.))
+                        .ceil();
+                }
+                adjusted
             }
-            target
         }
         CaretReveal::KeepVisible => {
             let upper = viewport.top() + px(24.);
@@ -254,6 +267,7 @@ impl Workspace {
         let scroll = self.panes[slot].scroll.clone();
         let padding = self.panes[slot].writing_padding.clone();
         let reveal = editor.reveal.clone();
+        let click_reveal = reveal.clone();
         let color = cx.theme().colors.focus;
         div()
             .id(("visual-editor", input.entity_id()))
@@ -289,7 +303,7 @@ impl Workspace {
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |_, event: &MouseDownEvent, window, cx| {
+                        cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                             if event.modifiers.secondary(cx) {
                                 return;
                             }
@@ -307,6 +321,9 @@ impl Workspace {
                                 );
                                 window.focus(&field.focus().clone(), cx);
                                 input.update(cx, |input, cx| input.select(range, cx));
+                                if view.appearance.layout.typewriter_mode {
+                                    click_reveal.set(Some(CaretReveal::Center));
+                                }
                                 cx.notify();
                                 return;
                             }
@@ -321,6 +338,9 @@ impl Workspace {
                             input.update(cx, |input, cx| {
                                 input.select(anchor.min(offset)..anchor.max(offset), cx)
                             });
+                            if view.appearance.layout.typewriter_mode {
+                                click_reveal.set(Some(CaretReveal::Center));
+                            }
                             cx.notify();
                         }),
                     )
@@ -348,7 +368,9 @@ impl Workspace {
                     |_, _, _| (),
                     move |bounds, (), window, cx| {
                         let input = paint_input.read(cx);
-                        if !input.focus().is_focused(window) {
+                        let focused = input.focus().is_focused(window);
+                        let pending_reveal = reveal.get();
+                        if !focused && pending_reveal.is_none() {
                             return;
                         }
                         let caret = visual.caret(input.cursor()).or_else(|| {
@@ -360,10 +382,10 @@ impl Workspace {
                             })
                         });
                         if let Some(caret) = caret {
-                            if input.selection().is_empty() {
+                            if focused && input.selection().is_empty() {
                                 window.paint_quad(gpui::fill(caret, color));
                             }
-                            if let Some(mode) = reveal.get()
+                            if let Some(mode) = pending_reveal
                                 && reveal_visual_caret(caret, &scroll, &padding, mode, window)
                             {
                                 reveal.set(None);
@@ -506,10 +528,30 @@ impl Workspace {
         });
         let hover_workspace = cx.weak_entity();
         let hover_from = path.to_owned();
+        let spellcheck = vault
+            .entries
+            .get(path)
+            .is_none_or(|entry| entry.kind != Kind::Outline)
+            .then(|| self.active_spellchecker())
+            .flatten();
+        let active_caret = active.map(|(start, caret)| start + caret);
+        let find = source_start.and_then(|start| {
+            self.find_highlights_for(
+                slot,
+                path,
+                start,
+                document.markdown.clone(),
+                document.source_offset.clone(),
+                cx,
+            )
+        });
         let handlers = references::ReferenceHandlers {
             follow,
             point: point_source,
             visual,
+            spellcheck,
+            active_caret,
+            find,
             image: Some(self.markdown_image_controls(
                 slot,
                 path,
@@ -849,6 +891,18 @@ impl Workspace {
                         .absolute()
                         .inset_0(),
                     )
+                    .into_any_element()
+            } else {
+                child
+            };
+            let child = if self.appearance.layout.focus_mode
+                && active.is_some()
+                && active_block != Some(index)
+            {
+                div()
+                    .debug_selector(move || format!("focus-dimmed-{index}"))
+                    .opacity(0.38)
+                    .child(child)
                     .into_any_element()
             } else {
                 child
@@ -1266,7 +1320,7 @@ fn markdown_pastes_clipboard_images_as_rendered_vault_attachments(cx: &mut gpui:
             view.open_document(0, page.clone(), window, cx);
         })
         .unwrap();
-    let svg = include_bytes!("../../twome_colored.svg");
+    let svg = include_bytes!("../../stwdiu_colored.svg");
     let image = gpui::Image::from_bytes(gpui::ImageFormat::Svg, svg.to_vec());
     let shortcut = if cfg!(target_os = "macos") {
         "cmd-v"

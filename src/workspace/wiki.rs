@@ -1327,7 +1327,7 @@ fn wiki_cover_picker_persists_the_attachment_behind_the_entry_heading(
     let config = tempfile::tempdir().unwrap();
     let source = tempfile::tempdir().unwrap();
     let image = source.path().join("cover.svg");
-    let bytes = include_bytes!("../../twome_colored.svg");
+    let bytes = include_bytes!("../../stwdiu_colored.svg");
     std::fs::write(&image, bytes).unwrap();
     let mut vault = Vault::open(directory.path()).unwrap();
     let wiki = vault.create_wiki("World", "Places").unwrap();

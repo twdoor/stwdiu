@@ -8,8 +8,8 @@ android-activity = { version = "0.6.1", features = ["native-activity"] }
 jni = "0.22"
 
 [package]
-name = "twome"
-version = "0.7.0"
+name = "stwdiu"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.95"
 
@@ -23,17 +23,22 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 dirs = "6"
 ely-core = "=0.2.0"
 ely-documents = "=0.1.1"
+flate2 = "1.1"
+fontdb = "0.23"
 gpui.workspace = true
 image = { version = "0.25", default-features = false }
+pdf-writer = "0.16"
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+spellbook = "0.4"
 tempfile = "3"
 toml = "0.9"
 toml_edit = "0.25"
+ttf-parser = "0.25"
 unicode-segmentation = "1"
 url = "2"
 walkdir = "2"
@@ -44,13 +49,13 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features =
 [build-dependencies]
 embed-resource = "3"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 semver = "1"
 
 [profile.dev]
 debug = 0
 
-[profile.dev.package.twome]
+[profile.dev.package.stwdiu]
 opt-level = 1
 
 [profile.dev.package.ely-core]

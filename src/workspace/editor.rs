@@ -451,17 +451,25 @@ impl Workspace {
             match event {
                 InputEvent::Changed => {
                     view.return_to_writing(cx);
+                    let reveal_mode = view.caret_reveal_mode();
+                    let smart_typography = view.appearance.layout.smart_typography;
                     let pane = &mut view.panes[slot];
                     let editor = pane.editors.get_mut(&event_path).unwrap();
                     editor.completion.set(Default::default());
+                    {
+                        let field = input.read(cx);
+                        editor.pairs.get_mut().changed(field);
+                    }
+                    if smart_typography {
+                        editor.pairs.get_mut().after_change(&input, true, cx);
+                    }
                     let field = input.read(cx);
-                    editor.pairs.get_mut().changed(field);
                     let count = field.edits().0;
                     if editor.edit_count != count {
                         editor.edit_count = count;
                         pane.chapter_history.redo.clear();
                     }
-                    editor.reveal.set(Some(CaretReveal::KeepVisible));
+                    editor.reveal.set(Some(reveal_mode));
                     view.index_mobile_links(&input, cx);
                     view.editor_changed(cx);
                 }
@@ -506,6 +514,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let reveal_mode = self.caret_reveal_mode();
         for (slot, pane) in self.panes.iter_mut().enumerate() {
             let Some(editor) = pane
                 .editors
@@ -519,7 +528,7 @@ impl Workspace {
                 pane.selected_editor = Some(editor.path.clone());
                 pane.enter = None;
             }
-            editor.reveal.set(Some(CaretReveal::KeepVisible));
+            editor.reveal.set(Some(reveal_mode));
             if pane.link_hover.take().is_some() {
                 pane.hover_close = None;
                 cx.notify();
@@ -572,8 +581,14 @@ impl Workspace {
             }
             if self.form.is_none()
                 && self.context_menu.is_none()
-                && self.appearance.layout.auto_pairs
-                && editor.pairs.borrow_mut().key(key, &editor.input, cx)
+                && (self.appearance.layout.auto_pairs || self.appearance.layout.smart_typography)
+                && editor.pairs.borrow_mut().key(
+                    key,
+                    &editor.input,
+                    self.appearance.layout.auto_pairs,
+                    self.appearance.layout.smart_typography,
+                    cx,
+                )
             {
                 pane.enter = None;
                 pane.chapter_history.backspace = false;

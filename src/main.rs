@@ -4,22 +4,22 @@ use std::path::PathBuf;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 #[cfg(target_os = "linux")]
-use twome::desktop;
-use twome::{APP_ID, Workspace};
+use stwdiu::desktop;
+use stwdiu::{APP_ID, Workspace};
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
     let first = arguments.next();
     let vault = match first.as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("--help" | "-h") => {
-            println!("Usage: twome [--] [VAULT_FOLDER]\n       twome --version");
+            println!("Usage: stwdiu [--] [VAULT_FOLDER]\n       stwdiu --version");
             #[cfg(target_os = "linux")]
-            println!("       twome --install-desktop");
+            println!("       stwdiu --install-desktop");
             return;
         }
         Some("--") => arguments.next(),
         Some("--version") if arguments.len() == 0 => {
-            println!("twome {}", env!("CARGO_PKG_VERSION"));
+            println!("stwdiu {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         #[cfg(target_os = "linux")]
@@ -27,7 +27,7 @@ fn main() {
             match desktop::install() {
                 Ok(entry) => println!("{}", entry.display()),
                 Err(error) => {
-                    eprintln!("Install Twome desktop entry: {error:#}");
+                    eprintln!("Install Stwdiu desktop entry: {error:#}");
                     std::process::exit(1);
                 }
             }
@@ -36,21 +36,21 @@ fn main() {
         _ => first,
     };
     if arguments.next().is_some() {
-        eprintln!("Usage: twome [VAULT_FOLDER]");
+        eprintln!("Usage: stwdiu [VAULT_FOLDER]");
         std::process::exit(2);
     }
     let vault = vault.map(PathBuf::from);
 
     #[cfg(target_os = "linux")]
     if let Err(error) = desktop::refresh() {
-        eprintln!("Refresh Twome desktop icon: {error:#}");
+        eprintln!("Refresh Stwdiu desktop icon: {error:#}");
     }
 
     gpui_platform::application()
         .with_assets(ely_core::Assets)
         .run(move |cx: &mut App| {
             if let Err(error) = ely_core::init(cx) {
-                eprintln!("Start Twome: {error:#}");
+                eprintln!("Start Stwdiu: {error:#}");
                 cx.quit();
                 return;
             }
@@ -58,7 +58,7 @@ fn main() {
             let window = cx.open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Twome".into()),
+                        title: Some("Stwdiu".into()),
                         ..Default::default()
                     }),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -69,7 +69,7 @@ fn main() {
                 move |window, cx| cx.new(|cx| Workspace::new(vault, window, cx)),
             );
             if let Err(error) = window {
-                eprintln!("Open Twome: {error:#}");
+                eprintln!("Open Stwdiu: {error:#}");
                 cx.quit();
                 return;
             }

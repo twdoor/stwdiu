@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use crate::mobile_storage::ApkInstallStatus;
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
 use ely_core::{
     buttons::{Button, ButtonVariant},
@@ -22,12 +25,16 @@ enum Status {
     Current,
     Available(Update, Option<String>),
     Installing,
+    #[cfg(target_os = "linux")]
     Installed(semver::Version),
+    Android(Update, ApkInstallStatus),
     Failed(String),
 }
 
 pub(super) struct Updates {
+    #[cfg(target_os = "linux")]
     appimage: Option<PathBuf>,
+    dismissed: bool,
     include_prereleases: bool,
     status: Status,
     task: Option<Task<()>>,
@@ -36,21 +43,29 @@ pub(super) struct Updates {
 impl Updates {
     pub(super) fn new(config_dir: &Path) -> Self {
         Self {
+            #[cfg(target_os = "linux")]
             appimage: updates::executable_path()
                 .ok()
                 .filter(|path| updates::is_appimage(path)),
+            dismissed: false,
             include_prereleases: config::include_prereleases(config_dir),
             status: Status::Unchecked,
             task: None,
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn is_installing(&self) -> bool {
         matches!(self.status, Status::Installing)
     }
 
     fn pending_restart(&self) -> bool {
-        matches!(self.status, Status::Installing | Status::Installed(_))
+        match self.status {
+            Status::Installing => true,
+            #[cfg(target_os = "linux")]
+            Status::Installed(_) => true,
+            _ => false,
+        }
     }
 }
 
@@ -61,7 +76,22 @@ impl Workspace {
         }
         self.updates.status = Status::Checking;
         let include_prereleases = self.updates.include_prereleases;
-        let task = cx.background_spawn(async move { updates::check(include_prereleases) });
+        let provider = self.mobile.as_ref().map(|phone| phone.provider.clone());
+        let task = cx.background_spawn(async move {
+            if let Some(provider) = provider {
+                anyhow::ensure!(
+                    !cfg!(all(target_os = "android", not(target_arch = "aarch64"))),
+                    "GitHub updates require the ARM64 phone build"
+                );
+                return updates::check_with(include_prereleases, updates::ANDROID_ASSET, |url| {
+                    provider.http_get(url, 8 * 1024 * 1024)
+                });
+            }
+            #[cfg(target_os = "linux")]
+            return updates::check(include_prereleases);
+            #[cfg(target_os = "android")]
+            anyhow::bail!("Android update provider unavailable")
+        });
         self.updates.task = Some(cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |view, cx| {
@@ -91,16 +121,46 @@ impl Workspace {
     }
 
     fn install_update(&mut self, cx: &mut Context<Self>) {
-        let (Some(appimage), Status::Available(update, _)) =
-            (&self.updates.appimage, &self.updates.status)
-        else {
-            return;
+        let update = match &self.updates.status {
+            Status::Available(update, _) | Status::Android(update, _) if update.can_verify => {
+                update.clone()
+            }
+            _ => return,
         };
-        if !update.can_verify {
+        if let Some(phone) = &self.mobile {
+            let provider = phone.provider.clone();
+            let directory = self.config_dir.clone();
+            if !self.flush(cx) {
+                return;
+            }
+            self.updates.status = Status::Installing;
+            let task = cx.background_spawn(async move {
+                let result = updates::install_android(provider.as_ref(), &directory, &update);
+                (update, result)
+            });
+            self.updates.task = Some(cx.spawn(async move |view, cx| {
+                let (update, result) = task.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.updates.status = match result {
+                        Ok(status) => Status::Android(update, status),
+                        Err(error) => Status::Available(update, Some(format!("{error:#}"))),
+                    };
+                    cx.notify();
+                });
+            }));
+            cx.notify();
             return;
         }
+        #[cfg(target_os = "linux")]
+        self.install_appimage(update, cx);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn install_appimage(&mut self, update: Update, cx: &mut Context<Self>) {
+        let Some(appimage) = &self.updates.appimage else {
+            return;
+        };
         let appimage = appimage.clone();
-        let update = update.clone();
         self.updates.status = Status::Installing;
         let task = cx.background_spawn(async move {
             let result = updates::install(&update, &appimage);
@@ -119,6 +179,7 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(target_os = "linux")]
     fn restart_after_update(&mut self, cx: &mut Context<Self>) {
         let Some(appimage) = self.updates.appimage.clone() else {
             return;
@@ -133,14 +194,78 @@ impl Workspace {
         }
     }
 
+    pub(super) fn mobile_update_banner(&self, cx: &Context<Self>) -> Option<Div> {
+        if self.updates.dismissed {
+            return None;
+        }
+        let Status::Available(update, _) = &self.updates.status else {
+            return None;
+        };
+        Some(
+            row()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .flex_wrap()
+                .child(format!("Stwdiu {} available", update.version))
+                .child(
+                    gpui::div().debug_selector(|| "review-update".into()).child(
+                        Button::new("review-update", "Review")
+                            .size(ControlSize::Sm)
+                            .primary()
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.open_settings_tab(super::settings::Tab::Updates, window, cx);
+                            })),
+                    ),
+                )
+                .child(
+                    Button::new("dismiss-update", "Later")
+                        .size(ControlSize::Sm)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.updates.dismissed = true;
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
     pub(super) fn update_notice(&self, cx: &Context<Self>) -> Option<Div> {
         let colors = &cx.theme().colors;
         let notice = match &self.updates.status {
             Status::Installing => {
                 small_label("Downloading and installing update…", colors.fg_muted)
             }
+            Status::Android(update, status) => {
+                let (message, label) = match status {
+                    ApkInstallStatus::PermissionRequested => (
+                        "Allow Stwdiu to install apps in Android settings, then return and tap Continue.",
+                        "Continue",
+                    ),
+                    ApkInstallStatus::Prompted => (
+                        "Confirm the update in Android’s installer. If you cancelled, you can retry.",
+                        "Retry",
+                    ),
+                };
+                column()
+                    .gap_2()
+                    .child(format!("Stwdiu {}", update.version))
+                    .child(message)
+                    .child(
+                        gpui::div()
+                            .debug_selector(|| "continue-update".into())
+                            .child(
+                                Button::new("continue-update", label).primary().on_click(
+                                    cx.listener(|view, _, _, cx| view.install_update(cx)),
+                                ),
+                            ),
+                    )
+            }
             Status::Available(update, error) => {
-                let can_install = self.updates.appimage.is_some() && update.can_verify;
+                #[cfg(target_os = "linux")]
+                let supported = self.mobile.is_some() || self.updates.appimage.is_some();
+                #[cfg(target_os = "android")]
+                let supported = true;
+                let can_install = supported && update.can_verify;
                 let url = update.url.clone();
                 column()
                     .gap_1()
@@ -148,34 +273,47 @@ impl Workspace {
                         row()
                             .flex_wrap()
                             .gap_2()
-                            .child(format!("Twome {} is available", update.version))
+                            .child(format!("Stwdiu {} is available", update.version))
                             .when(can_install, |row| {
                                 row.child(
-                                    Button::new("install-update", "Update")
-                                        .size(ControlSize::Sm)
-                                        .primary()
-                                        .on_click(cx.listener(|view, _, _, cx| {
-                                            view.install_update(cx);
-                                        })),
+                                    gpui::div()
+                                        .debug_selector(|| "install-update".into())
+                                        .child(
+                                            Button::new("install-update", "Update")
+                                                .size(ControlSize::Sm)
+                                                .primary()
+                                                .on_click(cx.listener(|view, _, _, cx| {
+                                                    view.install_update(cx);
+                                                })),
+                                        ),
                                 )
                             })
                             .child(
                                 Button::new("view-release", "View release")
                                     .size(ControlSize::Sm)
                                     .variant(ButtonVariant::Ghost)
-                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        if let Some(phone) = &view.mobile {
+                                            if let Err(error) = phone.provider.open_release(&url) {
+                                                view.set_status(error, cx);
+                                            }
+                                        } else {
+                                            cx.open_url(&url);
+                                        }
+                                    })),
                             ),
                     )
                     .when_some(error.as_ref(), |notice, error| {
                         notice.child(small_label(error.clone(), colors.danger))
                     })
             }
+            #[cfg(target_os = "linux")]
             Status::Installed(version) => row()
                 .flex_wrap()
                 .gap_2()
-                .child(format!("Twome {version} installed. Restart to finish."))
+                .child(format!("Stwdiu {version} installed. Restart to finish."))
                 .child(
-                    Button::new("restart-updated", "Restart Twome")
+                    Button::new("restart-updated", "Restart Stwdiu")
                         .size(ControlSize::Sm)
                         .primary()
                         .on_click(cx.listener(|view, _, _, cx| view.restart_after_update(cx))),
@@ -199,6 +337,7 @@ impl Workspace {
             .child(small_label("Updates", colors.fg_muted))
             .child(
                 row()
+                    .flex_wrap()
                     .justify_between()
                     .gap_2()
                     .child(format!("Running version {}", updates::VERSION))

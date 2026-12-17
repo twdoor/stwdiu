@@ -1,6 +1,6 @@
 [package]
-name = "twome-android"
-version = "0.7.0"
+name = "stwdiu-android"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -17,4 +17,4 @@ gpui-mobile = { path = "gpui-mobile", features = ["clipboard", "file_selector"] 
 jni.workspace = true
 log = "0.4"
 serde_json = "1"
-twome = { path = ".." }
+stwdiu = { path = ".." }

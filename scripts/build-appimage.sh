@@ -13,7 +13,7 @@ output=$4
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
-appdir=$stage/Twome.AppDir
+appdir=$stage/Stwdiu.AppDir
 architecture() {
     case "$(LC_ALL=C file -Lb -- "$1")" in
         "ELF 64-bit LSB "*x86-64*) echo x86_64 ;;
@@ -26,12 +26,12 @@ if [ "$arch" != "$(architecture "$runtime")" ]; then
     echo "The AppImage runtime must match the $arch executable." >&2
     exit 1
 fi
-asset=Twome-$arch.AppImage
+asset=Stwdiu-$arch.AppImage
 
-install -Dm755 "$binary" "$appdir/usr/bin/twome"
+install -Dm755 "$binary" "$appdir/usr/bin/stwdiu"
 install -Dm755 "$root/packaging/AppRun" "$appdir/AppRun"
 install -Dm644 "$root/packaging/org.twdoor.twome.desktop" "$appdir/org.twdoor.twome.desktop"
-install -Dm644 "$root/twome_colored.svg" "$appdir/org.twdoor.twome.svg"
+install -Dm644 "$root/stwdiu_colored.svg" "$appdir/org.twdoor.twome.svg"
 ln -s org.twdoor.twome.svg "$appdir/.DirIcon"
 
 # Keep bundled libraries scoped to the AppImage with a relative runpath.
@@ -45,7 +45,7 @@ for library in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
     install -Dm644 "$source" "$appdir/usr/lib/$library"
     patchelf --set-rpath "\$ORIGIN" "$appdir/usr/lib/$library"
 done
-patchelf --set-rpath "\$ORIGIN/../lib" "$appdir/usr/bin/twome"
+patchelf --set-rpath "\$ORIGIN/../lib" "$appdir/usr/bin/stwdiu"
 desktop-file-validate "$appdir/org.twdoor.twome.desktop"
 
 mkdir -p -- "$output"

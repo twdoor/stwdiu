@@ -67,10 +67,17 @@ actions! {
         Quote => "block quote", Quote;
         Bullets => "bulleted list", List;
         Link => "insert link", Link;
+        Find => "find in document", Search;
+        Replace => "find and replace", PenLine;
+        Spellcheck => "toggle spellcheck", CheckCheck;
+        TypewriterMode => "toggle typewriter scrolling", Target;
+        FocusMode => "toggle focus dimming", BookOpen;
+        SmartTypography => "toggle smart typography", Quote;
         Undo => "undo", Undo2;
         Redo => "redo", Redo2;
     }
     "Vault" {
+        SearchVault => "search in vault", Search;
         Browse => "open vault folder", FolderOpen;
         Open => "open vault by path", Folder;
         NewVault => "new vault", FolderPlus;
@@ -90,6 +97,7 @@ actions! {
         NewCategory => "new wiki category", FolderPlus;
         Rename => "rename document", Pencil;
         Move => "move file to folder", Folder;
+        Export => "export document", Download;
     }
     "Manuscripts and outlines" {
         Chapters => "show chapters", List;
@@ -110,13 +118,29 @@ impl Action {
             "format" | "formatting" => Self::FORMATTING.contains(self),
             "keys" | "keybinds" | "hotkeys" | "bindings" => *self == Self::Shortcuts,
             "font" | "typography" | "writing width" | "line height" | "writing settings" => {
-                *self == Self::Settings
+                *self == Self::Settings || *self == Self::SmartTypography
             }
             "theme" | "colors" | "palette" | "motion" => *self == Self::Appearance,
             "italicize" | "emphasis" => *self == Self::Italic,
             "strong" => *self == Self::Bold,
             "bullets" | "unordered list" => *self == Self::Bullets,
             "table of contents" => *self == Self::Chapters,
+            "spell" | "spellcheck" | "spelling" | "dictionary" => {
+                *self == Self::Spellcheck || *self == Self::Settings
+            }
+            "find" | "search" | "replace" => {
+                matches!(self, Self::Find | Self::Replace | Self::SearchVault)
+            }
+            "export" | "pdf" | "epub" | "print" | "preview" | "ieee" | "compile" => {
+                *self == Self::Export
+            }
+            "typewriter" | "center line" | "centered" => *self == Self::TypewriterMode,
+            "focus" | "dim" | "dimming" | "zen" => {
+                matches!(self, Self::FocusMode | Self::TypewriterMode)
+            }
+            "smart quotes" | "curly quotes" | "em dash" | "ellipsis" => {
+                *self == Self::SmartTypography
+            }
             _ => false,
         }
     }

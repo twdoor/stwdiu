@@ -1,6 +1,6 @@
 # The build script downloads the pinned source into target/ and applies the
 # Android input patch. This manifest keeps desktop Cargo metadata independent
-# of that download and uses the same GPUI version as Twome.
+# of that download and uses the same GPUI version as Stwdiu.
 [package]
 name = "gpui-mobile"
 version = "0.1.0"

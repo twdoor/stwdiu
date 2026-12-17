@@ -1,5 +1,5 @@
 # Keep debug APK builds fast without changing the desktop build profile.
-[profile.dev.package.twome]
+[profile.dev.package.stwdiu]
 opt-level = 0
 
 [profile.dev.package.ely-core]

@@ -237,6 +237,9 @@ pub(super) fn preview_excerpt(
             visual: None,
             toggle_task: None,
             image: None,
+            spellcheck: None,
+            active_caret: None,
+            find: None,
         },
         references::MarkdownLayout {
             size: TextSize::Sm,
@@ -293,6 +296,12 @@ impl Render for Workspace {
             self.chapter_drop = None;
             *self.chapter_ghost_bounds.borrow_mut() = None;
         }
+        let catalog = self.export_fonts.clone();
+        for pane in &mut self.panes {
+            if let Some(state) = &mut pane.export {
+                state.ensure_layout(catalog.as_deref(), cx);
+            }
+        }
         let now = cx.background_executor().now();
         if self
             .closing_form
@@ -308,6 +317,7 @@ impl Render for Workspace {
             window.request_animation_frame();
         }
         self.update_split_layout(window, cx);
+        self.sync_spellcheck_vault_words();
         for slot in self.visible_slots() {
             self.sync_index_editor(slot, cx);
             self.sync_manuscript_editors(slot, window, cx);
@@ -348,7 +358,7 @@ impl Render for Workspace {
         };
         let settings_open = matches!(self.form, Some((_, Form::Settings)));
         column()
-            .key_context("Twome")
+            .key_context("Stwdiu")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::dispatch_shortcut))
             .when(settings_open, |root| {
@@ -387,7 +397,7 @@ impl Render for Workspace {
                     .when(visible && !compact, |body| {
                         body.child(self.project_sidebar(vault, &catalog, false, cx))
                     })
-                    .child(self.pane(first, vault, &catalog, first_width, cx))
+                    .child(self.pane(first, vault, &catalog, first_width, window, cx))
                     .when(split, |body| {
                         body.on_mouse_move(cx.listener(
                             move |view, event: &gpui::MouseMoveEvent, _, cx| {
@@ -434,6 +444,7 @@ impl Render for Workspace {
                             vault,
                             &catalog,
                             split_width - left_width,
+                            window,
                             cx,
                         ))
                     })
@@ -640,6 +651,8 @@ impl Workspace {
             // Stay in the shortcuts list.
         } else if key == "escape" && !modifiers.modified() && self.form.is_some() {
             self.dismiss_popup(window, cx);
+        } else if key == "escape" && !modifiers.modified() && self.close_find_bar(window, cx) {
+            // Return focus to the editor after closing the find bar.
         } else if key == "escape" && !modifiers.modified() && self.sidebar.drawer {
             self.sidebar.drawer = false;
             cx.notify();
@@ -752,7 +765,7 @@ impl Workspace {
                                     .text_size(px(18.))
                                     .font_family(cx.theme().font_family.clone())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Twome"),
+                                    .child("Stwdiu"),
                             )
                     })
                     .when_some(self.vault.as_ref(), |bar, vault| {
@@ -868,6 +881,7 @@ impl Workspace {
         vault: &Vault,
         catalog: &super::home::Catalog,
         pane_width: f32,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let pane = &self.panes[slot];
@@ -885,6 +899,12 @@ impl Workspace {
                 })
                 .into_any_element(),
             Page::Wiki(folder) => self.wiki(slot, folder, None, vault, pane_width, cx),
+            Page::Export(_) => column()
+                .min_h_0()
+                .flex_1()
+                .child(self.pane_header(slot, vault, pane_width, cx))
+                .child(self.export_page(slot, pane_width, window, cx))
+                .into_any_element(),
             Page::Document(path) => {
                 if let Some((folder, _)) = &wiki {
                     self.wiki(slot, folder, Some(path), vault, pane_width, cx)
@@ -1015,6 +1035,9 @@ impl Workspace {
                     .when(pane.document().is_some(), |bar| {
                         bar.children(self.document_controls(slot, vault, pane_width, cx))
                     })
+                    .when(matches!(pane.page, Page::Export(_)), |bar| {
+                        bar.children(self.export_header_controls(slot, cx))
+                    })
                     .when(self.show_split(), |bar| {
                         bar.child(
                             IconButton::new(("close-pane", slot), IconName::X)
@@ -1046,6 +1069,7 @@ impl Workspace {
             Page::Home => "Overview".to_owned(),
             Page::Wiki(folder) => display_name(folder),
             Page::Document(path) => vault.entries[path].title.clone(),
+            Page::Export(path) => format!("Export · {}", vault.entries[path].title),
         };
         div()
             .min_w_0()
@@ -1329,6 +1353,9 @@ impl Workspace {
     ) -> AnyElement {
         if form == Form::Commands {
             return self.command_panel_view(slot, window, cx).into_any_element();
+        }
+        if form == Form::VaultSearch {
+            return self.vault_search_view(slot, window, cx);
         }
         let colors = &cx.theme().colors;
         let creation = form.creation();

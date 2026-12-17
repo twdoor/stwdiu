@@ -61,7 +61,7 @@ fn with_manuscript_shortcuts(
     cx: &Context<Workspace>,
 ) -> Stateful<Div> {
     surface
-        .key_context("TwomeManuscript")
+        .key_context("StwdiuManuscript")
         .capture_key_down(cx.listener(move |view, event, window, cx| {
             view.handle_manuscript_key(slot, event, window, cx)
         }))
@@ -551,6 +551,7 @@ impl Workspace {
                         ),
                 )
             })
+            .children(self.find_bar_view(slot, cx))
             .into_any_element()
     }
 
@@ -637,6 +638,11 @@ impl Workspace {
         let pane = &self.panes[slot];
         let book = pane.document().unwrap();
         let manuscript_style = &templates::builtin(Kind::Manuscript).style;
+        let focus_active = self.appearance.layout.focus_mode
+            && pane
+                .editors
+                .values()
+                .any(|ed| ed.input.read(cx).focus().is_focused(window));
         let mut shown = BTreeSet::new();
         let items = vault.manuscript_items(book, &chapters);
         column()
@@ -684,6 +690,7 @@ impl Workspace {
                             .debug_selector(move || selector)
                             .gap_3()
                             .pt_3()
+                            .when(focus_active, |row| row.opacity(0.38))
                             .child(small_label(title.to_uppercase(), colors.fg_muted))
                             .child(div().flex_1().border_t_1().border_color(colors.border))
                             .into_any_element();
@@ -744,24 +751,39 @@ impl Workspace {
                 );
                 let body = body_without_title(text, &[&chapter.title, &file_title(path)]);
                 let start = text.len() - body.len();
+                let active_chapter = editor.filter(|editor| {
+                    first
+                        && (self.mobile.is_some()
+                            || editor.input.read(cx).focus().is_focused(window))
+                });
                 let child = column()
                     .id(("chapter", index))
                     .gap_3()
                     .pt_3()
-                    .child(self.editable_document_title(slot, path, &chapter.title, false, cx))
+                    .when(focus_active && active_chapter.is_none(), |col| {
+                        col.opacity(0.38)
+                    })
                     .child(
-                        if let Some(editor) = editor.filter(|editor| {
-                            first
-                                && (self.mobile.is_some()
-                                    || editor.input.read(cx).focus().is_focused(window))
-                        }) {
-                            with_manuscript_shortcuts(
-                                self.live_editor(slot, editor, start, style, cx),
+                        div()
+                            .when(focus_active && active_chapter.is_some(), |el| {
+                                el.opacity(0.55)
+                            })
+                            .child(self.editable_document_title(
                                 slot,
+                                path,
+                                &chapter.title,
+                                false,
                                 cx,
-                            )
-                            .into_any_element()
-                        } else if body.trim().is_empty() {
+                            )),
+                    )
+                    .child(if let Some(editor) = active_chapter {
+                        with_manuscript_shortcuts(
+                            self.live_editor(slot, editor, start, style, cx),
+                            slot,
+                            cx,
+                        )
+                        .into_any_element()
+                    } else if body.trim().is_empty() {
                             let path = path.clone();
                             self.manuscript_placeholder(
                                 (slot, position),

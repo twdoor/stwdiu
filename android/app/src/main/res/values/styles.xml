@@ -1,5 +1,5 @@
 <resources>
-    <style name="Twome" parent="android:style/Theme.Material.NoActionBar">
+    <style name="Stwdiu" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">#17181e</item>
         <item name="android:statusBarColor">#17181e</item>
         <item name="android:navigationBarColor">#17181e</item>

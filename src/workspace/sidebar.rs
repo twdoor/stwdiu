@@ -262,7 +262,7 @@ impl Workspace {
                             let actions = match &context {
                                 Page::Wiki(root) => Self::wiki_context_actions(slot, root),
                                 Page::Document(path) => view.document_context_actions(slot, path),
-                                Page::Home => return,
+                                Page::Home | Page::Export(_) => return,
                             };
                             view.show_context_actions(event, window, actions, cx);
                         }),

@@ -3959,7 +3959,7 @@ fn image_menu_opens_edits_replaces_and_removes_a_linked_image(cx: &mut TestAppCo
     let config = tempfile::tempdir().unwrap();
     let files = tempfile::tempdir().unwrap();
     let source = "Before.\n\n[![Old alt][graphic]](#after)\n\n## After {#after}\n\n[graphic]: ./image.svg \"Credits\"\n";
-    let svg = include_bytes!("../../twome_colored.svg");
+    let svg = include_bytes!("../../stwdiu_colored.svg");
     let replacement = files.path().join("replacement.svg");
     fs::write(&replacement, svg).unwrap();
 
@@ -4067,7 +4067,7 @@ fn wiki_cover_can_open_and_be_removed_without_removing_the_file(cx: &mut TestApp
     let wiki = vault.create_wiki("World", "Places").unwrap();
     let page = vault.create_in(Kind::Wiki, &wiki, "Village").unwrap();
     vault
-        .set_wiki_cover(&page, "svg", include_bytes!("../../twome_colored.svg"))
+        .set_wiki_cover(&page, "svg", include_bytes!("../../stwdiu_colored.svg"))
         .unwrap();
     let asset = vault.wiki_cover(&page).unwrap();
     cx.update(ely_core::init_for_tests);
@@ -4644,10 +4644,10 @@ fn icon_tooltip_grows_from_the_hover_point_and_leaves_the_toolbar_in_place(
     let toggle = app.debug_bounds("toggle-sidebar").unwrap();
     let pointer = toggle.center();
     app.simulate_mouse_move(pointer, None, gpui::Modifiers::default());
-    assert!(app.debug_bounds("twome-tooltip").is_none());
+    assert!(app.debug_bounds("stwdiu-tooltip").is_none());
     cx.dispatcher.advance_clock(Duration::from_millis(500));
     app.update(|window, cx| window.simulate_next_frame(cx));
-    let tooltip = app.debug_bounds("twome-tooltip").unwrap();
+    let tooltip = app.debug_bounds("stwdiu-tooltip").unwrap();
     // A small move on the same button must not drag the origin along with it.
     app.simulate_mouse_move(
         pointer + gpui::point(px(6.), px(0.)),
@@ -4670,7 +4670,7 @@ fn icon_tooltip_grows_from_the_hover_point_and_leaves_the_toolbar_in_place(
     });
     cx.dispatcher.advance_clock(Duration::from_millis(120));
     app.update(|window, cx| window.simulate_next_frame(cx));
-    assert_eq!(app.debug_bounds("twome-tooltip"), Some(tooltip));
+    assert_eq!(app.debug_bounds("stwdiu-tooltip"), Some(tooltip));
     assert_eq!(app.debug_bounds("toggle-sidebar"), Some(toggle));
     app.simulate_mouse_move(
         gpui::point(px(500.), px(400.)),
@@ -4678,7 +4678,7 @@ fn icon_tooltip_grows_from_the_hover_point_and_leaves_the_toolbar_in_place(
         gpui::Modifiers::default(),
     );
     app.update(|window, cx| window.simulate_next_frame(cx));
-    assert!(app.debug_bounds("twome-tooltip").is_none());
+    assert!(app.debug_bounds("stwdiu-tooltip").is_none());
 }
 
 #[gpui::test]
@@ -5273,7 +5273,7 @@ fn library_covers_are_portable_replaceable_and_optional(cx: &mut TestAppContext)
     let config = tempfile::tempdir().unwrap();
     let files = tempfile::tempdir().unwrap();
     let original = files.path().join("Art.svg");
-    let bytes = include_bytes!("../../twome_colored.svg");
+    let bytes = include_bytes!("../../stwdiu_colored.svg");
     fs::write(&original, bytes).unwrap();
     let mut vault = Vault::open(directory.path()).unwrap();
     let page = vault.create(Kind::Text, "Draft").unwrap();
@@ -5317,7 +5317,7 @@ fn library_covers_are_portable_replaceable_and_optional(cx: &mut TestAppContext)
     assert_eq!(image().unwrap(), stored);
     action(&mut app, "context-menu/choose-cover/Change cover image");
     let replacement = files.path().join("Other.svg");
-    fs::write(&replacement, include_bytes!("../../twome_albedo.svg")).unwrap();
+    fs::write(&replacement, include_bytes!("../../stwdiu_albedo.svg")).unwrap();
     cx.simulate_path_prompt_response(|_| Some(vec![replacement.clone()]));
     cx.run_until_parked();
     assert_ne!(image().unwrap(), stored);
@@ -5402,4 +5402,622 @@ fn desktop_outline_drag_shows_live_ghost_preview_and_nests(cx: &mut TestAppConte
         text.contains("- Middle\n  - Opening\n"),
         "expected Opening nested inside Middle: {text}"
     );
+}
+
+#[gpui::test]
+fn spellcheck_uses_wiki_terms_suggests_and_persists_custom_words(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let dicts = config.path().join("dictionaries");
+    fs::create_dir_all(&dicts).unwrap();
+    fs::write(
+        dicts.join("en_US.aff"),
+        "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\n",
+    )
+    .unwrap();
+    fs::write(
+        dicts.join("en_US.dic"),
+        "6\nhello\nmet\nby\nthe\nand\nshore\n",
+    )
+    .unwrap();
+
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let entry = vault.create(Kind::Wiki, "Lake Orin").unwrap();
+    vault.set_metadata(&entry, true, "Kaelen").unwrap();
+    let draft = vault.create(Kind::Text, "Draft").unwrap();
+    vault
+        .save_editor_text(
+            &draft,
+            "Orin and Kaelen met Oirn by the helo Sangu shore.".into(),
+        )
+        .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, draft.clone(), window, cx);
+        })
+        .unwrap();
+    let app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            let checker = view
+                .active_spellchecker()
+                .expect("spellchecker loaded from test dictionary");
+            assert!(checker.is_correct("Orin"));
+            assert!(checker.is_correct("Kaelen"));
+            assert!(checker.is_correct("hello"));
+            assert!(!checker.is_correct("Oirn"));
+            assert!(!checker.is_correct("Sangu"));
+
+            let text = view.panes[0].editor().unwrap().input.read(cx).text().to_owned();
+            let oirn = text.find("Oirn").unwrap();
+            let event = gpui::MouseDownEvent {
+                position: gpui::point(px(200.), px(200.)),
+                button: gpui::MouseButton::Right,
+                ..Default::default()
+            };
+            view.open_writing_menu(0, &draft, oirn + 1, &event, window, cx);
+            let Some(context_menu::OpenMenu {
+                content:
+                    context_menu::Content::Writing {
+                        spell: Some(spell), ..
+                    },
+                ..
+            }) = &view.context_menu
+            else {
+                panic!("expected spelling menu for misspelled wiki name");
+            };
+            assert_eq!(spell.word, "Oirn");
+            assert_eq!(spell.suggestions.first().map(String::as_str), Some("Orin"));
+
+            // Apply the top suggestion via keyboard Enter.
+            let enter = gpui::Keystroke::parse("enter").unwrap();
+            assert!(view.writing_menu_key(&enter, window, cx));
+            let updated = view.panes[0].editor().unwrap().input.read(cx).text().to_owned();
+            assert!(updated.contains("met Orin by"));
+
+            // Add an invented word to the vault dictionary and verify it persists and clears.
+            view.add_word_to_vault_dictionary("Sangu", cx);
+            assert!(view.active_spellchecker().unwrap().is_correct("Sangu"));
+            assert!(crate::spellcheck::vault_dictionary_path(directory.path()).is_file());
+
+            // Toggle spellcheck off and back on via the action.
+            view.run_action(0, crate::actions::Action::Spellcheck, window, cx);
+            assert!(view.active_spellchecker().is_none());
+            view.run_action(0, crate::actions::Action::Spellcheck, window, cx);
+            assert!(view.appearance.layout.spellcheck);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn find_and_replace_works_across_manuscript_chapters(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let book = vault.create(Kind::Manuscript, "Sea Book").unwrap();
+    let ch1 = vault
+        .create_chapter(
+            &book,
+            Path::new("Texts"),
+            "One",
+            "The lantern burned beside a second lantern.",
+        )
+        .unwrap();
+    let ch2 = vault
+        .create_chapter(
+            &book,
+            Path::new("Texts"),
+            "Two",
+            "At dawn the Lantern went cold.",
+        )
+        .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, book.clone(), window, cx);
+        })
+        .unwrap();
+    let app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.run_action(0, crate::actions::Action::Replace, window, cx);
+            let bar = view.find_bar.as_ref().expect("find bar open");
+            assert!(bar.show_replace);
+            let query_input = bar.query_input.clone();
+            let replace_input = bar.replace_input.clone();
+            query_input.update(cx, |input, cx| input.set_text("lantern", cx));
+            replace_input.update(cx, |input, cx| input.set_text("beacon", cx));
+
+            let matches = view.find_matches(0, cx).unwrap();
+            assert_eq!(matches.len(), 3);
+            assert_eq!(matches[0].path, ch1);
+            assert_eq!(matches[2].path, ch2);
+
+            // Step through matches across chapter boundary.
+            view.step_find_match(false, window, cx);
+            view.step_find_match(false, window, cx);
+            assert_eq!(view.panes[0].selected_editor.as_ref(), Some(&ch2));
+
+            // Replace current match in chapter 2, then replace all remaining in chapter 1.
+            view.replace_current_match(window, cx);
+            assert_eq!(view.find_matches(0, cx).unwrap().len(), 2);
+            view.replace_all_matches(window, cx);
+            assert!(view.find_matches(0, cx).unwrap().is_empty());
+
+            assert!(view.panes[0].editors[&ch1]
+                .input
+                .read(cx)
+                .text()
+                .contains("The beacon burned beside a second beacon."));
+            assert!(view.panes[0].editors[&ch2]
+                .input
+                .read(cx)
+                .text()
+                .contains("At dawn the beacon went cold."));
+
+            assert!(view.close_find_bar(window, cx));
+            assert!(view.find_bar.is_none());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn vault_search_finds_prose_and_jumps_to_match(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let note = vault.create(Kind::Text, "Harbour Note").unwrap();
+    vault
+        .save_editor_text(&note, "First line.\nThe astrolabe rested on oak.".into())
+        .unwrap();
+    let other = vault.create(Kind::Text, "Other").unwrap();
+    vault
+        .save_editor_text(&other, "Nothing to see here.".into())
+        .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.run_action(0, crate::actions::Action::SearchVault, window, cx);
+            assert_eq!(view.form, Some((0, Form::VaultSearch)));
+            view.form_input
+                .update(cx, |input, cx| input.set_text("astrolabe", cx));
+            let results = view.vault_search_results(cx);
+            assert_eq!(results.total_matches, 1);
+            assert_eq!(results.hits[0].path, note);
+            assert_eq!(results.hits[0].line_number, 2);
+
+            view.open_selected_vault_hit(0, false, window, cx);
+            assert!(view.form.is_none());
+            assert_eq!(view.panes[0].document(), Some(note.as_path()));
+            let editor = view.panes[0].editor().expect("editor opened at match");
+            let field = editor.input.read(cx);
+            assert_eq!(&field.text()[field.selection()], "astrolabe");
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn per_vault_spellcheck_language_switches_automatically_between_vaults(cx: &mut TestAppContext) {
+    let config = tempfile::tempdir().unwrap();
+    let dicts = config.path().join("dictionaries");
+    fs::create_dir_all(&dicts).unwrap();
+    fs::write(dicts.join("en_US.aff"), "SET UTF-8\n").unwrap();
+    fs::write(dicts.join("en_US.dic"), "2\nquiet\nwrite\n").unwrap();
+    fs::write(dicts.join("ro_RO.aff"), "SET UTF-8\n").unwrap();
+    fs::write(dicts.join("ro_RO.dic"), "2\nstudiu\ncontur\n").unwrap();
+
+    let ro_vault_dir = tempfile::tempdir().unwrap();
+    let en_vault_dir = tempfile::tempdir().unwrap();
+    Vault::open(ro_vault_dir.path()).unwrap();
+    Vault::open(en_vault_dir.path()).unwrap();
+    crate::spellcheck::save_vault_language(ro_vault_dir.path(), Some("ro_RO")).unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(ro_vault_dir.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            let checker = view.active_spellchecker().expect("Romanian checker loaded");
+            assert_eq!(checker.language, "ro_RO");
+            assert!(checker.is_correct("studiu"));
+            assert!(!checker.is_correct("quiet"));
+
+            // Switch to English vault (uses default Auto -> en_US).
+            assert!(view.open_folder(en_vault_dir.path(), window, cx));
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, _, cx| {
+            let checker = view.active_spellchecker().expect("English checker loaded");
+            assert_eq!(checker.language, "en_US");
+            assert!(checker.is_correct("quiet"));
+            assert!(!checker.is_correct("studiu"));
+
+            // Setting an uninstalled downloadable language surfaces the one-click download option.
+            view.set_vault_spellcheck_language(Some("fr_FR"), cx);
+            assert_eq!(
+                view.missing_spellcheck_download().map(|entry| entry.code),
+                Some("fr_FR")
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn export_command_opens_print_preview_and_exports_ieee_pdf_epub_and_markdown(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+
+    // Install a custom export template in <config_dir>/export-templates/.
+    let tmpl_dir = config.path().join("export-templates");
+    fs::create_dir_all(&tmpl_dir).unwrap();
+    fs::write(
+        tmpl_dir.join("custom-brief.toml"),
+        "name = \"Custom Brief\"\npage_size = \"a4\"\ncolumns = 1\nfootnotes = \"endnotes\"\n",
+    )
+    .unwrap();
+
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let paper = vault.create(Kind::Text, "Signal Study").unwrap();
+    vault
+        .save_editor_text(
+            &paper,
+            "# Signal Study\n\n## Introduction\n\nSee [[Atlas|the reference atlas]] and Shannon[^shannon] alongside Knuth[^knuth]. Repeated citation[^shannon] stays numbered identically.\n\n## Conclusion\n\nStudii și contururi în română.\n\n[^shannon]: C. E. Shannon, *A Mathematical Theory of Communication*, 1948.\n[^knuth]: D. E. Knuth, *The Art of Computer Programming*, 1968.\n"
+                .into(),
+        )
+        .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, paper.clone(), window, cx);
+            assert!(view.action_available(0, &crate::actions::Action::Export));
+            assert!(crate::actions::Action::Export.matches_topic("pdf"));
+            assert!(crate::actions::Action::Export.matches_topic("ieee"));
+
+            view.run_action(0, crate::actions::Action::Export, window, cx);
+            assert_eq!(view.panes[0].page, Page::Export(paper.clone()));
+            assert!(view.form.is_none());
+
+            let state = view.panes[0].export.as_mut().expect("export state initialized");
+            assert!(state.templates.iter().any(|t| t.id == "novel"));
+            assert!(state.templates.iter().any(|t| t.id == "ieee"));
+            assert!(state.templates.iter().any(|t| t.id == "local.custom-brief"));
+
+            // Switch to IEEE style and verify Print Preview layout + exports.
+            state.template_id = "ieee".into();
+            state.cached_key = None;
+            let layout = state.ensure_layout(None, cx);
+            assert!(!layout.pages.is_empty());
+
+            let all_text: String = layout
+                .pages
+                .iter()
+                .flat_map(|p| p.lines.iter())
+                .flat_map(|l| l.runs.iter())
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(all_text.contains("REFERENCES"));
+            assert!(all_text.contains("[1]"));
+            assert!(all_text.contains("[2]"));
+            assert!(all_text.contains("the reference atlas"));
+            assert!(!all_text.contains("[[Atlas"));
+
+            let template = state.effective_template();
+            let fonts = crate::export::ResolvedFontFamily::default();
+            let pdf = crate::export::export_bytes(
+                crate::export::ExportFormat::Pdf,
+                &state.document,
+                &template,
+                &fonts,
+                "en_US",
+            )
+            .unwrap();
+            assert!(pdf.starts_with(b"%PDF-1.7"));
+
+            let epub = crate::export::export_bytes(
+                crate::export::ExportFormat::Epub,
+                &state.document,
+                &template,
+                &fonts,
+                "en_US",
+            )
+            .unwrap();
+            assert!(epub.starts_with(b"PK\x03\x04"));
+            assert!(epub.windows(20).any(|w| w == b"application/epub+zip"));
+
+            let md = String::from_utf8(
+                crate::export::export_bytes(
+                    crate::export::ExportFormat::Markdown,
+                    &state.document,
+                    &template,
+                    &fonts,
+                    "en_US",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert!(md.contains("## References"));
+            assert!(md.contains("[1] C. E. Shannon"));
+            assert!(md.contains("the reference atlas"));
+        })
+        .unwrap();
+
+    // Verify clicking a template inside the Export page switches it without closing the page.
+    app.run_until_parked();
+    let tmpl_bounds = app
+        .debug_bounds("export-template-ieee")
+        .expect("export template button rendered on page");
+    app.simulate_click(tmpl_bounds.center(), gpui::Modifiers::none());
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            assert_eq!(view.panes[0].page, Page::Export(paper.clone()));
+            assert_eq!(
+                view.panes[0].export.as_ref().map(|s| s.template_id.as_str()),
+                Some("ieee")
+            );
+            // Navigating Back returns to the original document.
+            view.travel(0, false, window, cx);
+            assert_eq!(view.panes[0].page, Page::Document(paper.clone()));
+            assert!(view.panes[0].export.is_none());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn export_manuscript_uses_live_unsaved_chapter_edits(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let book = vault.create(Kind::Manuscript, "Northern Crossing").unwrap();
+    let ch1 = vault
+        .create_chapter(&book, Path::new("Chapters"), "Chapter One", "Original first line.")
+        .unwrap();
+    let _ch2 = vault
+        .create_chapter(&book, Path::new("Chapters"), "Chapter Two", "Harbour lights glowed.")
+        .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, book.clone(), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            // Make an unsaved edit directly in Chapter One's live editor buffer.
+            if let Some(editor) = view.panes[0].editors.get(&ch1) {
+                editor.input.update(cx, |input, cx| {
+                    input.set_text("Fresh unsaved opening sentence.", cx);
+                });
+            }
+            view.run_action(0, crate::actions::Action::Export, window, cx);
+            assert_eq!(view.panes[0].page, Page::Export(book.clone()));
+            let state = view.panes[0].export.as_ref().expect("export state");
+            assert_eq!(state.template_id, "novel");
+            assert_eq!(state.document.sections.len(), 2);
+
+            let compiled = crate::export::markdown::render_compiled_markdown(
+                &state.document,
+                &state.effective_template(),
+            );
+            assert!(compiled.contains("Fresh unsaved opening sentence."));
+            assert!(compiled.contains("Harbour lights glowed."));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn typewriter_mode_and_focus_dimming_toggle_and_dim_inactive_blocks(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let note = vault.create(Kind::Text, "Quiet Draft").unwrap();
+    vault
+        .save_editor_text(
+            &note,
+            "# Quiet Draft\n\nFirst paragraph in focus.\n\nSecond paragraph below.\n\nThird paragraph at end.\n"
+                .into(),
+        )
+        .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, note.clone(), window, cx);
+            assert!(!view.appearance.layout.focus_mode);
+            assert!(!view.appearance.layout.typewriter_mode);
+
+            // Toggle Focus dimming on and place caret in the first paragraph.
+            view.run_action(0, crate::actions::Action::FocusMode, window, cx);
+            assert!(view.appearance.layout.focus_mode);
+            let editor = view.panes[0].editor().expect("editor open");
+            let first = editor
+                .input
+                .read(cx)
+                .text()
+                .find("First paragraph")
+                .unwrap();
+            editor
+                .input
+                .update(cx, |input, cx| input.select(first..first, cx));
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    // Active paragraph (block 0) is not dimmed; surrounding paragraphs (blocks 1 and 2) are dimmed.
+    assert!(app.debug_bounds("focus-dimmed-0").is_none());
+    assert!(app.debug_bounds("focus-dimmed-1").is_some());
+    assert!(app.debug_bounds("focus-dimmed-2").is_some());
+
+    // Toggle Typewriter scrolling on, verify reveal mode switches to Center and persists, then off.
+    handle
+        .update(cx, |view, window, cx| {
+            view.run_action(0, crate::actions::Action::TypewriterMode, window, cx);
+            assert!(view.appearance.layout.typewriter_mode);
+            assert!(matches!(
+                view.caret_reveal_mode(),
+                super::markdown_view::CaretReveal::Center
+            ));
+
+            // Disable both and verify persistence & padding reset.
+            view.run_action(0, crate::actions::Action::TypewriterMode, window, cx);
+            assert!(!view.appearance.layout.typewriter_mode);
+            assert_eq!(view.panes[0].writing_padding.get(), (px(0.), px(0.)));
+
+            view.run_action(0, crate::actions::Action::FocusMode, window, cx);
+            assert!(!view.appearance.layout.focus_mode);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("focus-dimmed-1").is_none());
+}
+
+#[gpui::test]
+fn smart_typography_converts_quotes_dashes_and_ellipses_while_preserving_code(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let note = vault.create(Kind::Text, "Typography").unwrap();
+    vault
+        .save_editor_text(&note, "# Typography\n\n".into())
+        .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, note.clone(), window, cx);
+            view.run_action(0, crate::actions::Action::SmartTypography, window, cx);
+            assert!(view.appearance.layout.smart_typography);
+            let editor = view.panes[0].editor().expect("editor open");
+            let end = editor.input.read(cx).text().len();
+            editor
+                .input
+                .update(cx, |input, cx| input.select(end..end, cx));
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    // Curly double quotes (auto-paired + skip-over), apostrophe, em-dash, ellipsis.
+    app.simulate_input("\"hello\" don't wait--now and...");
+    // Inline code preserves ASCII dashes and quotes.
+    app.simulate_input(" `raw--\"code\"`");
+    // Empty curly quote pair deletes cleanly on Backspace.
+    app.simulate_input(" \"");
+    app.simulate_keystrokes("backspace");
+    // Horizontal rule at line start stays ASCII.
+    app.simulate_keystrokes("enter");
+    app.simulate_input("---");
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, _, cx| {
+            let text = view.panes[0].editor().unwrap().input.read(cx).text();
+            assert!(
+                text.contains("\u{201c}hello\u{201d} don\u{2019}t wait\u{2014}now and\u{2026}"),
+                "unexpected prose: {text:?}"
+            );
+            assert!(text.contains("`raw--\"code\"`"), "code span altered: {text:?}");
+            assert!(text.ends_with("\n---"), "horizontal rule altered: {text:?}");
+        })
+        .unwrap();
 }

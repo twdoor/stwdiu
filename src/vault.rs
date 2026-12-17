@@ -2398,7 +2398,7 @@ fn wiki_prefix_end(source: &str) -> usize {
     at
 }
 
-// The entry title and Twome's metadata are displayed above the body editor.
+// The entry title and Stwdiu's metadata are displayed above the body editor.
 fn wiki_editor_start(body: &str) -> usize {
     let mut end = text_title_line(body).map_or_else(|| frontmatter_end(body), |(line, _)| line.end);
     let mut at = end;

@@ -12,7 +12,7 @@ use crate::{APP_ID, updates};
 
 const ENTRY: &str = include_str!("../packaging/org.twdoor.twome.desktop");
 const LEGACY_APP_ID: &str = "org.twome.Twome";
-const ICON: &[u8] = include_bytes!("../twome_colored.svg");
+const ICON: &[u8] = include_bytes!("../stwdiu_colored.svg");
 
 pub fn install() -> Result<PathBuf> {
     let data = dirs::data_dir().context("Could not locate the user data directory")?;
@@ -63,8 +63,14 @@ fn register(data: &Path, executable: &Path, refresh: bool) -> Result<PathBuf> {
         // The themed icon cache observes the theme directory, not its individual files.
         File::open(&theme)?.set_modified(SystemTime::now())?;
     }
-    if !refresh || legacy_matches {
-        let entry = ENTRY.replace("Exec=twome\n", &format!("{exec_line}\n"));
+    if refresh && current_matches && !legacy_matches {
+        // Keep custom launcher options and the installed path during an in-place update.
+        let renamed = existing.replace("\nName=Twome\n", "\nName=Stwdiu\n");
+        if renamed != existing {
+            write_asset(&desktop_file, renamed.as_bytes())?;
+        }
+    } else {
+        let entry = ENTRY.replace("Exec=stwdiu\n", &format!("{exec_line}\n"));
         if entry != existing {
             write_asset(&desktop_file, entry.as_bytes())?;
         }
@@ -132,8 +138,8 @@ fn exec(executable: &Path) -> Result<String> {
 #[test]
 fn startup_refreshes_the_icon_for_its_registered_launcher() -> Result<()> {
     let data = tempfile::tempdir()?;
-    let path = Path::new("/opt/Twome.AppImage");
-    let portable = Path::new("/tmp/Twome.AppImage");
+    let path = Path::new("/opt/Stwdiu.AppImage");
+    let portable = Path::new("/tmp/Stwdiu.AppImage");
     let entry = register(data.path(), path, true)?;
     assert!(!entry.exists());
 
@@ -151,6 +157,15 @@ fn startup_refreshes_the_icon_for_its_registered_launcher() -> Result<()> {
     assert_eq!(fs::read(&entry)?, entry_before);
     assert!(fs::metadata(theme)?.modified()? > SystemTime::UNIX_EPOCH);
 
+    let custom = String::from_utf8(entry_before)?.replace("Name=Stwdiu", "Name=Twome")
+        + "Keywords=Writing;\n";
+    fs::write(&entry, &custom)?;
+    register(data.path(), path, true)?;
+    assert_eq!(
+        fs::read_to_string(&entry)?,
+        custom.replace("Name=Twome", "Name=Stwdiu")
+    );
+
     // Startup refresh also migrates a pre-0.7 org.twome.Twome entry pointing to this launcher.
     let migrated = tempfile::tempdir()?;
     let legacy_entry = migrated
@@ -161,7 +176,11 @@ fn startup_refreshes_the_icon_for_its_registered_launcher() -> Result<()> {
         .join(format!("icons/hicolor/scalable/apps/{LEGACY_APP_ID}.svg"));
     write_asset(
         &legacy_entry,
-        format!("[Desktop Entry]\nExec={}\nIcon={LEGACY_APP_ID}\n", path.display()).as_bytes(),
+        format!(
+            "[Desktop Entry]\nExec={}\nIcon={LEGACY_APP_ID}\n",
+            path.display()
+        )
+        .as_bytes(),
     )?;
     write_asset(&legacy_icon, b"old artwork")?;
     let new_entry = register(migrated.path(), path, true)?;
@@ -169,7 +188,11 @@ fn startup_refreshes_the_icon_for_its_registered_launcher() -> Result<()> {
     assert!(!legacy_entry.exists());
     assert!(!legacy_icon.exists());
     assert_eq!(
-        fs::read(migrated.path().join(format!("icons/hicolor/scalable/apps/{APP_ID}.svg")))?,
+        fs::read(
+            migrated
+                .path()
+                .join(format!("icons/hicolor/scalable/apps/{APP_ID}.svg"))
+        )?,
         ICON
     );
     Ok(())

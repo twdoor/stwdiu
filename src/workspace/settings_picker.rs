@@ -52,9 +52,23 @@ impl Workspace {
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 let focus = cx.focus_handle();
                 let previous = window.focused(cx).unwrap_or_else(|| view.focus.clone());
-                if preference == Preference::Font {
-                    view.form_input
-                        .update(cx, |input, cx| input.set_text("", cx));
+                if matches!(
+                    preference,
+                    Preference::Font
+                        | Preference::SpellcheckLanguage
+                        | Preference::VaultSpellcheckLanguage
+                ) {
+                    view.form_input.update(cx, |input, cx| {
+                        input.set_text("", cx);
+                        input.set_placeholder(
+                            if preference == Preference::Font {
+                                "Search fonts"
+                            } else {
+                                "Search or download language"
+                            },
+                            cx,
+                        );
+                    });
                     window.focus(&view.form_input.read(cx).focus().clone(), cx);
                 } else {
                     window.focus(&focus, cx);
@@ -88,6 +102,33 @@ impl Workspace {
                         )
                         .child(icon(IconName::ChevronDown, colors.fg_muted)),
                 )
+        } else if matches!(
+            preference,
+            Preference::SpellcheckLanguage | Preference::VaultSpellcheckLanguage
+        ) {
+            let is_vault = preference == Preference::VaultSpellcheckLanguage;
+            let current = if is_vault {
+                self.vault_spellcheck_language_display()
+            } else {
+                self.spellcheck_language_display()
+            };
+            let selector = if is_vault {
+                "vault-spellcheck-language"
+            } else {
+                "spellcheck-language"
+            };
+            button
+                .debug_selector(move || selector.into())
+                .bg(colors.surface)
+                .hover(|style| style.bg(colors.hover))
+                .child(
+                    row()
+                        .h(theme.control_height(ControlSize::Md))
+                        .px_3()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().truncate().child(current))
+                        .child(icon(IconName::ChevronDown, colors.fg_muted)),
+                )
         } else {
             button
                 .debug_selector(move || format!("settings-swatch-{}", preference.label()))
@@ -114,6 +155,63 @@ impl Workspace {
             .collect()
     }
 
+    fn matching_dictionaries(&self, for_vault: bool, cx: &App) -> Vec<(Choice, bool)> {
+        let query = self.form_input.read(cx).text().trim().to_lowercase();
+        let mut items: Vec<(Choice, bool)> = Vec::new();
+        if for_vault {
+            items.push((Choice::new("default", "Use default"), false));
+        } else {
+            items.push((Choice::new("auto", "Auto"), false));
+        }
+        for dict in &self.dictionaries {
+            items.push((
+                Choice::new(dict.code.clone(), format!("{} ({})", dict.label, dict.code)),
+                false,
+            ));
+        }
+        for entry in crate::spellcheck::DOWNLOADABLE_DICTIONARIES {
+            let installed = self
+                .dictionaries
+                .iter()
+                .any(|dict| dict.code.eq_ignore_ascii_case(entry.code));
+            if !installed {
+                let label = crate::spellcheck::language_label(entry.code);
+                items.push((
+                    Choice::new(entry.code, format!("{label} ({}) · Download", entry.code)),
+                    true,
+                ));
+            }
+        }
+        items
+            .into_iter()
+            .filter(|(choice, _)| {
+                query.is_empty()
+                    || choice.label.to_lowercase().contains(&query)
+                    || choice.value.to_lowercase().contains(&query)
+            })
+            .collect()
+    }
+
+    fn apply_dictionary_choice(
+        &mut self,
+        preference: Preference,
+        code: &str,
+        needs_download: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let for_vault = preference == Preference::VaultSpellcheckLanguage;
+        if needs_download {
+            self.download_and_select_dictionary(code, for_vault, cx);
+        } else if for_vault {
+            let next = (!code.eq_ignore_ascii_case("default")).then_some(code);
+            self.set_vault_spellcheck_language(next, cx);
+        } else {
+            self.save_preference(Preference::SpellcheckLanguage, code, cx);
+        }
+        self.close_settings_picker(window, cx);
+    }
+
     pub(super) fn settings_picker_key(
         &mut self,
         key: &Keystroke,
@@ -123,9 +221,21 @@ impl Workspace {
         if key.modifiers.modified() || !self.form_input.read(cx).focus().is_focused(window) {
             return false;
         }
+        let Some(preference) = self.settings_picker.as_ref().map(|p| p.preference) else {
+            return false;
+        };
+        let is_dict = matches!(
+            preference,
+            Preference::SpellcheckLanguage | Preference::VaultSpellcheckLanguage
+        );
+        let for_vault = preference == Preference::VaultSpellcheckLanguage;
         match key.key.as_str() {
             "up" | "down" => {
-                let count = self.matching_fonts(cx).len();
+                let count = if is_dict {
+                    self.matching_dictionaries(for_vault, cx).len()
+                } else {
+                    self.matching_fonts(cx).len()
+                };
                 if count > 0
                     && let Some(picker) = self.settings_picker.as_mut()
                 {
@@ -136,12 +246,26 @@ impl Workspace {
                 }
             }
             "enter" => {
-                if let Some(picker) = &self.settings_picker
-                    && let Some(font) = self.matching_fonts(cx).get(picker.selected)
-                {
-                    let name = font.value.clone();
-                    self.save_preference(Preference::Font, &name, cx);
-                    self.close_settings_picker(window, cx);
+                if let Some(picker) = &self.settings_picker {
+                    if is_dict {
+                        if let Some((choice, needs_download)) =
+                            self.matching_dictionaries(for_vault, cx).get(picker.selected)
+                        {
+                            let code = choice.value.clone();
+                            let needs_download = *needs_download;
+                            self.apply_dictionary_choice(
+                                preference,
+                                &code,
+                                needs_download,
+                                window,
+                                cx,
+                            );
+                        }
+                    } else if let Some(font) = self.matching_fonts(cx).get(picker.selected) {
+                        let name = font.value.clone();
+                        self.save_preference(Preference::Font, &name, cx);
+                        self.close_settings_picker(window, cx);
+                    }
                 }
             }
             _ => return false,
@@ -188,6 +312,56 @@ impl Workspace {
                     }))
                 }));
             body.debug_selector(|| "settings-font-popover".into())
+                .child(Field::new(&self.form_input).clearable())
+                .child(results)
+        } else if matches!(
+            preference,
+            Preference::SpellcheckLanguage | Preference::VaultSpellcheckLanguage
+        ) {
+            let for_vault = preference == Preference::VaultSpellcheckLanguage;
+            let dicts = self.matching_dictionaries(for_vault, cx);
+            let active_code = if for_vault {
+                self.vault_spellcheck_language
+                    .as_deref()
+                    .unwrap_or("default")
+            } else {
+                self.appearance.layout.spellcheck_language.as_str()
+            };
+            let results = column()
+                .id("dictionary-results")
+                .role(Role::ListBox)
+                .aria_label(preference.label())
+                .max_h(px(260.).min(window.viewport_size().height * 0.45))
+                .overflow_y_scroll()
+                .track_scroll(&picker.scroll)
+                .when(dicts.is_empty(), |list| {
+                    list.child(small_label("No matching languages", colors.fg_muted))
+                })
+                .children(dicts.into_iter().enumerate().map(|(index, (choice, needs_download))| {
+                    let selected = !needs_download && choice.value.eq_ignore_ascii_case(active_code);
+                    let code = choice.value.clone();
+                    let glyph = needs_download
+                        .then(|| icon(IconName::Download, colors.fg_muted).into_any_element());
+                    marked_row(
+                        ("dictionary", index),
+                        &choice,
+                        glyph,
+                        picker.selected == index,
+                        Some(selected),
+                        cx,
+                    )
+                    .flex_none()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.apply_dictionary_choice(
+                            preference,
+                            &code,
+                            needs_download,
+                            window,
+                            cx,
+                        );
+                    }))
+                }));
+            body.debug_selector(|| "settings-dictionary-popover".into())
                 .child(Field::new(&self.form_input).clearable())
                 .child(results)
         } else {

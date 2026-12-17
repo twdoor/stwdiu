@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Twome
+Name=Stwdiu
 Comment=Write and organize Markdown vaults
-Exec=twome
+Exec=stwdiu
 Icon=org.twdoor.twome
 StartupWMClass=org.twdoor.twome
 Terminal=false

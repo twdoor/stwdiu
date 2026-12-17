@@ -43,6 +43,14 @@ pub(super) struct VisualSelection {
 }
 
 #[derive(Clone)]
+pub(super) struct FindHighlights {
+    pub(super) source: Rc<str>,
+    pub(super) source_offset: Rc<dyn Fn(usize) -> usize>,
+    pub(super) matches: Rc<Vec<Range<usize>>>,
+    pub(super) active: Option<usize>,
+}
+
+#[derive(Clone)]
 pub(super) struct ReferenceHandlers {
     pub(super) follow: FollowLink,
     pub(super) hover: HoverReference,
@@ -50,8 +58,11 @@ pub(super) struct ReferenceHandlers {
     pub(super) visual: Option<VisualSelection>,
     pub(super) toggle_task: Option<ToggleTask>,
     pub(super) image: Option<DrawImage>,
+    pub(super) spellcheck: Option<Rc<crate::spellcheck::Spellchecker>>,
+    pub(super) active_caret: Option<usize>,
+    pub(super) find: Option<FindHighlights>,
 }
-const REFERENCE_BLOCK: &str = "twome-reference-block";
+const REFERENCE_BLOCK: &str = "stwdiu-reference-block";
 
 pub(super) struct MarkdownLayout {
     pub(super) size: TextSize,
@@ -98,7 +109,10 @@ pub(super) fn render_blocks(
     substitute(
         &mut blocks,
         &mut replacements,
-        handlers.point.is_some() || handlers.visual.is_some(),
+        handlers.point.is_some()
+            || handlers.visual.is_some()
+            || handlers.spellcheck.is_some()
+            || handlers.find.is_some(),
         math_scale,
         &mut tasks.into_iter(),
         0,
@@ -647,7 +661,7 @@ pub(super) fn formatted_fragment(
         .filter(|(_, url)| is_automatic_mention(url))
         .map(|(range, _)| range.clone())
         .collect();
-    let highlights = inline_highlights(inline, colors, rule);
+    let mut highlights = inline_highlights(inline, colors, rule);
     let offsets = handlers.visual.as_ref().map(|visual| {
         let (original, start) = original.unwrap_or((inline, 0));
         let end = start + inline.text.len();
@@ -665,6 +679,85 @@ pub(super) fn formatted_fragment(
             .map(|(index, source)| (index - start, (visual.source_offset)(source)))
             .collect::<Vec<_>>()
     });
+    if let Some(checker) = &handlers.spellcheck
+        && !matches!(role, InlineRole::DropCap(_))
+    {
+        let mut skip_ranges: Vec<Range<usize>> = inline
+            .styles
+            .iter()
+            .filter(|(_, style)| matches!(style, Style::Code | Style::Math | Style::Footnote))
+            .map(|(range, _)| range.clone())
+            .collect();
+        if handlers
+            .visual
+            .as_ref()
+            .and_then(|visual| visual.literal.as_ref())
+            .is_some()
+        {
+            skip_ranges.extend(literal_spell_skip_ranges(&inline.text));
+        }
+        let caret = handlers.active_caret.and_then(|source_caret| {
+            let map = offsets.as_deref()?;
+            let first = map.first()?.1;
+            let last = map.last()?.1;
+            (first..=last).contains(&source_caret).then(|| {
+                map.iter()
+                    .min_by_key(|(_, source)| source.abs_diff(source_caret))
+                    .map_or(0, |(display, _)| *display)
+            })
+        });
+        for range in checker.misspelled_ranges(&inline.text, &skip_ranges, caret) {
+            highlights.push((
+                range,
+                HighlightStyle {
+                    underline: Some(UnderlineStyle {
+                        thickness: rule,
+                        color: Some(colors.danger.opacity(0.85)),
+                        wavy: true,
+                    }),
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+    if let Some(find) = &handlers.find
+        && !find.matches.is_empty()
+    {
+        let find_offsets;
+        let map = if let Some(existing) = offsets.as_deref() {
+            existing
+        } else {
+            let (original, start) = original.unwrap_or((inline, 0));
+            let end = start + inline.text.len();
+            find_offsets = source_offsets(original, &find.source, start..end)
+                .into_iter()
+                .map(|(index, source)| (index - start, (find.source_offset)(source)))
+                .collect::<Vec<_>>();
+            &find_offsets
+        };
+        if let (Some(&(_, first)), Some(&(_, last))) = (map.first(), map.last()) {
+            for (index, range) in find.matches.iter().enumerate() {
+                if range.end <= first || range.start >= last {
+                    continue;
+                }
+                let display = super::visual_text::display_range(map, range);
+                if !display.is_empty() {
+                    let is_active = find.active == Some(index);
+                    highlights.push((
+                        display,
+                        HighlightStyle {
+                            background_color: Some(if is_active {
+                                colors.accent.opacity(0.42)
+                            } else {
+                                colors.accent.opacity(0.18)
+                            }),
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
+        }
+    }
     let selection = handlers
         .visual
         .as_ref()
@@ -954,4 +1047,50 @@ fn inline_range_bounds(
         }
         offset += line.len() + 1;
     }
+}
+
+fn literal_spell_skip_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut skips = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if text[i..].starts_with("<!--") {
+            let end = text[i + 4..]
+                .find("-->")
+                .map_or(bytes.len(), |pos| i + 4 + pos + 3);
+            skips.push(i..end);
+            i = end;
+        } else if bytes[i] == b'`' {
+            let tick_count = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+            let marker = &text[i..i + tick_count];
+            if let Some(rel) = text[i + tick_count..].find(marker) {
+                let end = i + tick_count + rel + tick_count;
+                skips.push(i..end);
+                i = end;
+            } else {
+                i += tick_count;
+            }
+        } else if bytes[i] == b'$' {
+            let count = if bytes.get(i + 1) == Some(&b'$') { 2 } else { 1 };
+            let marker = &text[i..i + count];
+            if let Some(rel) = text[i + count..].find(marker) {
+                let end = i + count + rel + count;
+                skips.push(i..end);
+                i = end;
+            } else {
+                i += count;
+            }
+        } else if text[i..].starts_with("](") {
+            if let Some(rel) = text[i + 2..].find(')') {
+                let end = i + 2 + rel + 1;
+                skips.push(i + 1..end);
+                i = end;
+            } else {
+                i += 2;
+            }
+        } else {
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    skips
 }

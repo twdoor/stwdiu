@@ -153,6 +153,106 @@ impl Workspace {
         bar
     }
 
+    pub(super) fn mobile_spellcheck_bar(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let checker = self.active_spellchecker()?;
+        let editor = self.panes[0].editor()?;
+        let field = editor.input.read(cx);
+        if field.edits().1 || !field.selection().is_empty() {
+            return None;
+        }
+        let body_start = self.mobile_body_start(cx);
+        let cursor = field.cursor();
+        if cursor < body_start {
+            return None;
+        }
+        let text = field.text();
+        let body = &text[body_start..];
+        let rel_cursor = cursor - body_start;
+        let ranges = checker.misspelled_ranges(body, &[], None);
+        let rel_range = ranges
+            .into_iter()
+            .find(|r| r.start <= rel_cursor && rel_cursor <= r.end)?;
+        let word = body[rel_range.clone()].to_owned();
+        let abs_range = body_start + rel_range.start..body_start + rel_range.end;
+        let suggestions = checker.suggestions(&word, 4);
+        let colors = &cx.theme().colors;
+        let input = editor.input.clone();
+
+        let chip = |id: gpui::SharedString, label: String, accent: bool| {
+            gpui::div()
+                .id(id)
+                .role(Role::Button)
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .px_2p5()
+                .py_1()
+                .rounded(crate::config::corner_radius(cx))
+                .bg(if accent {
+                    colors.accent.opacity(0.16)
+                } else {
+                    colors.surface
+                })
+                .text_color(if accent { colors.accent } else { colors.fg })
+                .text_size(px(13.))
+                .cursor_pointer()
+                .active(|el| el.bg(colors.active))
+                .child(label)
+        };
+
+        let mut strip = row()
+            .id("mobile-spellcheck-bar")
+            .debug_selector(|| "mobile-spellcheck-bar".into())
+            .w_full()
+            .h(px(38.))
+            .px_2()
+            .gap_1p5()
+            .flex_shrink_0()
+            .overflow_x_scroll()
+            .border_t_1()
+            .border_color(colors.border)
+            .bg(colors.sunken);
+
+        for (i, suggestion) in suggestions.into_iter().enumerate() {
+            let input = input.clone();
+            let range = abs_range.clone();
+            let replacement = suggestion.clone();
+            strip = strip.child(
+                chip(
+                    gpui::SharedString::from(format!("mobile-spell-sug-{i}")),
+                    suggestion,
+                    true,
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let end = range.start + replacement.len();
+                    input.update(cx, |field, cx| {
+                        field.select(range.clone(), cx);
+                        field.insert(&replacement, cx);
+                        field.select(end..end, cx);
+                    });
+                    cx.notify();
+                })),
+            );
+        }
+
+        let vault_word = word.clone();
+        strip = strip.child(
+            chip("mobile-spell-add-vault".into(), "+ Vault".into(), false).on_click(
+                cx.listener(move |view, _, _, cx| {
+                    view.add_word_to_vault_dictionary(&vault_word, cx);
+                }),
+            ),
+        );
+        let personal_word = word;
+        strip = strip.child(
+            chip("mobile-spell-add-personal".into(), "+ Personal".into(), false).on_click(
+                cx.listener(move |view, _, _, cx| {
+                    view.add_word_to_personal_dictionary(&personal_word, cx);
+                }),
+            ),
+        );
+
+        Some(strip)
+    }
+
     pub(super) fn use_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.panes[0].editor() else {
             return;
@@ -302,7 +402,7 @@ fn step(text: &str, start: usize, selection: Range<usize>, right: bool) -> usize
     }
 }
 
-// Continue Twome's list and quote controls on Return. A second Return on
+// Continue Stwdiu's list and quote controls on Return. A second Return on
 // the empty marker ends the block. Leave literal Markdown examples alone.
 fn continuation(text: &str, at: usize) -> Option<(Range<usize>, String)> {
     let line = text[..at].rsplit('\n').next()?;

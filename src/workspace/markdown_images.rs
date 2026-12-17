@@ -472,7 +472,7 @@ fn remote_svg_retains_its_bytes_for_the_renderer() -> Result<()> {
         net::TcpListener,
     };
 
-    let svg = include_bytes!("../../twome_colored.svg");
+    let svg = include_bytes!("../../stwdiu_colored.svg");
     let server = TcpListener::bind("127.0.0.1:0")?;
     let addr = server.local_addr()?;
     let thread = std::thread::spawn(move || -> std::io::Result<()> {

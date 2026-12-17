@@ -18,7 +18,7 @@ mkdir -p "$out"
 
 # gpui-mobile main 391d8b5 plus the first-tap keyboard fix in upstream PR 111.
 # Rust and Java must come from the same commit. Match Ely's Cargo pins and
-# link the platform into Twome instead of packaging a second shared library.
+# link the platform into Stwdiu instead of packaging a second shared library.
 rev=bad09bd69420d4518443cb2a25800c4913d7fb38
 sha=7d6b4393fc937dc4abd178ec42281c3b72563bbb9d5a32438a4408cfe0f2a3af
 mobile="$out/gpui-mobile"
@@ -60,11 +60,11 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 mkdir -p "$destination"
 if [[ -n "${TWOME_KEYSTORE:-}" ]]; then
     android/gradlew -p android --no-daemon --max-workers=2 -Pabi="$abi" -PtwomeVersion="$version" :app:assembleRelease
-    apk="$destination/Twome-Android-$abi.apk"
+    apk="$destination/Stwdiu-Android-$abi.apk"
     cp android/app/build/outputs/apk/release/app-release.apk "$apk"
 else
     android/gradlew -p android --no-daemon --max-workers=2 -Pabi="$abi" -PtwomeVersion="$version" :app:assembleDebug
-    apk="$destination/Twome-Android-$abi-debug.apk"
+    apk="$destination/Stwdiu-Android-$abi-debug.apk"
     cp android/app/build/outputs/apk/debug/app-debug.apk "$apk"
 fi
 echo "Built $apk"

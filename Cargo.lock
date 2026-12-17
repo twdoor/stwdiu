@@ -4319,6 +4319,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdf-writer"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ebae694e2aa3805ba367e04697e9b41ebe8954ef86ae32b69534f4829899f3d"
+dependencies = [
+ "bitflags 2.13.2",
+ "itoa",
+ "memchr",
+ "ryu",
+]
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5604,6 +5616,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash",
+ "hashbrown 0.17.2",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6239,8 +6261,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "twome"
-version = "0.7.0"
+name = "stwdiu"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -6249,9 +6271,12 @@ dependencies = [
  "ely-core",
  "ely-documents",
  "embed-resource",
+ "flate2",
+ "fontdb",
  "gpui-pre",
  "gpui-pre-platform",
  "image",
+ "pdf-writer",
  "percent-encoding",
  "pulldown-cmark",
  "regex",
@@ -6259,17 +6284,19 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "spellbook",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit 0.25.21+spec-1.1.0",
+ "ttf-parser",
  "unicode-segmentation",
  "url",
  "walkdir",
 ]
 
 [[package]]
-name = "twome-android"
-version = "0.7.0"
+name = "stwdiu-android"
+version = "0.8.0"
 dependencies = [
  "android-activity",
  "anyhow",
@@ -6278,7 +6305,7 @@ dependencies = [
  "jni 0.22.4",
  "log",
  "serde_json",
- "twome",
+ "stwdiu",
 ]
 
 [[package]]

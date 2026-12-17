@@ -52,7 +52,7 @@ pub fn device_id(directory: &Path) -> Result<String> {
     }
     let raw = fs::read_to_string(path)?;
     let id = raw.trim();
-    ensure!(valid_id(id), "Invalid Twome device ID");
+    ensure!(valid_id(id), "Invalid Stwdiu device ID");
     Ok(id.to_owned())
 }
 
@@ -178,7 +178,7 @@ impl VaultHistory {
         let path = directory.join(format!("{}.toml", portable.device));
         ensure!(
             read_record(&path)? == portable.saved,
-            "Vault session changed in another Twome instance"
+            "Vault session changed in another Stwdiu instance"
         );
         write_toml(
             &directory,

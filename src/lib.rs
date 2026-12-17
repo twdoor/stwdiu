@@ -2,10 +2,12 @@ mod actions;
 mod config;
 #[cfg(target_os = "linux")]
 pub mod desktop;
+mod export;
 pub mod mobile_storage;
 mod outline;
+mod spellcheck;
 mod templates;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod updates;
 mod vault;
 mod workspace;

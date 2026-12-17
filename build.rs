@@ -6,8 +6,8 @@ fn main() {
         return;
     }
 
-    println!("cargo:rerun-if-changed=packaging/twome.ico");
-    println!("cargo:rerun-if-changed=packaging/twome.rc");
+    println!("cargo:rerun-if-changed=packaging/stwdiu.ico");
+    println!("cargo:rerun-if-changed=packaging/stwdiu.rc");
     let version = format!(
         "{},{},{},0",
         env!("CARGO_PKG_VERSION_MAJOR"),
@@ -15,13 +15,13 @@ fn main() {
         env!("CARGO_PKG_VERSION_PATCH")
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let rc = out.join("twome.rc");
-    fs::copy("packaging/twome.ico", out.join("twome.ico")).unwrap();
-    let resources = include_str!("packaging/twome.rc")
+    let rc = out.join("stwdiu.rc");
+    fs::copy("packaging/stwdiu.ico", out.join("stwdiu.ico")).unwrap();
+    let resources = include_str!("packaging/stwdiu.rc")
         .replace("@NUMERIC_VERSION@", &version)
         .replace("@VERSION@", env!("CARGO_PKG_VERSION"));
     fs::write(&rc, resources).unwrap();
     embed_resource::compile(rc, embed_resource::NONE)
         .manifest_required()
-        .expect("Compile Twome's Windows icon and version information");
+        .expect("Compile Stwdiu's Windows icon and version information");
 }

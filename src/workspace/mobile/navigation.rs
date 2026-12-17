@@ -267,9 +267,11 @@ impl Workspace {
         if self.panes[0].document().is_some() {
             self.set_page(0, Page::Home, window, cx);
         }
+        self.find_bar = None;
         let phone = self.phone_mut();
         phone.working = None;
         phone.links_open = false;
+        phone.export_open = false;
         phone.chapter = None;
         phone.edit_tools = false;
         phone.drag = None;
@@ -355,8 +357,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(form, None | Some(Form::Commands | Form::InsertLink))
-            && !self.phone().indexed
+        if matches!(
+            form,
+            None | Some(Form::Commands | Form::InsertLink | Form::VaultSearch)
+        ) && !self.phone().indexed
             && let Some(work) = self.phone().working.clone()
         {
             let cancel = Arc::new(AtomicBool::new(false));
@@ -440,6 +444,13 @@ impl Workspace {
         use Action::*;
         match action {
             Palette => self.find_mobile(window, cx),
+            SearchVault => {
+                if matches!(self.form, Some((_, Form::VaultSearch))) {
+                    self.close_form(window, cx);
+                } else {
+                    self.go_mobile(Destination::Form(Form::VaultSearch), window, cx);
+                }
+            }
             Chapters if self.phone().chapter.is_some() => {
                 self.go_mobile(Destination::Contents, window, cx)
             }
@@ -461,6 +472,7 @@ impl Workspace {
                 cx,
             ),
             Back => self.mobile_back(window, cx),
+            Export => self.go_mobile(Destination::Export, window, cx),
             Library => self.go_mobile(Destination::Library, window, cx),
             Home => self.go_mobile(Destination::Home, window, cx),
             Refresh => {
@@ -669,7 +681,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match page {
-            Page::Home => self.go_mobile(Destination::Home, window, cx),
+            Page::Home | Page::Export(_) => self.go_mobile(Destination::Home, window, cx),
             Page::Document(path) => self.follow_mobile(path, window, cx),
             Page::Wiki(path) => self.mobile_folder_action(path, None, window, cx),
         }

@@ -35,7 +35,7 @@ impl Render for Tooltip {
             "tooltip-cutout",
             PanelOrigin::Pointer(self.pointer),
             div()
-                .debug_selector(|| "twome-tooltip".into())
+                .debug_selector(|| "stwdiu-tooltip".into())
                 .max_w(theme.tooltip_max_width())
                 .px_3()
                 .py_1p5()

@@ -78,31 +78,30 @@ pub(super) fn mobile_auto_hide_page(
                         .child(content),
                 ),
         );
-    sheet
-        .when(amount > 0.01, |page| {
-            page.child(
-                column()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(top_inset)
-                    .overflow_hidden()
-                    .opacity(amount)
-                    .child(header),
-            )
-            .children(footer.map(|(_, bar)| {
-                column()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(bottom_inset)
-                    .overflow_hidden()
-                    .opacity(amount)
-                    .child(bar)
-            }))
-        })
+    sheet.when(amount > 0.01, |page| {
+        page.child(
+            column()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(top_inset)
+                .overflow_hidden()
+                .opacity(amount)
+                .child(header),
+        )
+        .children(footer.map(|(_, bar)| {
+            column()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(bottom_inset)
+                .overflow_hidden()
+                .opacity(amount)
+                .child(bar)
+        }))
+    })
 }
 
 impl Workspace {
@@ -113,6 +112,12 @@ impl Workspace {
     ) -> Div {
         self.phone().touch_drag.begin_frame();
         self.prepare_mobile_tools(window, cx);
+        if self.phone().export_open
+            && let Some(state) = &mut self.panes[0].export
+        {
+            let catalog = self.export_fonts.clone();
+            state.ensure_layout(catalog.as_deref(), cx);
+        }
         let colors = &cx.theme().colors;
         let insets = window.insets().effective();
         let viewport = gpui::size(
@@ -146,7 +151,7 @@ impl Workspace {
         let resized = self.phone().viewport != pane_size;
         self.phone_mut().viewport = pane_size;
         let mut root = column()
-            .key_context("Twome")
+            .key_context("Stwdiu")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::dispatch_shortcut))
             .on_key_down(cx.listener(Self::mobile_key))
@@ -178,25 +183,45 @@ impl Workspace {
                     )
                 });
         }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if self.form.is_none()
+            && !phone.export_open
+            && !self.panes[0]
+                .editor()
+                .is_some_and(|editor| editor.input.read(cx).focus().is_focused(window))
+        {
+            root = root.children(self.mobile_update_banner(cx));
+        }
         root = if self.panes[0].panel == Some(SidePanel::Chapters)
             && (self.form.is_none() || self.chapter_form().is_some())
             && self.is_manuscript(0)
         {
             let vault = self.vault.as_ref().unwrap();
             let book = self.panes[0].document().unwrap();
-            root.child(
-                mobile_sheet(
-                    self.chapter_navigator(
-                        0,
-                        &vault.chapters(book),
-                        vault.outlines(book),
-                        pane_size.width.into(),
-                        self.can_reorder_chapters(0),
-                        cx,
-                    ),
+            root.child(mobile_sheet(
+                self.chapter_navigator(
+                    0,
+                    &vault.chapters(book),
+                    vault.outlines(book),
+                    pane_size.width.into(),
+                    self.can_reorder_chapters(0),
                     cx,
                 ),
-            )
+                cx,
+            ))
+        } else if phone.export_open && self.panes[0].export.is_some() {
+            let title = self.panes[0]
+                .export
+                .as_ref()
+                .map(|s| format!("Export · {}", s.document.title))
+                .unwrap_or_else(|| "Export".into());
+            let header = self
+                .mobile_header(title, "Print preview & export", cx)
+                .children(self.export_header_controls(0, cx));
+            root.child(header).child(mobile_sheet(
+                self.export_page(0, f32::from(pane_size.width), window, cx),
+                cx,
+            ))
         } else if let Some((_, form)) = self.form {
             root.child(self.mobile_form(form, window, cx))
         } else if let Some(picker) = &self.panes[1].picker {
@@ -230,41 +255,39 @@ impl Workspace {
                 format!("Forget {name}?")
             };
             let explanation = if local {
-                "Twome will permanently delete this on-device vault and its files."
+                "Stwdiu will permanently delete this on-device vault and its files."
             } else {
-                "Twome will release access to this folder. Its files will stay where they are."
+                "Stwdiu will release access to this folder. Its files will stay where they are."
             };
             let confirm_label = if local {
                 "Delete vault"
             } else {
                 "Forget folder"
             };
-            root.child(
-                mobile_sheet(
-                    column()
-                        .p_5()
-                        .flex_1()
-                        .gap_4()
-                        .justify_center()
-                        .child(div().text_size(px(20.)).child(heading))
-                        .child(explanation)
-                        .child(
-                            row()
-                                .gap_3()
-                                .child(Button::new("cancel", "Cancel").on_click(
-                                    cx.listener(|view, _, window, cx| view.mobile_back(window, cx)),
-                                ))
-                                .child(
-                                    Button::new("forget", confirm_label)
-                                        .variant(ButtonVariant::Danger)
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            view.forget_mobile(id, window, cx)
-                                        })),
-                                ),
-                        ),
-                    cx,
-                ),
-            )
+            root.child(mobile_sheet(
+                column()
+                    .p_5()
+                    .flex_1()
+                    .gap_4()
+                    .justify_center()
+                    .child(div().text_size(px(20.)).child(heading))
+                    .child(explanation)
+                    .child(
+                        row()
+                            .gap_3()
+                            .child(Button::new("cancel", "Cancel").on_click(
+                                cx.listener(|view, _, window, cx| view.mobile_back(window, cx)),
+                            ))
+                            .child(
+                                Button::new("forget", confirm_label)
+                                    .variant(ButtonVariant::Danger)
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        view.forget_mobile(id, window, cx)
+                                    })),
+                            ),
+                    ),
+                cx,
+            ))
         } else if let Some(path) = reference {
             let vault = self.vault.as_ref().unwrap();
             let title = vault.entries[&path].title.clone();
@@ -312,7 +335,9 @@ impl Workspace {
                                     "Close pane",
                                     IconName::X,
                                     cx,
-                                    |view, window, cx| view.go_mobile(Destination::Split, window, cx),
+                                    |view, window, cx| {
+                                        view.go_mobile(Destination::Split, window, cx)
+                                    },
                                 )
                                 .size(ControlSize::Lg),
                             ),
@@ -427,6 +452,9 @@ impl Workspace {
         if form == Form::Commands {
             return mobile_sheet(self.command_panel_view(0, window, cx), cx);
         }
+        if form == Form::VaultSearch {
+            return mobile_sheet(self.vault_search_view(0, window, cx), cx);
+        }
         let colors = &cx.theme().colors;
         let input = div().child(Field::new(&self.form_input).large());
         let error = self
@@ -479,7 +507,10 @@ impl Workspace {
             let heading = if let Form::New(key) = form {
                 self.creation_heading(key, cx)
             } else {
-                div().text_size(px(18.)).font_weight(gpui::FontWeight::SEMIBOLD).child(spec.title)
+                div()
+                    .text_size(px(18.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(spec.title)
             };
             return column()
                 .flex_1()
@@ -491,14 +522,8 @@ impl Workspace {
                         .gap_2()
                         .flex_shrink_0()
                         .child(
-                            icon_button(
-                                "back",
-                                "Back",
-                                IconName::ArrowLeft,
-                                cx,
-                                Self::mobile_back,
-                            )
-                            .size(ControlSize::Lg),
+                            icon_button("back", "Back", IconName::ArrowLeft, cx, Self::mobile_back)
+                                .size(ControlSize::Lg),
                         )
                         .child(heading),
                 )
@@ -560,12 +585,16 @@ impl Workspace {
                     spec.confirm_only,
                     |page| page.children(spec.description.clone()),
                     |page| {
-                        page.child(input).children(spec.description.as_ref().map(|text| {
-                            div().text_color(colors.fg_muted).child(text.clone())
-                        }))
+                        page.child(input).children(
+                            spec.description
+                                .as_ref()
+                                .map(|text| div().text_color(colors.fg_muted).child(text.clone())),
+                        )
                     },
                 )
-                .when(form == Form::MoveFiles, |page| page.child(self.folder_choices(cx)))
+                .when(form == Form::MoveFiles, |page| {
+                    page.child(self.folder_choices(cx))
+                })
                 .children(error)
                 .child(
                     row()
@@ -616,13 +645,25 @@ impl Workspace {
             Some(initial)
         } else if self.form.is_some() {
             Some(&self.form_input)
+        } else if let Some(bar) = &self.find_bar {
+            if bar.query_input.read(cx).focus().is_focused(window) {
+                Some(&bar.query_input)
+            } else if bar.replace_input.read(cx).focus().is_focused(window) {
+                Some(&bar.replace_input)
+            } else {
+                self.panes[0].writing_input()
+            }
         } else {
             self.panes[0].writing_input()
         };
-        let focused = input.filter(|field| field.read(cx).focus().is_focused(window));
+        let focused = input
+            .filter(|field| field.read(cx).focus().is_focused(window))
+            .cloned();
         if key.key == "escape" {
             if self.form.is_some() {
                 self.mobile_back(window, cx);
+            } else if self.close_find_bar(window, cx) {
+                // Closed in-document find bar and returned focus to editor.
             } else if focused.is_some() {
                 self.finish_editing(window, cx);
             } else if self.phone().library.current != Location::Library
@@ -821,7 +862,8 @@ impl Workspace {
                 view.focus_pane(0, window, cx);
             }))
             .child(self.document(0, document, vault, phone.viewport.width.into(), cx))
-            .child(self.selection_layer(editor, cx));
+            .child(self.selection_layer(editor, cx))
+            .children(self.find_bar_view(0, cx));
         // A landscape keyboard can leave as little as 130 dp for the app.
         // Share one row so the writer can still see the caret and nearby lines.
         if compact {
@@ -838,6 +880,7 @@ impl Workspace {
             return root.child(panel).child(bar);
         }
         let header = header.child(controls);
+        let spellcheck_bar = focused.then(|| self.mobile_spellcheck_bar(cx)).flatten();
         let tools = focused.then(|| self.writing_bar(false, in_split, cx));
         let chapter_bar = (!focused || !phone.edit_tools)
             .then(|| self.chapter_navigation(in_split, cx))
@@ -847,6 +890,7 @@ impl Workspace {
                 .child(header)
                 .child(document_body)
                 .children(chapter_bar)
+                .children(spellcheck_bar)
                 .children(tools);
         }
         root.child(mobile_auto_hide_page(
@@ -856,6 +900,7 @@ impl Workspace {
             self.tools.amount,
             cx,
         ))
+        .children(spellcheck_bar)
         .children(tools)
     }
 }
