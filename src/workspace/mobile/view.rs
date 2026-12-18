@@ -781,6 +781,11 @@ impl Workspace {
         } else {
             "Saved on this device"
         };
+        if let Some(view) = self.document_plugin_view(&editor.path) {
+            let header = self.mobile_header(vault.entries[&editor.path].title.clone(), save_label, cx);
+            let surface = self.render_plugin_page(0, &view.plugin_id, &view.id, cx);
+            return root.child(header).child(mobile_sheet(surface, cx));
+        }
         let status = if save_label == "Check storage" {
             save_label.to_owned()
         } else {

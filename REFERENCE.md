@@ -278,7 +278,40 @@ Scripts execute in a sandboxed Lua 5.4 VM (16 MiB memory cap, execution instruct
 | `stwdiu.app` | `notify(msg)`, `open(path, beside?)`, `open_view(id)`, `set_diagnostics(list)` |
 | `stwdiu.text` | `word_count(s)`, `sentence_count(s)`, `reading_minutes(s, wpm?)`, `word_frequencies(s, min_len?, limit?)`, `slugify(s)`, `trim(s)`, `split_lines(s)` |
 | `stwdiu.time` / `stwdiu.json` | `date()`, `time()`, `datetime()`, `timestamp()`, `encode(val)`, `decode(str)` |
-| `stwdiu.ui` | Declarative native UI builders: `column`, `row`, `grid`, `card`, `heading`, `text`, `muted`, `badge`, `stat`, `progress`, `kv`, `table`, `bar_chart`, `callout`, `markdown`, `code`, `divider`, `button`, `link`, `input`, `toggle`, `tabs`, `timeline`. Interactive controls invoke `on_action(action, payload)`. |
+| `stwdiu.ui` | Declarative native UI builders: `column`, `row`, `grid`, `card`, `heading`, `text`, `muted`, `badge`, `stat`, `progress`, `kv`, `table`, `bar_chart`, `callout`, `markdown`, `code`, `divider`, `button`, `link`, `input`, `toggle`, `tabs`, `timeline`, `kanban`, `whiteboard`, `mindmap`, `countdown`. Interactive controls invoke `on_action(action, payload)`. |
+
+### Documents with interactive views
+
+A page view can render a template from its own plugin. Set `template` to the local template ID or its fully qualified ID. Only one view can own each template. Opening a matching file renders that view inside the document pane. Its Tools shortcut opens the most recent matching document or the new-document form.
+
+```toml
+[[templates]]
+id = "board"
+name = "Kanban board"
+default_folder = "Boards"
+starter = "board.md"
+
+[[views]]
+id = "board"
+name = "Kanban"
+placement = "page"
+template = "board"
+handler = "render_board"
+```
+
+Read `stwdiu.document.text` and use `stwdiu.editor.set_text(text)` with `editor.write` to save. The host manages the template marker outside this text. Check `stwdiu.document.template_id` before applying an edit. Use `stwdiu.vault.stats().plain_words` to count draft words excluding template files.
+
+`stwdiu.ui.kanban(columns, { id = stwdiu.document.path, on_change = "change" })` fills the available pane. Each list has a unique `id`, a `title` and a `cards` array. Cards have board-wide unique IDs and titles. Optional fields are `checked`, `detail`, `badge`, `tone`, a vault-relative `path` and `edit_text` for the unformatted title. Decode the payload in `on_action` with `stwdiu.json.decode`.
+
+| Event kind | Payload fields |
+| --- | --- |
+| `add_column`, `edit_column`, `delete_column` | `column` for an existing list and `title` when adding or renaming |
+| `add_card` | `column`, `title` |
+| `edit_card` | `card`, `title`, `detail` and an optional destination `column` to append to |
+| `toggle_card`, `delete_card` | `card` |
+| `move_card` | `card`, destination `column`, zero-based `index` after removing the source card |
+
+`stwdiu.ui.countdown({ seconds = remaining, duration = total, running = true, label = "Writing" })` displays seconds left and requests a redraw every second while visible. Compute the remaining seconds from `stwdiu.time.timestamp()` in the view handler so closing the panel does not reset a session. Negative values display overtime. The plugin owns the start, pause and finish actions.
 
 ### Template variables and rich `style.toml` layouts
 

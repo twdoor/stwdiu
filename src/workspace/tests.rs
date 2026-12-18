@@ -6758,7 +6758,7 @@ fn ely_plugin_widgets_theme_dropdown_and_export_paper_size_work_end_to_end(
         .unwrap();
 
     // Seed an external generated theme (like Noctalia) and a plugin exercising
-    // Kanban, Whiteboard, MindMap, Pomodoro, persistent state, and a plugin theme.
+    // Kanban, Whiteboard, MindMap, countdown, persistent state, and a plugin theme.
     crate::config::initialize(config.path()).unwrap();
     fs::write(
         config.path().join("theme.toml"),
@@ -6821,7 +6821,7 @@ function render_board()
         { id = "todo", title = "Todo", cards = { { id = "c1", title = "Scene 1", badge = "Draft", tone = "accent" } } },
         { id = "done", title = "Done", cards = {} },
     }
-    return stwdiu.ui.kanban(cols, { id = "suite-board", on_move = "move_card" })
+    return stwdiu.ui.kanban(cols, { id = "suite-board", on_change = "change_board" })
 end
 
 function render_canvas()
@@ -6842,11 +6842,11 @@ function render_map()
 end
 
 function render_sprint()
-    return stwdiu.ui.pomodoro({ id = "suite-pomo", focus = 25, short_break = 5, long_break = 15, rounds = 4 })
+    return stwdiu.ui.countdown({ seconds = 1500, duration = 1500, label = "Focus" })
 end
 
 function on_action(action, payload)
-    if action == "move_card" then
+    if action == "change_board" then
         local info = stwdiu.json.decode(payload)
         stwdiu.state.set("cols", {
             { id = "todo", title = "Todo", cards = {} },
@@ -6952,8 +6952,8 @@ end
             view.dispatch_plugin_action(
                 0,
                 "local.ely-suite",
-                "move_card",
-                Some(r#"{"card":"c1","column":"done","index":0}"#.into()),
+                "change_board",
+                Some(r#"{"kind":"move_card","card":"c1","column":"done","index":0}"#.into()),
                 window,
                 cx,
             );
@@ -6965,7 +6965,7 @@ end
         })
         .unwrap();
 
-    // 4. Infinite Whiteboard, Mind Map, and Pomodoro Timer render natively without error.
+    // 4. Infinite Whiteboard, Mind Map, and countdown render natively without error.
     handle
         .update(cx, |view, window, cx| {
             view.open_plugin_view(0, "local.ely-suite:canvas", false, window, cx);
@@ -6989,5 +6989,499 @@ end
         })
         .unwrap();
     app.run_until_parked();
-    assert!(app.debug_bounds("plugin-pomodoro/suite-pomo").is_some());
+    assert!(app.debug_bounds("plugin-countdown").is_some());
+}
+
+#[gpui::test]
+#[ignore = "uses the sibling stwdiu-plugins checkout"]
+fn kanban_template_native_edit_and_drag(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    crate::config::initialize(config.path()).unwrap();
+    Vault::open(directory.path()).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/kanban");
+    let plugin_dir = config.path().join("plugins/kanban");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    for file in ["plugin.toml", "main.lua", "board.md"] {
+        fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
+    }
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()), config.path().to_owned(), window, cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    let path = handle.update(cx, |view, window, cx| {
+        view.open_plugin_view(0, "official.kanban:board", false, window, cx);
+        let (key, _) = view.templates.find_local("official.kanban.board").unwrap();
+        assert_eq!(view.form, Some((0, Form::New(key))));
+        view.create_document(0, key, "Plot", window, cx);
+        assert!(view.panes[0].editor().is_none());
+        view.panes[0].document().unwrap().to_owned()
+    }).unwrap();
+    app.run_until_parked();
+    let file = directory.path().join(&path);
+    let modifiers = gpui::Modifiers::default();
+    let add = app.debug_bounds("kanban-add/1").unwrap().center();
+    app.simulate_click(add, modifiers);
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-editor").is_some());
+    cx.simulate_input(handle.into(), "Opening");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    app.run_until_parked();
+    let saved = fs::read_to_string(&file).unwrap();
+    assert_eq!(saved.matches("<!-- twome: template").count(), 1);
+    assert!(saved.contains("## To do\n- [ ] Opening"), "{saved}");
+
+    let card = app.debug_bounds("kanban-card/4").unwrap().center();
+    app.simulate_click(card, modifiers);
+    app.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "ctrl-a");
+    cx.simulate_input(handle.into(), "Changed");
+    cx.simulate_keystrokes(handle.into(), "escape");
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-editor").is_none());
+    assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+
+    app.simulate_click(card, modifiers);
+    app.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "ctrl-a");
+    cx.simulate_input(handle.into(), "Chapter one");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    app.run_until_parked();
+    assert!(fs::read_to_string(&file).unwrap().contains("- [ ] Chapter one"));
+
+    let from = app.debug_bounds("kanban-card/4").unwrap().center();
+    let to = app.debug_bounds("kanban-add/2").unwrap().center();
+    app.simulate_mouse_down(from, gpui::MouseButton::Left, modifiers);
+    app.simulate_mouse_move(gpui::point(from.x + px(15.), from.y), Some(gpui::MouseButton::Left), modifiers);
+    app.run_until_parked();
+    app.simulate_mouse_move(to, Some(gpui::MouseButton::Left), modifiers);
+    app.run_until_parked();
+    app.simulate_mouse_up(to, gpui::MouseButton::Left, modifiers);
+    app.run_until_parked();
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("## Doing\n- [ ] Chapter one"), "{saved}");
+    assert_eq!(saved.matches("Chapter one").count(), 1);
+    handle.update(cx, |view, window, cx| {
+        view.navigate(0, Page::Home, window, cx);
+        view.open_plugin_view(0, "official.kanban:board", false, window, cx);
+        assert_eq!(view.panes[0].document(), Some(path.as_path()));
+    }).unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-card/6").is_some());
+    let toggle = app.debug_bounds("kanban-check/6").unwrap().center();
+    app.simulate_click(toggle, modifiers);
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-editor").is_none());
+    assert!(fs::read_to_string(&file).unwrap().contains("- [x] Chapter one"));
+
+    let title = app.debug_bounds("kanban-title/2").unwrap().center();
+    app.simulate_click(title, modifiers);
+    app.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "ctrl-a");
+    cx.simulate_input(handle.into(), "In progress");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    app.run_until_parked();
+    assert!(fs::read_to_string(&file).unwrap().contains("## In progress\n- [x] Chapter one"));
+}
+
+#[gpui::test]
+fn kanban_scroll_isolation_and_escape_cancels_delete(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    crate::config::initialize(config.path()).unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let plugin_dir = config.path().join("plugins/local-board");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        r#"
+version = 2
+id = "local.board"
+name = "Board"
+entry = "main.lua"
+permissions = ["editor.write"]
+
+[[templates]]
+id = "board"
+name = "Board"
+starter = "board.md"
+
+[[views]]
+id = "board"
+name = "Board"
+placement = "page"
+template = "board"
+handler = "render_board"
+"#,
+    )
+    .unwrap();
+    fs::write(plugin_dir.join("board.md"), "## Ready\n\n## Doing\n\n## Done\n").unwrap();
+    fs::write(
+        plugin_dir.join("main.lua"),
+        r#"
+function render_board()
+    local cards = {}
+    for i = 1, 30 do
+        cards[i] = { id = "c" .. i, title = "Chapter " .. i }
+    end
+    return stwdiu.ui.kanban({
+        { id = "1", title = "Ready", cards = cards },
+        { id = "2", title = "Doing", cards = {} },
+        { id = "3", title = "Done", cards = {} },
+    }, { id = stwdiu.document.path, on_change = "change" })
+end
+function on_action() end
+"#,
+    )
+    .unwrap();
+    let board_path = PathBuf::from("Boards/Long.md");
+    vault
+        .create_file(
+            &board_path,
+            "<!-- twome: template local.board.board -->\n# Long\n\n## Ready\n".into(),
+        )
+        .unwrap();
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(760.), px(520.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_link(0, board_path.clone(), false, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    let board_scroll = handle.update(cx, |view, _, _| view.panes[0].scroll.clone()).unwrap();
+    assert!(board_scroll.max_offset().x > px(50.));
+    let card_pos = app.debug_bounds("kanban-card/c2").unwrap().center();
+    app.simulate_event(gpui::ScrollEvent {
+        position: card_pos,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -px(120.))),
+        ..Default::default()
+    });
+    app.run_until_parked();
+    assert_eq!(board_scroll.offset().x, px(0.));
+
+    app.simulate_event(gpui::ScrollEvent {
+        position: card_pos,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(-px(100.), px(0.))),
+        ..Default::default()
+    });
+    app.run_until_parked();
+    assert!(board_scroll.offset().x < px(0.));
+
+    // Clicking Delete then pressing Escape cancels delete confirmation cleanly.
+    let modifiers = gpui::Modifiers::default();
+    let card_pos = app.debug_bounds("kanban-card/c5").unwrap().center();
+    app.simulate_click(card_pos, modifiers);
+    app.run_until_parked();
+    let remove = app.debug_bounds("kanban-remove").unwrap().center();
+    app.simulate_click(remove, modifiers);
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-editor").is_some());
+    cx.simulate_keystrokes(handle.into(), "escape");
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-editor").is_none());
+}
+
+#[gpui::test]
+fn whiteboard_excalidraw_controls_draw_connect_edit_erase_undo(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    crate::config::initialize(config.path()).unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let plugin_dir = config.path().join("plugins/local-wb");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        r#"
+version = 2
+id = "local.wb"
+name = "WB"
+entry = "main.lua"
+permissions = ["editor.write"]
+
+[[templates]]
+id = "wb"
+name = "Whiteboard"
+starter = "wb.md"
+
+[[views]]
+id = "wb"
+name = "Whiteboard"
+placement = "page"
+template = "wb"
+handler = "render_wb"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("wb.md"),
+        "```stwdiu-canvas\n{\"shapes\":[],\"links\":[]}\n```\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("main.lua"),
+        r#"
+function render_wb()
+    local json = stwdiu.document.text:match("```stwdiu%-canvas\r?\n(.-)\r?\n```")
+    return stwdiu.ui.whiteboard(stwdiu.json.decode(json), { id = stwdiu.document.path, on_change = "draw" })
+end
+function on_action(action, payload)
+    if action ~= "draw" then return end
+    local before, _, after = stwdiu.document.text:match("^(.-```stwdiu%-canvas\r?\n)(.-)(\r?\n```.*)$")
+    stwdiu.editor.set_text(before .. payload .. after)
+end
+"#,
+    )
+    .unwrap();
+    let wb_path = PathBuf::from("Boards/Sketch.md");
+    vault
+        .create_file(
+            &wb_path,
+            "<!-- twome: template local.wb.wb -->\n# Sketch\n\n```stwdiu-canvas\n{\"shapes\":[],\"links\":[]}\n```\n"
+                .into(),
+        )
+        .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_link(0, wb_path.clone(), false, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    let file = directory.path().join(&wb_path);
+    let read_board = || -> serde_json::Value {
+        let raw = fs::read_to_string(&file).unwrap();
+        let start = raw.find("```stwdiu-canvas\n").unwrap() + "```stwdiu-canvas\n".len();
+        let end = raw[start..].find("\n```").unwrap() + start;
+        serde_json::from_str(&raw[start..end]).unwrap()
+    };
+
+    let wb = app.debug_bounds("plugin-whiteboard/Boards/Sketch.md").unwrap();
+    let pt = |x: f32, y: f32| gpui::point(wb.origin.x + px(x), wb.origin.y + px(y));
+    let modifiers = gpui::Modifiers::default();
+    let drag = |app: &mut gpui::VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>| {
+        app.simulate_mouse_down(from, gpui::MouseButton::Left, modifiers);
+        app.run_until_parked();
+        app.simulate_mouse_move(to, Some(gpui::MouseButton::Left), modifiers);
+        app.run_until_parked();
+        app.simulate_mouse_up(to, gpui::MouseButton::Left, modifiers);
+        app.run_until_parked();
+    };
+
+    // 1. Pick Rect via tool dock and draw a rectangle; auto-returns to Select.
+    let rect_btn = app.debug_bounds("wb-tool/rect").unwrap().center();
+    app.simulate_click(rect_btn, modifiers);
+    app.run_until_parked();
+    drag(&mut app, pt(100., 160.), pt(240., 260.));
+    let b = read_board();
+    assert_eq!(b["shapes"].as_array().unwrap().len(), 1);
+    assert_eq!(b["shapes"][0]["kind"], "rect");
+
+    // 2. Press 'd' shortcut for Diamond and draw a diamond to the right.
+    cx.simulate_keystrokes(handle.into(), "d");
+    app.run_until_parked();
+    drag(&mut app, pt(420., 160.), pt(560., 260.));
+    let b = read_board();
+    assert_eq!(b["shapes"].as_array().unwrap().len(), 2);
+    assert_eq!(b["shapes"][1]["kind"], "diamond");
+
+    // 3. Press 'a' for unified Smart Arrow and drag from Rect to Diamond -> bound Link!
+    cx.simulate_keystrokes(handle.into(), "a");
+    app.run_until_parked();
+    drag(&mut app, pt(170., 210.), pt(490., 210.));
+    let b = read_board();
+    assert_eq!(b["shapes"].as_array().unwrap().len(), 2);
+    assert_eq!(b["links"].as_array().unwrap().len(), 1);
+
+    // 4. Select link (already selected!), toggle Elbow mode, then delete it with Delete key.
+    assert!(app.debug_bounds("wb-link-elbow").is_some());
+    let elbow_btn = app.debug_bounds("wb-link-elbow").unwrap().center();
+    app.simulate_click(elbow_btn, modifiers);
+    app.run_until_parked();
+    assert_eq!(read_board()["links"][0]["elbow"], true);
+    cx.simulate_keystrokes(handle.into(), "delete");
+    app.run_until_parked();
+    assert_eq!(read_board()["links"].as_array().unwrap().len(), 0);
+    assert_eq!(read_board()["shapes"].as_array().unwrap().len(), 2);
+
+    // 5. Smart Arrow on empty canvas draws a freeform Arrow shape.
+    cx.simulate_keystrokes(handle.into(), "a");
+    app.run_until_parked();
+    drag(&mut app, pt(100., 360.), pt(260., 360.));
+    let b = read_board();
+    assert_eq!(b["shapes"].as_array().unwrap().len(), 3);
+    assert_eq!(b["shapes"][2]["kind"], "arrow");
+
+    // 6. Sticky Note ('n') opens multiline inline editor immediately; Enter adds a newline, Escape saves.
+    cx.simulate_keystrokes(handle.into(), "n");
+    app.run_until_parked();
+    app.simulate_click(pt(420., 400.), modifiers);
+    app.run_until_parked();
+    assert!(app.debug_bounds("wb-inline-editor").is_some());
+    cx.simulate_input(handle.into(), "Line 1");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    cx.simulate_input(handle.into(), "Line 2");
+    cx.simulate_keystrokes(handle.into(), "escape");
+    app.run_until_parked();
+    assert!(app.debug_bounds("wb-inline-editor").is_none());
+    let b = read_board();
+    assert_eq!(b["shapes"].as_array().unwrap().len(), 4);
+    assert_eq!(b["shapes"][3]["text"], "Line 1\nLine 2");
+
+    // 7. Color swatch changes selected note's hue; Ctrl+D duplicates; Ctrl+Z / Ctrl+Shift+Z undo & redo.
+    let hue_btn = app.debug_bounds("wb-hue/3").unwrap().center();
+    app.simulate_click(hue_btn, modifiers);
+    app.run_until_parked();
+    assert_eq!(read_board()["shapes"][3]["hue"], 3);
+
+    cx.simulate_keystrokes(handle.into(), "ctrl-d");
+    app.run_until_parked();
+    assert_eq!(read_board()["shapes"].as_array().unwrap().len(), 5);
+
+    cx.simulate_keystrokes(handle.into(), "ctrl-z");
+    app.run_until_parked();
+    assert_eq!(read_board()["shapes"].as_array().unwrap().len(), 4);
+
+    cx.simulate_keystrokes(handle.into(), "ctrl-shift-z");
+    app.run_until_parked();
+    assert_eq!(read_board()["shapes"].as_array().unwrap().len(), 5);
+
+    // 8. Eraser ('e') scrubs across the freeform arrow and removes it.
+    cx.simulate_keystrokes(handle.into(), "e");
+    app.run_until_parked();
+    drag(&mut app, pt(140., 340.), pt(180., 380.));
+    assert_eq!(read_board()["shapes"].as_array().unwrap().len(), 4);
+
+    // 9. Empty Text ('t') auto-discards on Escape without leaving a blank box.
+    cx.simulate_keystrokes(handle.into(), "t");
+    app.run_until_parked();
+    app.simulate_click(pt(140., 460.), modifiers);
+    app.run_until_parked();
+    assert!(app.debug_bounds("wb-inline-editor").is_some());
+    cx.simulate_keystrokes(handle.into(), "escape");
+    app.run_until_parked();
+    assert_eq!(read_board()["shapes"].as_array().unwrap().len(), 4);
+
+    // 10. Tool Lock ('q') keeps Rectangle tool active across two draws.
+    cx.simulate_keystrokes(handle.into(), "q");
+    cx.simulate_keystrokes(handle.into(), "r");
+    app.run_until_parked();
+    drag(&mut app, pt(80., 500.), pt(160., 560.));
+    drag(&mut app, pt(200., 500.), pt(280., 560.));
+    assert_eq!(read_board()["shapes"].as_array().unwrap().len(), 6);
+}
+
+#[gpui::test]
+#[ignore = "uses the sibling stwdiu-plugins checkout"]
+fn official_canvas_and_sprints_work_in_workspace(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    crate::config::initialize(config.path()).unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let draft = vault.create(Kind::Text, "Prologue").unwrap();
+    vault
+        .save(&draft, "# Prologue\n\nOne two three four.".into())
+        .unwrap();
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins");
+    for (slug, files) in [
+        ("kanban", &["plugin.toml", "main.lua", "board.md"][..]),
+        (
+            "canvas",
+            &["plugin.toml", "main.lua", "whiteboard.md", "mindmap.md"][..],
+        ),
+        ("writing-sprints", &["plugin.toml", "main.lua"][..]),
+    ] {
+        let dir = config.path().join("plugins").join(slug);
+        fs::create_dir_all(&dir).unwrap();
+        for file in files {
+            fs::copy(root.join(slug).join(file), dir.join(file)).unwrap();
+        }
+    }
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+
+    // Create a Mind map via Tools shortcut and add a branch.
+    let map_path = handle
+        .update(cx, |view, window, cx| {
+            view.open_plugin_view(0, "official.canvas:mindmap", false, window, cx);
+            let (key, _) = view.templates.find_local("official.canvas.mindmap").unwrap();
+            assert_eq!(view.form, Some((0, Form::New(key))));
+            view.create_document(0, key, "Characters", window, cx);
+            view.panes[0].document().unwrap().to_owned()
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("plugin-mindmap/Boards/Characters.md").is_some());
+    handle
+        .update(cx, |view, window, cx| {
+            view.dispatch_plugin_action(0, "official.canvas", "add", Some("root".into()), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    let saved_map = fs::read_to_string(directory.path().join(&map_path)).unwrap();
+    assert_eq!(saved_map.matches("<!-- twome: template").count(), 1);
+    assert!(saved_map.contains("New idea"), "{saved_map}");
+
+    // Open a plain text draft, dock the Sprints panel, and type without dismissing it.
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, draft.clone(), window, cx);
+            view.open_plugin_view(0, "official.writing-sprints:timer", false, window, cx);
+            view.dispatch_plugin_action(0, "official.writing-sprints", "start_sprint", None, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("plugin-countdown").is_some());
+    assert!(app.debug_bounds("plugin-panel/official.writing-sprints:timer").is_some());
+
+    // Typing in the draft keeps the docked Sprints panel visible and counts only draft words.
+    handle
+        .update(cx, |view, window, cx| {
+            view.focus_pane(0, window, cx);
+        })
+        .unwrap();
+    cx.simulate_input(handle.into(), "five six seven ");
+    app.run_until_parked();
+    assert!(app.debug_bounds("plugin-panel/official.writing-sprints:timer").is_some());
+    handle
+        .update(cx, |view, window, cx| {
+            view.dispatch_plugin_action(0, "official.writing-sprints", "finish_sprint", None, window, cx);
+            let plugin = view.plugins.plugin("official.writing-sprints").unwrap();
+            let sprints = plugin.state.borrow().get("sprints").cloned().unwrap();
+            assert_eq!(sprints[0]["words"], 3, "{sprints}");
+        })
+        .unwrap();
 }

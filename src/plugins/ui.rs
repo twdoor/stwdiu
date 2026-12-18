@@ -1,8 +1,5 @@
 use anyhow::{Result, bail, ensure};
-use ely_canvas::{
-    Board as ElyBoard, Corner as ElyCorner, Frame as ElyFrame, Link as ElyLink, Shape as ElyShape,
-    ShapeKind as ElyShapeKind, Topic as ElyTopic, Viewport as ElyViewport,
-};
+use ely_canvas::{Topic as ElyTopic, Viewport as ElyViewport};
 use ely_core::primitives::IconName;
 use mlua::{Lua, Table, Value};
 use serde::{Deserialize, Serialize};
@@ -68,6 +65,8 @@ pub(crate) struct TimelineItem {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct KanbanCardSpec {
+    pub(crate) checked: bool,
+    pub(crate) edit_text: Option<String>,
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) detail: Option<String>,
@@ -83,22 +82,26 @@ pub(crate) struct KanbanColumnSpec {
     pub(crate) cards: Vec<KanbanCardSpec>,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WhiteboardShapeSpec {
     pub(crate) key: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) name: String,
     #[serde(default = "default_shape_kind")]
     pub(crate) kind: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) text: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sides: Option<u8>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) corner: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) points: Vec<(f32, f32)>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) width: Option<f32>,
     #[serde(default)]
     pub(crate) x: f32,
@@ -110,11 +113,11 @@ pub(crate) struct WhiteboardShapeSpec {
     pub(crate) h: f32,
     #[serde(default)]
     pub(crate) hue: usize,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) hidden: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) locked: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) label: Option<String>,
 }
 
@@ -133,9 +136,9 @@ pub(crate) struct WhiteboardLinkSpec {
     pub(crate) key: String,
     pub(crate) from: String,
     pub(crate) to: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) label: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) elbow: bool,
 }
 
@@ -145,141 +148,6 @@ pub(crate) struct WhiteboardBoardSpec {
     pub(crate) shapes: Vec<WhiteboardShapeSpec>,
     #[serde(default)]
     pub(crate) links: Vec<WhiteboardLinkSpec>,
-}
-
-impl WhiteboardBoardSpec {
-    pub(crate) fn to_ely_board(&self) -> ElyBoard {
-        let mut shapes = Vec::with_capacity(self.shapes.len());
-        let mut shape_keys = std::collections::HashSet::new();
-        for s in &self.shapes {
-            if s.key.is_empty() || !shape_keys.insert(s.key.clone()) {
-                continue;
-            }
-            let corner = match s.corner.as_deref().unwrap_or("br") {
-                "tl" | "top_left" => ElyCorner::TopLeft,
-                "tr" | "top_right" => ElyCorner::TopRight,
-                "bl" | "bottom_left" => ElyCorner::BottomLeft,
-                _ => ElyCorner::BottomRight,
-            };
-            let kind = match s.kind.trim().to_ascii_lowercase().as_str() {
-                "rect" | "rectangle" => ElyShapeKind::Rect,
-                "ellipse" | "circle" => ElyShapeKind::Ellipse,
-                "polygon" => ElyShapeKind::Polygon(s.sides.unwrap_or(6).max(3)),
-                "line" => ElyShapeKind::Line(corner),
-                "arrow" => ElyShapeKind::Arrow(corner),
-                "text" => ElyShapeKind::Text(s.text.clone().unwrap_or_default().into()),
-                "path" => ElyShapeKind::Path {
-                    points: s.points.clone(),
-                    width: s.width.unwrap_or(2.0).max(0.5),
-                },
-                _ => ElyShapeKind::Note(s.text.clone().unwrap_or_default().into()),
-            };
-            let name = if s.name.is_empty() {
-                s.key.clone()
-            } else {
-                s.name.clone()
-            };
-            let mut shape = ElyShape::new(
-                s.key.clone(),
-                name,
-                kind,
-                ElyFrame::new(s.x, s.y, s.w.max(20.0), s.h.max(20.0)),
-            );
-            shape.hue = s.hue;
-            shape.hidden = s.hidden;
-            shape.locked = s.locked;
-            shape.label = s.label.clone().map(Into::into);
-            shapes.push(shape);
-        }
-
-        let mut links = Vec::with_capacity(self.links.len());
-        for l in &self.links {
-            if l.key.is_empty()
-                || l.from.is_empty()
-                || l.to.is_empty()
-                || l.from == l.to
-                || !shape_keys.contains(&l.from)
-                || !shape_keys.contains(&l.to)
-            {
-                continue;
-            }
-            let mut link = ElyLink::new(l.key.clone(), l.from.clone(), l.to.clone());
-            if let Some(label) = &l.label {
-                link = link.label(label.clone());
-            }
-            if l.elbow {
-                link = link.elbow();
-            }
-            links.push(link);
-        }
-
-        ElyBoard { shapes, links }
-    }
-
-    pub(crate) fn from_ely_board(board: &ElyBoard) -> Self {
-        let corner_str = |c: ElyCorner| match c {
-            ElyCorner::TopLeft => "tl",
-            ElyCorner::TopRight => "tr",
-            ElyCorner::BottomRight => "br",
-            ElyCorner::BottomLeft => "bl",
-        };
-        let shapes = board
-            .shapes
-            .iter()
-            .map(|s| {
-                let (kind, text, sides, corner, points, width) = match &s.kind {
-                    ElyShapeKind::Rect => ("rect", None, None, None, Vec::new(), None),
-                    ElyShapeKind::Ellipse => ("ellipse", None, None, None, Vec::new(), None),
-                    ElyShapeKind::Polygon(n) => ("polygon", None, Some(*n), None, Vec::new(), None),
-                    ElyShapeKind::Line(c) => {
-                        ("line", None, None, Some(corner_str(*c).to_owned()), Vec::new(), None)
-                    }
-                    ElyShapeKind::Arrow(c) => {
-                        ("arrow", None, None, Some(corner_str(*c).to_owned()), Vec::new(), None)
-                    }
-                    ElyShapeKind::Text(t) => {
-                        ("text", Some(t.to_string()), None, None, Vec::new(), None)
-                    }
-                    ElyShapeKind::Path { points, width } => {
-                        ("path", None, None, None, points.clone(), Some(*width))
-                    }
-                    ElyShapeKind::Note(t) => {
-                        ("note", Some(t.to_string()), None, None, Vec::new(), None)
-                    }
-                };
-                WhiteboardShapeSpec {
-                    key: s.key.to_string(),
-                    name: s.name.to_string(),
-                    kind: kind.into(),
-                    text,
-                    sides,
-                    corner,
-                    points,
-                    width,
-                    x: s.frame.x,
-                    y: s.frame.y,
-                    w: s.frame.w,
-                    h: s.frame.h,
-                    hue: s.hue,
-                    hidden: s.hidden,
-                    locked: s.locked,
-                    label: s.label.as_ref().map(|l| l.to_string()),
-                }
-            })
-            .collect();
-        let links = board
-            .links
-            .iter()
-            .map(|l| WhiteboardLinkSpec {
-                key: l.key.to_string(),
-                from: l.from.to_string(),
-                to: l.to.to_string(),
-                label: l.label.as_ref().map(|s| s.to_string()),
-                elbow: l.elbow,
-            })
-            .collect();
-        Self { shapes, links }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -434,8 +302,7 @@ pub(crate) enum UiNode {
     Kanban {
         id: String,
         columns: Vec<KanbanColumnSpec>,
-        on_move: Option<String>,
-        on_open: Option<String>,
+        on_change: String,
         height: Option<f32>,
     },
     Whiteboard {
@@ -456,13 +323,11 @@ pub(crate) enum UiNode {
         on_viewport: Option<String>,
         height: Option<f32>,
     },
-    Pomodoro {
-        id: String,
-        focus_minutes: u16,
-        short_break_minutes: u16,
-        long_break_minutes: u16,
-        rounds: u8,
-        on_phase: Option<String>,
+    Countdown {
+        seconds: i64,
+        duration: u32,
+        label: String,
+        running: bool,
     },
 }
 
@@ -527,6 +392,8 @@ pub(crate) fn resolve_icon(name: Option<&str>, fallback: IconName) -> IconName {
         "panel-right" | "panel" => IconName::PanelRight,
         "pen" | "pen-line" | "write" => IconName::PenLine,
         "plus" | "add" => IconName::Plus,
+        "pause" => IconName::Pause,
+        "play" => IconName::Play,
         "puzzle" | "plugin" | "addon" => IconName::Puzzle,
         "refresh" | "refresh-cw" | "reload" => IconName::RefreshCw,
         "search" | "find" => IconName::Search,
@@ -884,6 +751,8 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
                                 continue;
                             }
                             cards.push(KanbanCardSpec {
+                                checked: opt_bool(&card, "checked"),
+                                edit_text: opt_string(&card, "edit_text"),
                                 id: cid.clone(),
                                 title: opt_string(&card, "title").unwrap_or(cid),
                                 detail: opt_string(&card, "detail"),
@@ -905,8 +774,7 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             Ok(UiNode::Kanban {
                 id: opt_string(&table, "id").unwrap_or_else(|| "kanban".into()),
                 columns,
-                on_move: opt_string(&table, "on_move"),
-                on_open: opt_string(&table, "on_open"),
+                on_change: table.get("on_change")?,
                 height: opt_f32(&table, "height"),
             })
         }
@@ -1015,17 +883,11 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
                 height: opt_f32(&table, "height"),
             })
         }
-        "pomodoro" | "timer" => Ok(UiNode::Pomodoro {
-            id: opt_string(&table, "id").unwrap_or_else(|| "pomodoro".into()),
-            focus_minutes: opt_f32(&table, "focus").unwrap_or(25.0).clamp(1.0, 180.0) as u16,
-            short_break_minutes: opt_f32(&table, "short_break")
-                .unwrap_or(5.0)
-                .clamp(1.0, 60.0) as u16,
-            long_break_minutes: opt_f32(&table, "long_break")
-                .unwrap_or(15.0)
-                .clamp(1.0, 90.0) as u16,
-            rounds: opt_f32(&table, "rounds").unwrap_or(4.0).clamp(1.0, 12.0) as u8,
-            on_phase: opt_string(&table, "on_phase"),
+        "countdown" => Ok(UiNode::Countdown {
+            seconds: table.get("seconds")?,
+            duration: table.get::<u32>("duration")?.max(1),
+            label: opt_string(&table, "label").unwrap_or_default(),
+            running: opt_bool(&table, "running"),
         }),
         other => bail!("Unknown plugin UI node type '{other}'"),
     }
@@ -1373,10 +1235,10 @@ pub(crate) fn register_ui_module(lua: &Lua) -> mlua::Result<Table> {
     )?;
 
     ui.set(
-        "pomodoro",
+        "countdown",
         lua.create_function(move |lua, opts: Option<Table>| {
             let t = lua.create_table()?;
-            t.set("type", "pomodoro")?;
+            t.set("type", "countdown")?;
             merge_opts(&t, opts)?;
             Ok(t)
         })?,

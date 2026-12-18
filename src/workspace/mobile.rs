@@ -917,7 +917,13 @@ impl Workspace {
             self.panes[0].chapter_history = history;
         }
         if self.mobile_editing() {
+            // Keep the staged buffer for autosave and provider synchronization.
+            let plugin_view = self.document_plugin_view(&path).cloned();
             self.start_editor(0, path, caret, window, cx);
+            if let Some(view) = plugin_view {
+                window.focus(&self.focus, cx);
+                self.prepare_plugin_view_inputs(0, &view.plugin_id, &view.id, window, cx);
+            }
         } else if let Some(index) = contents
             && self.is_manuscript(0)
         {

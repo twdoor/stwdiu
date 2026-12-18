@@ -158,6 +158,7 @@ pub(crate) struct PluginViewDef {
     pub(crate) description: String,
     pub(crate) icon: Option<String>,
     pub(crate) placement: ViewPlacement,
+    pub(crate) template: Option<String>,
     pub(crate) handler: String,
 }
 
@@ -843,6 +844,9 @@ struct ManifestV2 {
     author: Option<String>,
     #[serde(default)]
     plugin_version: Option<String>,
+    // Published in the official catalog by the registry builder.
+    #[serde(rename = "min_app_version")]
+    _min_app_version: Option<String>,
     #[serde(default)]
     icon: Option<String>,
     #[serde(default)]
@@ -913,6 +917,7 @@ struct ViewSpecV2 {
     icon: Option<String>,
     #[serde(default)]
     placement: ViewPlacement,
+    template: Option<String>,
     handler: String,
 }
 
@@ -1171,6 +1176,7 @@ fn load_v2(
     // Views
     let mut views = Vec::new();
     let mut view_ids = BTreeSet::new();
+    let mut bound_templates = BTreeSet::new();
     for spec in manifest.views {
         ensure!(valid_segment(&spec.id), "Invalid view ID '{}'", spec.id);
         ensure!(view_ids.insert(spec.id.clone()), "Duplicate view ID '{}'", spec.id);
@@ -1186,7 +1192,16 @@ fn load_v2(
             spec.id
         );
         let full_id = format!("{}:{}", manifest.id, spec.id);
+        let template = spec.template.map(|id| {
+            if id.contains('.') { id } else { format!("{}.{id}", manifest.id) }
+        });
+        if let Some(id) = &template {
+            ensure!(spec.placement == ViewPlacement::Page, "Only page views can render templates");
+            ensure!(local_tpl_ids.contains(id), "Unknown template '{id}' for view '{}'", spec.id);
+            ensure!(bound_templates.insert(id.clone()), "Multiple views for template '{id}'");
+        }
         views.push(PluginViewDef {
+            template,
             id: spec.id,
             full_id,
             plugin_id: manifest.id.clone(),
@@ -1400,6 +1415,38 @@ mod tests {
     use super::*;
     use crate::vault::Vault;
     use runtime::{CallInput, DocumentSnapshot, PluginEffect};
+
+    #[test]
+    fn only_a_local_page_view_can_own_a_template() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("board.md"), "## Ideas").unwrap();
+        fs::write(dir.path().join("main.lua"), "function draw() return {} end").unwrap();
+        let base = r#"
+version = 2
+id = "test.board"
+name = "Board"
+entry = "main.lua"
+[[templates]]
+id = "board"
+name = "Board"
+starter = "board.md"
+[[views]]
+id = "draw"
+name = "Board"
+handler = "draw"
+"#;
+        for (binding, valid) in [
+            ("template = 'board'", true),
+            ("template = 'test.board.board'", true),
+            ("template = 'unknown'", false),
+            ("template = 'board'\nplacement = 'panel'", false),
+            ("template = 'board'\n[[views]]\nid = 'other'\nname = 'Other'\nhandler = 'draw'\ntemplate = 'board'", false),
+        ] {
+            fs::write(dir.path().join("plugin.toml"), format!("{base}{binding}")).unwrap();
+            let result = validate_plugin_folder(dir.path(), "test.board");
+            assert_eq!(result.is_ok(), valid, "{binding}: {result:?}");
+        }
+    }
 
     #[test]
     fn v1_and_v2_plugins_load_from_global_and_vault_scopes() {

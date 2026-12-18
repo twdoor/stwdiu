@@ -570,6 +570,7 @@ impl PluginRuntime {
                         }
                         let stats = lua.create_table()?;
                         let mut total_words = 0usize;
+                        let mut plain_words = 0usize;
                         let mut doc_count = 0usize;
                         let mut texts = 0usize;
                         let mut manuscripts = 0usize;
@@ -582,6 +583,9 @@ impl PluginRuntime {
                                 }
                                 doc_count += 1;
                                 total_words += entry.draft_words;
+                                if templates::binding(&entry.text).is_none() {
+                                    plain_words += entry.draft_words;
+                                }
                                 match entry.kind {
                                     Kind::Text => texts += 1,
                                     Kind::Manuscript => manuscripts += 1,
@@ -591,6 +595,7 @@ impl PluginRuntime {
                             }
                         }
                         stats.set("total_words", total_words)?;
+                        stats.set("plain_words", plain_words)?;
                         stats.set("documents", doc_count)?;
                         stats.set("texts", texts)?;
                         stats.set("manuscripts", manuscripts)?;

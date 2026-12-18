@@ -1441,18 +1441,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
-name = "ely-calendar"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b4b7e7261670c5c918e42329b94036c02ee0c746c76f680f1f9d31cc729deba"
-dependencies = [
- "ely-core",
- "gpui-pre",
- "jiff",
- "log",
-]
-
-[[package]]
 name = "ely-canvas"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1473,23 +1461,6 @@ dependencies = [
  "gpui-pre",
  "jiff",
  "log",
- "web-time",
-]
-
-[[package]]
-name = "ely-chat"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2b989bd1cfe8adab60039ce20b57b1783229a80d6f4b1af144cdf9b7369ba2c"
-dependencies = [
- "ely-core",
- "ely-documents",
- "ely-editor",
- "gpui-pre",
- "jiff",
- "log",
- "smallvec",
- "unicode-segmentation",
  "web-time",
 ]
 
@@ -1565,36 +1536,6 @@ dependencies = [
  "log",
  "regex",
  "serde_json",
-]
-
-[[package]]
-name = "ely-mail"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45cdcd9330cc6e306601cdfb5874deb00642a64bf4cb54183493636bd868b47e"
-dependencies = [
- "ely-chat",
- "ely-core",
- "gpui-pre",
- "jiff",
- "log",
- "smallvec",
-]
-
-[[package]]
-name = "ely-project"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6af6405555cc7eec9f68ce6bb6349b55859fc006ef2aaebdadbf19883554b78"
-dependencies = [
- "ely-calendar",
- "ely-core",
- "ely-documents",
- "ely-mail",
- "gpui-pre",
- "jiff",
- "log",
- "web-time",
 ]
 
 [[package]]
@@ -5877,7 +5818,7 @@ dependencies = [
 
 [[package]]
 name = "stwdiu"
-version = "0.9.0-pre.1"
+version = "0.9.0-pre.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -5886,7 +5827,6 @@ dependencies = [
  "ely-canvas",
  "ely-core",
  "ely-documents",
- "ely-project",
  "embed-resource",
  "flate2",
  "fontdb",
@@ -5914,7 +5854,7 @@ dependencies = [
 
 [[package]]
 name = "stwdiu-android"
-version = "0.9.0-pre.1"
+version = "0.9.0-pre.2"
 dependencies = [
  "android-activity",
  "anyhow",

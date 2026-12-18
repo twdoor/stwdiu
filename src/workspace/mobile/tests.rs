@@ -3756,3 +3756,39 @@ end
         })
         .unwrap();
 }
+
+#[gpui::test]
+#[ignore = "uses the sibling stwdiu-plugins checkout"]
+fn kanban_template_uses_mobile_provider_autosave(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/kanban");
+    let plugin_dir = files.path().join("config/plugins/kanban");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    for file in ["plugin.toml", "main.lua", "board.md"] {
+        fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
+    }
+    let handle = open_story(cx, files.path(), &provider);
+    let key = handle.update(cx, |view, _, _| view.templates.find_local("official.kanban.board").unwrap().0).unwrap();
+    submit_field(cx, handle, Form::New(key), "Outline");
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+    tap(&mut app, "kanban-add/1");
+    app.run_until_parked();
+    cx.simulate_input(handle.into(), "Rework scene");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
+    app.run_until_parked();
+    let saved = provider.read("", Path::new("Boards/Outline.md")).unwrap();
+    assert_eq!(saved.matches("<!-- twome: template").count(), 1);
+    assert!(saved.contains("## To do\n- [ ] Rework scene"), "{saved}");
+
+    tap(&mut app, "kanban-card/4");
+    app.run_until_parked();
+    tap(&mut app, "kanban-move/1");
+    cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
+    app.run_until_parked();
+    let saved = provider.read("", Path::new("Boards/Outline.md")).unwrap();
+    assert!(saved.contains("## Doing\n- [ ] Rework scene"), "{saved}");
+}

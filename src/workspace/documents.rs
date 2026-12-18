@@ -202,6 +202,9 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         let pane = &self.panes[slot];
         let path = pane.document().unwrap();
+        if self.document_plugin_view(path).is_some() {
+            return Vec::new();
+        }
         let document_view = self.templates.view(&vault.entries[path]);
         let source = pane.editors.contains_key(path);
         let mut buttons = Vec::new();
@@ -264,11 +267,16 @@ impl Workspace {
             let label = view_def.name.clone();
             let full_id = view_def.full_id.clone();
             let toggle_id = SharedString::from(format!("plugin-panel-btn-{slot}-{}", view_def.full_id));
-            let toggle = move |view: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            let pid = view_def.plugin_id.clone();
+            let vid = view_def.id.clone();
+            let toggle = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 view.active = slot;
                 view.sidebar.drawer = false;
                 view.panes[slot].manuscript_panel = Default::default();
                 view.panes[slot].panel = (!active).then(|| panel_id.clone());
+                if !active {
+                    view.prepare_plugin_view_inputs(slot, &pid, &vid, window, cx);
+                }
                 cx.notify();
             };
             let control = if pane_width >= 600. {
@@ -404,7 +412,9 @@ impl Workspace {
         };
         let measure = style.width.unwrap_or(self.appearance.layout.writing_width);
         let margin = (pane_width - measure).max(0.) / 2. + PAGE_PADDING;
-        let mut dim = if panel.is_some() && margin < panel_width {
+        // A live tool such as a writing timer stays usable alongside the text.
+        let docked = is_plugin_panel && pane_width >= panel_width + 320.;
+        let mut dim = if !docked && panel.is_some() && margin < panel_width {
             links
         } else {
             0.
@@ -570,7 +580,8 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .items_stretch()
-            .child(document.when(connections_open, |doc| {
+            .when(docked, |r| r.pr(px(panel_width)))
+            .child(document.when(connections_open && !docked, |doc| {
                 doc.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |view, _, _, cx| {

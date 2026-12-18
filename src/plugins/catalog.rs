@@ -716,19 +716,44 @@ end
 
         for plugin in &registry.plugins {
             let settings = registry.effective_settings(plugin);
-            let input = crate::plugins::runtime::CallInput {
-                vault: Some(vault),
-                document: None,
-                settings: &settings,
-                state: &plugin.state,
-            };
             for view in &plugin.views {
+                let doc = view.template.as_ref().map(|id| {
+                    let template = plugin.templates.iter().find(|t| t.id.as_ref() == id).unwrap();
+                    crate::plugins::runtime::DocumentSnapshot {
+                        path: "Example.md".into(),
+                        title: "Example".into(),
+                        kind: crate::vault::Kind::Text,
+                        text: crate::templates::without_binding(&template.start("Example")).to_owned(),
+                        words: 0,
+                        selection: None,
+                        selection_range: None,
+                        cursor: None,
+                        template_id: Some(id.clone()),
+                        tags: Vec::new(),
+                    }
+                });
+                let input = crate::plugins::runtime::CallInput {
+                    vault: Some(vault),
+                    document: doc.as_ref(),
+                    settings: &settings,
+                    state: &plugin.state,
+                };
                 plugin.render_view(view, &input).unwrap_or_else(|err| {
                     panic!(
                         "render view {}:{} failed: {err:#}",
                         plugin.id, view.id
                     )
                 });
+                let action = match (plugin.id.as_str(), view.id.as_str()) {
+                    ("official.kanban", "board") => Some(("change", r#"{"kind":"add_card","column":"1","title":"Revise Act II"}"#)),
+                    ("official.canvas", "mindmap") => Some(("add", "root")),
+                    ("official.canvas", "whiteboard") => Some(("draw", r#"{"shapes":[],"links":[]}"#)),
+                    _ => None,
+                };
+                if let Some((action, payload)) = action {
+                    let out = plugin.handle_view_action(action, Some(payload), &input).unwrap();
+                    assert!(matches!(out.effects.as_slice(), [crate::plugins::runtime::PluginEffect::SetDocumentText(_)]));
+                }
             }
             for theme in &plugin.themes {
                 crate::config::apply_plugin_theme(config_dir, &theme.full_id, &theme.toml_source)
@@ -799,45 +824,6 @@ end
         let registry = crate::plugins::PluginRegistry::load(config.path(), Some(vault_dir.path()));
         assert_eq!(registry.plugins.len(), 5);
         verify_registry_plugins(&registry, config.path(), &vault);
-
-        // Exercise interactive actions on Kanban, Canvas, MindMap, and Writing Sprints.
-        let kanban = registry.plugin("official.kanban").unwrap();
-        let k_settings = registry.effective_settings(kanban);
-        let k_in = crate::plugins::runtime::CallInput {
-            vault: Some(&vault),
-            document: None,
-            settings: &k_settings,
-            state: &kanban.state,
-        };
-        kanban
-            .handle_view_action("import_vault", None, &k_in)
-            .unwrap();
-        kanban
-            .handle_view_action("draft_card_changed", Some("Revise Act II"), &k_in)
-            .unwrap();
-        kanban.handle_view_action("add_card", None, &k_in).unwrap();
-        kanban.render_view(&kanban.views[0], &k_in).unwrap();
-
-        let canvas = registry.plugin("official.canvas").unwrap();
-        let c_settings = registry.effective_settings(canvas);
-        let c_in = crate::plugins::runtime::CallInput {
-            vault: Some(&vault),
-            document: None,
-            settings: &c_settings,
-            state: &canvas.state,
-        };
-        canvas
-            .handle_view_action("wb_import_vault", None, &c_in)
-            .unwrap();
-        canvas
-            .handle_view_action("mm_from_vault", None, &c_in)
-            .unwrap();
-        canvas
-            .handle_view_action("mm_add", Some("root"), &c_in)
-            .unwrap();
-        for v in &canvas.views {
-            canvas.render_view(v, &c_in).unwrap();
-        }
 
         let sprints = registry.plugin("official.writing-sprints").unwrap();
         let s_settings = registry.effective_settings(sprints);

@@ -1,16 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use ely_canvas::{MindMap as ElyMindMap, Whiteboard as ElyWhiteboard};
+use ely_canvas::MindMap as ElyMindMap;
 use ely_core::{
     buttons::{Button, ButtonVariant},
     forms::{InputEvent, Switch, TextInput},
     layout::ScrollArea,
     primitives::IconName,
     theme::{ActiveTheme, ControlSize},
-};
-use ely_project::{
-    KanbanBoard as ElyKanbanBoard, KanbanCard as ElyKanbanCard, KanbanColumn as ElyKanbanColumn,
-    PomodoroTimer as ElyPomodoroTimer,
 };
 use gpui::{
     AnyElement, App, Context, FontWeight, Hsla, IntoElement, ParentElement,
@@ -23,7 +19,7 @@ use crate::{
         PluginRegistry, PluginSource, ViewPlacement,
         catalog::{self, CatalogPlugin},
         runtime::{CallInput, DocumentSnapshot, PluginEffect},
-        ui::{UiNode, UiTone, WhiteboardBoardSpec, resolve_icon},
+        ui::{UiNode, UiTone, resolve_icon},
     },
     templates,
     vault::{portable_path, word_count},
@@ -32,6 +28,8 @@ use crate::{
 use super::{
     Form, Page, Workspace,
     documents::SidePanel,
+    edge_surface::page_radius,
+    plugin_whiteboard::WhiteboardView,
     responsive,
     view::{Field, button, column, icon, icon_button, row, small_label},
 };
@@ -51,6 +49,7 @@ impl Workspace {
         self.template_error = self.plugins.error_summary();
         self.plugin_block_cache.borrow_mut().clear();
         self.plugin_diagnostics.clear();
+        self.kanban_edit = [None, None];
         for pane in &mut self.panes {
             pane.markdown = Default::default();
             if let Page::PluginView { plugin_id, view_id } = &pane.page
@@ -228,7 +227,7 @@ impl Workspace {
             let sel_range = (!sel.is_empty()).then_some((sel.start, sel.end));
             (raw.to_owned(), selected, sel_range, Some(input.cursor()))
         } else {
-            (entry.text.clone(), None, None, None)
+            (templates::without_binding(&entry.text).to_owned(), None, None, None)
         };
         let words = word_count(path, &entry.title, &text);
         let template_id = templates::binding(&entry.text).map(|(id, _)| id.to_owned());
@@ -294,6 +293,15 @@ impl Workspace {
         }
     }
 
+    pub(super) fn document_plugin_view(&self, path: &Path) -> Option<&crate::plugins::PluginViewDef> {
+        let template = self.templates.template_for(self.vault.as_ref()?.entries.get(path)?)?;
+        let owner = template.plugin_id.as_deref()?;
+        self.plugins.page_views().find(|view| {
+            view.plugin_id == owner
+                && view.template.as_deref() == Some(template.id.as_ref())
+        })
+    }
+
     pub(super) fn open_plugin_view(
         &mut self,
         slot: usize,
@@ -305,6 +313,23 @@ impl Workspace {
         let Some((_, view)) = self.plugins.view(full_id) else {
             return;
         };
+        if let Some(template) = &view.template {
+            let Some(vault) = &self.vault else { return };
+            let recent = self.active_vault_history().map(|h| h.recent_documents()).unwrap_or_default();
+            let path = recent.iter().chain(vault.entries.keys()).find(|path| {
+                self.document_plugin_view(path).is_some_and(|v| v.full_id == full_id)
+            });
+            if let Some(path) = path {
+                if self.mobile.is_some() {
+                    self.follow_mobile(path.clone(), window, cx);
+                } else {
+                    self.open_link(slot, path.clone(), beside, window, cx);
+                }
+            } else if let Some((key, _)) = self.templates.find_local(template) {
+                self.show_form(slot, Form::New(key), window, cx);
+            }
+            return;
+        }
         let plugin_id = view.plugin_id.clone();
         let view_id = view.id.clone();
         match view.placement {
@@ -370,6 +395,10 @@ impl Workspace {
                 } = self.panes[slot].page.clone()
                 {
                     self.prepare_plugin_view_inputs(slot, &pid, &vid, window, cx);
+                } else if let Some(view) = self.panes[slot].document()
+                    .and_then(|path| self.document_plugin_view(path)).cloned()
+                {
+                    self.prepare_plugin_view_inputs(slot, &view.plugin_id, &view.id, window, cx);
                 }
                 if let Some(SidePanel::Plugin(pid, vid)) = self.panes[slot].panel.clone() {
                     self.prepare_plugin_view_inputs(slot, &pid, &vid, window, cx);
@@ -582,7 +611,7 @@ impl Workspace {
         let mut specs = Vec::new();
         collect_text_inputs(node, &mut specs);
         for (id, placeholder, value, action) in specs {
-            let key = format!("{plugin_id}:{id}");
+            let key = format!("{slot}:{plugin_id}:{id}");
             if let Some(existing) = self.plugin_inputs.get(&key).cloned() {
                 if !existing.read(cx).focus().is_focused(window)
                     && existing.read(cx).text() != value
@@ -627,6 +656,91 @@ impl Workspace {
         if let Ok(tree) = self.evaluate_plugin_view(slot, plugin_id, view_id, cx) {
             self.sync_plugin_inputs_for_tree(slot, plugin_id, &tree, window, cx);
         }
+    }
+
+    pub(super) fn render_document_plugin_view(
+        &self,
+        slot: usize,
+        vault: &crate::vault::Vault,
+        pane_width: f32,
+        plugin_id: &str,
+        view_id: &str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let evaluated = self.evaluate_plugin_view(slot, plugin_id, view_id, cx);
+        let prefix = format!("pview-{slot}-{plugin_id}-{view_id}");
+        if let Ok(tree) = &evaluated
+            && let Some((header_row, surface)) = split_board_surface(tree)
+        {
+            let extra = header_row.map(|node| {
+                self.render_header_actions(slot, plugin_id, node, &format!("{prefix}-hdr"), cx)
+            });
+            let header = self.pane_header_with(slot, vault, pane_width, extra, cx);
+            let body = self.render_ui_node(slot, plugin_id, surface, &prefix, cx);
+            let is_canvas = matches!(surface, UiNode::Whiteboard { .. } | UiNode::MindMap { .. });
+            if is_canvas {
+                // Canvases fill the full rounded paper sheet edge-to-edge with the
+                // minimal header floating cleanly over the top.
+                return div()
+                    .debug_selector({
+                        let pid = plugin_id.to_owned();
+                        let vid = view_id.to_owned();
+                        move || format!("plugin-view/{pid}:{vid}")
+                    })
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .rounded(page_radius(cx))
+                    .overflow_hidden()
+                    .child(div().absolute().inset_0().flex().flex_col().child(body))
+                    .child(div().relative().child(header))
+                    .into_any_element();
+            }
+            return column()
+                .debug_selector({
+                    let pid = plugin_id.to_owned();
+                    let vid = view_id.to_owned();
+                    move || format!("plugin-view/{pid}:{vid}")
+                })
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(header)
+                .child(body)
+                .into_any_element();
+        }
+        column()
+            .flex_1()
+            .min_h_0()
+            .child(self.pane_header(slot, vault, pane_width, cx))
+            .child(self.render_plugin_page(slot, plugin_id, view_id, cx))
+            .into_any_element()
+    }
+
+    fn render_header_actions(
+        &self,
+        slot: usize,
+        plugin_id: &str,
+        node: &UiNode,
+        id_prefix: &str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if let UiNode::Row { children, gap, .. } = node {
+            return row()
+                .items_center()
+                .gap(px(gap.unwrap_or(4.)))
+                .children(children.iter().enumerate().map(|(i, child)| {
+                    let el = self.render_ui_node(slot, plugin_id, child, &format!("{id_prefix}-h{i}"), cx);
+                    if matches!(child, UiNode::TextInput { .. }) {
+                        div().w(px(176.)).child(el).into_any_element()
+                    } else {
+                        el
+                    }
+                }))
+                .into_any_element();
+        }
+        self.render_ui_node(slot, plugin_id, node, id_prefix, cx)
     }
 
     pub(super) fn render_plugin_page(
@@ -688,67 +802,9 @@ impl Workspace {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
-                .child(
-                    row()
-                        .justify_between()
-                        .items_center()
-                        .gap_3()
-                        .px_5()
-                        .py_2p5()
-                        .border_b_1()
-                        .border_color(colors.border)
-                        .child(
-                            row()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap_2()
-                                .child(icon(glyph, colors.accent))
-                                .child(
-                                    div()
-                                        .font_family(cx.theme().font_family.clone())
-                                        .text_size(px(16.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate()
-                                        .child(title),
-                                )
-                                .when(!description.is_empty(), |r| {
-                                    r.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(12.5))
-                                            .text_color(colors.fg_muted)
-                                            .child(format!("·   {description}")),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div().flex_shrink_0().child(icon_button(
-                                SharedString::from(format!(
-                                    "plugin-view-refresh-{slot}-{plugin_id}-{view_id}"
-                                )),
-                                "Refresh view",
-                                IconName::RefreshCw,
-                                cx,
-                                move |view, _, cx| {
-                                    let _ = &pid_refresh;
-                                    view.plugins.bump_revision();
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                )
-                .child(
-                    column()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .p_4()
-                        .gap_3()
-                        .child(body),
-                )
+                .rounded_b(page_radius(cx))
+                .overflow_hidden()
+                .child(body)
                 .into_any_element();
         }
         column()
@@ -1057,7 +1113,12 @@ impl Workspace {
                 .gap(px(gap.unwrap_or(8.)))
                 .when(*wrap, |r| r.flex_wrap())
                 .children(children.iter().enumerate().map(|(i, child)| {
-                    self.render_ui_node(slot, plugin_id, child, &format!("{id_prefix}-r{i}"), cx)
+                    let element = self.render_ui_node(slot, plugin_id, child, &format!("{id_prefix}-r{i}"), cx);
+                    if matches!(child, UiNode::TextInput { .. }) {
+                        div().flex_1().min_w(px(130.)).child(element).into_any_element()
+                    } else {
+                        element
+                    }
                 }))
                 .into_any_element(),
 
@@ -1644,7 +1705,7 @@ impl Workspace {
                 value,
                 ..
             } => {
-                let key = format!("{plugin_id}:{id}");
+                let key = format!("{slot}:{plugin_id}:{id}");
                 if let Some(entity) = self.plugin_inputs.get(&key) {
                     column()
                         .min_w_0()
@@ -1839,153 +1900,7 @@ impl Workspace {
                 }))
                 .into_any_element(),
 
-            UiNode::Kanban {
-                id,
-                columns,
-                on_move,
-                on_open,
-                height,
-            } => {
-                let mut card_paths = std::collections::HashMap::<String, String>::new();
-                let mut board = ElyKanbanBoard::new(SharedString::from(format!(
-                    "{id_prefix}-kanban-{id}"
-                )));
-                for col in columns {
-                    let mut kanban_col = ElyKanbanColumn::new(col.id.clone(), col.title.clone());
-                    for card in &col.cards {
-                        if let Some(path) = &card.path {
-                            card_paths.insert(card.id.clone(), path.clone());
-                        }
-                        let tint = tone_color(card.tone);
-                        let card_body = column()
-                            .gap_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(colors.fg)
-                                    .child(card.title.clone()),
-                            )
-                            .when_some(card.detail.clone(), |c, detail| {
-                                c.child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(colors.fg_muted)
-                                        .child(detail),
-                                )
-                            })
-                            .when(card.badge.is_some() || card.path.is_some(), |c| {
-                                c.child(
-                                    row()
-                                        .pt_1()
-                                        .gap_2()
-                                        .items_center()
-                                        .flex_wrap()
-                                        .when_some(card.badge.clone(), |r, badge| {
-                                            r.child(
-                                                div()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(tint.opacity(0.14))
-                                                    .text_size(px(11.))
-                                                    .text_color(text_tone(card.tone))
-                                                    .child(badge),
-                                            )
-                                        })
-                                        .when_some(card.path.clone(), |r, path| {
-                                            let short = Path::new(&path)
-                                                .file_stem()
-                                                .and_then(|s| s.to_str())
-                                                .unwrap_or(&path)
-                                                .to_owned();
-                                            r.child(
-                                                row()
-                                                    .gap_1()
-                                                    .items_center()
-                                                    .text_size(px(11.))
-                                                    .text_color(colors.fg_muted)
-                                                    .child(icon(IconName::FileText, colors.fg_muted))
-                                                    .child(short),
-                                            )
-                                        }),
-                                )
-                            });
-                        kanban_col = kanban_col.card(
-                            ElyKanbanCard::new(card.id.clone(), card_body)
-                                .label(card.title.clone()),
-                        );
-                    }
-                    board = board.column(kanban_col);
-                }
-
-                if let Some(action) = on_move.clone() {
-                    let ws = cx.weak_entity();
-                    let pid = plugin_id.to_owned();
-                    board = board.on_move(move |card, column, index, window, cx| {
-                        let payload = serde_json::json!({
-                            "card": card.as_ref(),
-                            "column": column.as_ref(),
-                            "index": index,
-                        })
-                        .to_string();
-                        let _ = ws.update(cx, |view, cx| {
-                            view.dispatch_plugin_action(
-                                slot,
-                                &pid,
-                                &action,
-                                Some(payload),
-                                window,
-                                cx,
-                            );
-                        });
-                    });
-                }
-
-                if on_open.is_some() || !card_paths.is_empty() {
-                    let ws = cx.weak_entity();
-                    let pid = plugin_id.to_owned();
-                    let action = on_open.clone();
-                    board = board.on_open(move |card, window, cx| {
-                        let key = card.to_string();
-                        if let Some(act) = &action {
-                            let _ = ws.update(cx, |view, cx| {
-                                view.dispatch_plugin_action(
-                                    slot,
-                                    &pid,
-                                    act,
-                                    Some(key.clone()),
-                                    window,
-                                    cx,
-                                );
-                            });
-                        } else if let Some(path) = card_paths.get(&key) {
-                            let target = PathBuf::from(path);
-                            let _ = ws.update(cx, |view, cx| {
-                                view.open_link(slot, target, false, window, cx);
-                            });
-                        }
-                    });
-                }
-
-                let mut wrapper = div()
-                    .id(SharedString::from(format!("{id_prefix}-kanban-wrap-{id}")))
-                    .debug_selector({
-                        let k = id.clone();
-                        move || format!("plugin-kanban/{k}")
-                    })
-                    .w_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_x_scroll();
-                if let Some(h) = height {
-                    wrapper = wrapper.h(px(*h));
-                } else {
-                    wrapper = wrapper.flex_1().min_h(px(360.));
-                }
-                wrapper.child(board).into_any_element()
-            }
+            UiNode::Kanban { .. } => self.render_kanban(slot, plugin_id, id_prefix, node, cx),
 
             UiNode::Whiteboard {
                 id,
@@ -1993,16 +1908,15 @@ impl Workspace {
                 on_change,
                 height,
             } => {
-                let mut wb = ElyWhiteboard::new(
+                let mut wb = WhiteboardView::new(
                     SharedString::from(format!("{id_prefix}-wb-{id}")),
-                    board.to_ely_board(),
+                    board.clone(),
                 );
                 if let Some(action) = on_change.clone() {
                     let ws = cx.weak_entity();
                     let pid = plugin_id.to_owned();
                     wb = wb.on_change(move |next_board, window, cx| {
-                        let spec = WhiteboardBoardSpec::from_ely_board(&next_board);
-                        if let Ok(payload) = serde_json::to_string(&spec) {
+                        if let Ok(payload) = serde_json::to_string(&next_board) {
                             let _ = ws.update(cx, |view, cx| {
                                 view.dispatch_plugin_action(
                                     slot,
@@ -2023,14 +1937,11 @@ impl Workspace {
                     })
                     .w_full()
                     .min_w_0()
-                    .rounded(corner_radius(cx))
-                    .border_1()
-                    .border_color(colors.border)
                     .overflow_hidden();
                 if let Some(h) = height {
                     wrapper = wrapper.h(px(*h));
                 } else {
-                    wrapper = wrapper.flex_1().min_h(px(420.));
+                    wrapper = wrapper.flex_1().min_h_0();
                 }
                 wrapper.child(wb).into_any_element()
             }
@@ -2156,63 +2067,85 @@ impl Workspace {
                     })
                     .w_full()
                     .min_w_0()
-                    .rounded(corner_radius(cx))
-                    .border_1()
-                    .border_color(colors.border)
                     .overflow_hidden();
                 if let Some(h) = height {
                     wrapper = wrapper.h(px(*h));
                 } else {
-                    wrapper = wrapper.flex_1().min_h(px(420.));
+                    wrapper = wrapper.flex_1().min_h_0();
                 }
                 wrapper.child(mm).into_any_element()
             }
 
-            UiNode::Pomodoro {
-                id,
-                focus_minutes,
-                short_break_minutes,
-                long_break_minutes,
-                rounds,
-                on_phase,
-            } => {
-                let mut timer = ElyPomodoroTimer::new(SharedString::from(format!(
-                    "{id_prefix}-pomodoro-{id}"
-                )))
-                .minutes(
-                    u64::from((*focus_minutes).max(1)),
-                    u64::from((*short_break_minutes).max(1)),
-                    u64::from((*long_break_minutes).max(1)),
+            UiNode::Countdown { seconds, duration, label, running } => Countdown {
+                id: SharedString::from(format!("{id_prefix}-countdown")),
+                seconds: *seconds,
+                duration: *duration,
+                label: label.clone(),
+                running: *running,
+            }.into_any_element(),
+        }
+    }
+}
+
+// The plugin owns the clock and its actions. Only request ticks while the
+// countdown is on screen. Reopening the panel reads the current time from Lua.
+#[derive(IntoElement)]
+struct Countdown {
+    id: SharedString,
+    seconds: i64,
+    duration: u32,
+    label: String,
+    running: bool,
+}
+
+impl RenderOnce for Countdown {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.running {
+            window.use_keyed_state(self.id.clone(), cx, |window, cx| {
+                cx.spawn_in(window, async move |ticker, cx| {
+                    loop {
+                        cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                        if ticker.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
+                })
+            });
+        }
+        let seconds = self.seconds.unsigned_abs();
+        let sign = if self.seconds < 0 { "+" } else { "" };
+        let face = column()
+            .items_center()
+            .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD)
+                .child(format!("{sign}{:02}:{:02}", seconds / 60, seconds % 60)))
+            .child(div().text_size(px(12.)).text_color(cx.theme().colors.fg_muted).child(self.label));
+        let progress = (1. - self.seconds as f32 / self.duration as f32).clamp(0., 1.);
+        row()
+            .debug_selector(|| "plugin-countdown".into())
+            .justify_center()
+            .child(ely_core::motion::ProgressRing::new(self.id, progress)
+                .size(gpui::rems(9.)).inside(face))
+    }
+}
+
+fn split_board_surface(node: &UiNode) -> Option<(Option<&UiNode>, &UiNode)> {
+    match node {
+        UiNode::Kanban { .. } | UiNode::Whiteboard { .. } | UiNode::MindMap { .. } => {
+            Some((None, node))
+        }
+        UiNode::Column { children, .. } if children.len() == 2 => {
+            if matches!(children[0], UiNode::Row { .. })
+                && matches!(
+                    children[1],
+                    UiNode::Kanban { .. } | UiNode::Whiteboard { .. } | UiNode::MindMap { .. }
                 )
-                .rounds((*rounds).max(1));
-
-                if let Some(action) = on_phase.clone() {
-                    let ws = cx.weak_entity();
-                    let pid = plugin_id.to_owned();
-                    timer = timer.on_phase(move |phase, window, cx| {
-                        let payload = phase.key().to_owned();
-                        let _ = ws.update(cx, |view, cx| {
-                            view.dispatch_plugin_action(
-                                slot,
-                                &pid,
-                                &action,
-                                Some(payload),
-                                window,
-                                cx,
-                            );
-                        });
-                    });
-                }
-
-                div()
-                    .debug_selector({
-                        let p = id.clone();
-                        move || format!("plugin-pomodoro/{p}")
-                    })
-                    .child(timer)
-                    .into_any_element()
+            {
+                Some((Some(&children[0]), &children[1]))
+            } else {
+                None
             }
         }
+        _ => None,
     }
 }
 

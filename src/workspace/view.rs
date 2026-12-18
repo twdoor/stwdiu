@@ -715,6 +715,11 @@ impl Workspace {
             self.dismiss_popup(window, cx);
         } else if key == "escape" && !modifiers.modified() && self.close_find_bar(window, cx) {
             // Return focus to the editor after closing the find bar.
+        } else if key == "escape"
+            && !modifiers.modified()
+            && self.kanban_edit[self.active].is_some()
+        {
+            self.cancel_kanban_edit(self.active, window, cx);
         } else if key == "escape" && !modifiers.modified() && self.sidebar.drawer {
             self.sidebar.drawer = false;
             cx.notify();
@@ -973,7 +978,16 @@ impl Workspace {
                 .child(self.render_plugin_page(slot, plugin_id, view_id, cx))
                 .into_any_element(),
             Page::Document(path) => {
-                if let Some((folder, _)) = &wiki {
+                if let Some(view) = self.document_plugin_view(path).cloned() {
+                    self.render_document_plugin_view(
+                        slot,
+                        vault,
+                        pane_width,
+                        &view.plugin_id,
+                        &view.id,
+                        cx,
+                    )
+                } else if let Some((folder, _)) = &wiki {
                     self.wiki(slot, folder, Some(path), vault, pane_width, cx)
                 } else {
                     column()
@@ -1044,11 +1058,12 @@ impl Workspace {
             .into_any_element()
     }
 
-    pub(super) fn pane_header(
+    pub(super) fn pane_header_with(
         &self,
         slot: usize,
         vault: &Vault,
         pane_width: f32,
+        extra: Option<AnyElement>,
         cx: &Context<Self>,
     ) -> Div {
         let pane = &self.panes[slot];
@@ -1062,28 +1077,31 @@ impl Workspace {
         }
         header
             .child(
-                row().flex_shrink_0().children(
-                    [
-                        (false, IconName::ArrowLeft, "Back", &pane.history),
-                        (true, IconName::ArrowRight, "Forward", &pane.forward),
-                    ]
-                    .into_iter()
-                    .map(|(forward, icon, label, pages)| {
-                        icon_button(
-                            ("history", slot * 2 + usize::from(forward)),
-                            label,
-                            icon,
-                            cx,
-                            move |view, window, cx| view.travel(slot, forward, window, cx),
-                        )
-                        .size(if pane_width < 450. {
-                            ControlSize::Sm
-                        } else {
-                            ControlSize::Lg
-                        })
-                        .disabled(pages.is_empty())
-                    }),
-                ),
+                row()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(
+                        [
+                            (false, IconName::ArrowLeft, "Back", &pane.history),
+                            (true, IconName::ArrowRight, "Forward", &pane.forward),
+                        ]
+                        .into_iter()
+                        .map(|(forward, icon, label, pages)| {
+                            icon_button(
+                                ("history", slot * 2 + usize::from(forward)),
+                                label,
+                                icon,
+                                cx,
+                                move |view, window, cx| view.travel(slot, forward, window, cx),
+                            )
+                            .size(if pane_width < 450. {
+                                ControlSize::Sm
+                            } else {
+                                ControlSize::Lg
+                            })
+                            .disabled(pages.is_empty())
+                        }),
+                    ),
             )
             .child(
                 row()
@@ -1099,6 +1117,8 @@ impl Workspace {
                     .gap_1()
                     .flex_shrink_0()
                     .justify_end()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(extra)
                     .when(pane.document().is_some(), |bar| {
                         bar.children(self.document_controls(slot, vault, pane_width, cx))
                     })
@@ -1116,6 +1136,16 @@ impl Workspace {
                         )
                     }),
             )
+    }
+
+    pub(super) fn pane_header(
+        &self,
+        slot: usize,
+        vault: &Vault,
+        pane_width: f32,
+        cx: &Context<Self>,
+    ) -> Div {
+        self.pane_header_with(slot, vault, pane_width, None, cx)
     }
 
     fn pane_title(&self, slot: usize, vault: &Vault, cx: &Context<Self>) -> Div {

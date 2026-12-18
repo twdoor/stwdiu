@@ -31,6 +31,9 @@ impl Workspace {
             let Some(entry) = pane.document().and_then(|path| vault.entries.get(path)) else {
                 return false;
             };
+            if pane.document().and_then(|path| self.document_plugin_view(path)).is_some() {
+                return false;
+            }
             match self.templates.view(entry) {
                 DocumentView::Manuscript | DocumentView::Markdown { .. } => writing = true,
                 DocumentView::Outline => {}
@@ -215,7 +218,9 @@ impl Workspace {
         if self.tools.writing && self.form.is_none() {
             self.sidebar.drawer = false;
             for pane in &mut self.panes {
-                pane.panel = None;
+                if !matches!(pane.panel, Some(super::documents::SidePanel::Plugin(..))) {
+                    pane.panel = None;
+                }
                 pane.manuscript_panel.dismiss(None, cx);
             }
             self.set_tools_visible(false, cx);

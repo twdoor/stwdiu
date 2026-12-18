@@ -343,6 +343,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mobile.is_none() && self.document_plugin_view(&path).is_some() {
+            return;
+        }
         // A tap in a manuscript can target a different file. Stage it
         // through the provider before giving an editor a writable buffer.
         if self.mobile.is_some() && self.mobile_editor_path() != Some(&path) {

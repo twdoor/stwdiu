@@ -25,7 +25,9 @@ mod mobile;
 mod outline_view;
 mod pairs;
 mod platform;
+mod plugin_kanban;
 mod plugin_ui;
+mod plugin_whiteboard;
 mod references;
 mod responsive;
 mod search;
@@ -338,6 +340,7 @@ pub struct Workspace {
     plugins: crate::plugins::PluginRegistry,
     templates: TemplateRegistry,
     template_error: Option<String>,
+    kanban_edit: [Option<plugin_kanban::Edit>; 2],
     plugin_inputs: BTreeMap<String, Entity<TextInput>>,
     plugin_input_subs: BTreeMap<String, Subscription>,
     plugin_block_cache:
@@ -700,6 +703,7 @@ impl Workspace {
             plugins,
             templates,
             template_error,
+            kanban_edit: [None, None],
             plugin_inputs: BTreeMap::new(),
             plugin_input_subs: BTreeMap::new(),
             plugin_block_cache: Default::default(),
@@ -1822,6 +1826,7 @@ impl Workspace {
         let pane = &mut self.panes[slot];
         let changed_page = pane.page != page;
         if changed_page {
+            self.kanban_edit[slot] = None;
             pane.markdown = Default::default();
             pane.export = None;
             pane.template_toggled.clear();
@@ -1867,7 +1872,12 @@ impl Workspace {
                 self.set_status(error, cx);
             }
             self.remember(Some(path.clone()));
-            self.resume_document(slot, &path, window, cx);
+            if let Some(view) = self.document_plugin_view(&path).cloned() {
+                self.prepare_plugin_view_inputs(slot, &view.plugin_id, &view.id, window, cx);
+                window.focus(&self.focus, cx);
+            } else {
+                self.resume_document(slot, &path, window, cx);
+            }
             self.run_plugin_hooks(
                 plugin_ui::PluginHookEvent::OnOpen,
                 slot,

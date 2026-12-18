@@ -9,7 +9,7 @@ jni = "0.22"
 
 [package]
 name = "stwdiu"
-version = "0.9.0-pre.1"
+version = "0.9.0-pre.2"
 edition = "2024"
 rust-version = "1.95"
 
@@ -24,7 +24,6 @@ dirs = "6"
 ely-canvas = "=0.1.1"
 ely-core = "=0.2.0"
 ely-documents = "=0.1.1"
-ely-project = "=0.1.1"
 flate2 = "1.1"
 fontdb = "0.23"
 gpui.workspace = true
@@ -65,9 +64,6 @@ opt-level = 1
 opt-level = 2
 
 [profile.dev.package.ely-canvas]
-opt-level = 2
-
-[profile.dev.package.ely-project]
 opt-level = 2
 
 [profile.dev.package.gpui-pre]
