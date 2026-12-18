@@ -30,14 +30,22 @@ use crate::vault::{
     Chapter, Kind, ManuscriptItem, Vault, body_without_title, file_title, word_count,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum SidePanel {
     Chapters,
     Connections,
+    Plugin(String, String),
+}
+
+impl SidePanel {
+    pub(super) fn is_right_panel(&self) -> bool {
+        matches!(self, Self::Connections | Self::Plugin(_, _))
+    }
 }
 
 pub(super) const DOCUMENT_STATUS_HEIGHT: f32 = 28.;
 const PANEL_WIDTH: f32 = 268.;
+const PLUGIN_PANEL_WIDTH: f32 = 320.;
 const PAGE_PADDING: f32 = 24.;
 
 fn visible_text_range(
@@ -205,14 +213,15 @@ impl Workspace {
             {
                 continue;
             }
-            let active = pane.panel == Some(panel);
+            let active = pane.panel.as_ref() == Some(&panel);
             let variant = if active {
                 ButtonVariant::Subtle
             } else {
                 ButtonVariant::Ghost
             };
+            let panel_for_toggle = panel.clone();
             let toggle = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if panel == SidePanel::Chapters {
+                if panel_for_toggle == SidePanel::Chapters {
                     if active {
                         view.close_chapters(slot, window, cx);
                     } else {
@@ -222,7 +231,7 @@ impl Workspace {
                     view.active = slot;
                     view.sidebar.drawer = false;
                     view.panes[slot].manuscript_panel = Default::default();
-                    view.panes[slot].panel = (!active).then_some(panel);
+                    view.panes[slot].panel = (!active).then(|| panel_for_toggle.clone());
                     cx.notify();
                 }
             };
@@ -239,6 +248,42 @@ impl Workspace {
             buttons.push(
                 div()
                     .debug_selector(move || format!("toggle-{id}-{slot}"))
+                    .child(control)
+                    .into_any_element(),
+            );
+        }
+        for view_def in self.plugins.panel_views() {
+            let panel_id = SidePanel::Plugin(view_def.plugin_id.clone(), view_def.id.clone());
+            let active = pane.panel.as_ref() == Some(&panel_id);
+            let variant = if active {
+                ButtonVariant::Subtle
+            } else {
+                ButtonVariant::Ghost
+            };
+            let glyph = crate::plugins::ui::resolve_icon(view_def.icon.as_deref(), IconName::Puzzle);
+            let label = view_def.name.clone();
+            let full_id = view_def.full_id.clone();
+            let toggle_id = SharedString::from(format!("plugin-panel-btn-{slot}-{}", view_def.full_id));
+            let toggle = move |view: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                view.active = slot;
+                view.sidebar.drawer = false;
+                view.panes[slot].manuscript_panel = Default::default();
+                view.panes[slot].panel = (!active).then(|| panel_id.clone());
+                cx.notify();
+            };
+            let control = if pane_width >= 600. {
+                button(toggle_id, label, glyph, cx, toggle)
+                    .size(ControlSize::Md)
+                    .variant(variant)
+                    .into_any_element()
+            } else {
+                icon_button(toggle_id, label, glyph, cx, toggle)
+                    .selected(active)
+                    .into_any_element()
+            };
+            buttons.push(
+                div()
+                    .debug_selector(move || format!("toggle-plugin-panel-{full_id}-{slot}"))
                     .child(control)
                     .into_any_element(),
             );
@@ -297,19 +342,30 @@ impl Workspace {
         let manuscript = view == DocumentView::Manuscript;
         let chapters = (manuscript && !raw).then(|| vault.chapters(path));
         let popup = self.toolbar_popup().is_some();
+        let right_panel_open = pane.panel.as_ref().is_some_and(SidePanel::is_right_panel);
+        let is_plugin_panel = matches!(pane.panel, Some(SidePanel::Plugin(_, _)));
+        let panel_width = if is_plugin_panel {
+            PLUGIN_PANEL_WIDTH
+        } else {
+            PANEL_WIDTH
+        };
         let manuscript_panel = chapters
             .as_ref()
             .filter(|_| {
                 self.mobile.is_none()
-                    && pane.panel != Some(SidePanel::Connections)
+                    && !right_panel_open
                     && !popup
                     && !self.sidebar.drawer
             })
             .map(|chapters| self.manuscript_panel(slot, path, chapters, vault, cx));
         let links = pane.links_reveal.position(cx).0;
-        let connections_open = pane.panel == Some(SidePanel::Connections);
-        let panel = ((connections_open || links > 0.) && !popup)
-            .then(|| self.connections(slot, path, vault, cx).into_any_element());
+        let connections_open = right_panel_open;
+        let panel = ((connections_open || links > 0.) && !popup).then(|| match &pane.panel {
+            Some(SidePanel::Plugin(plugin_id, view_id)) => {
+                self.render_plugin_side_panel(slot, plugin_id, view_id, cx)
+            }
+            _ => self.connections(slot, path, vault, cx).into_any_element(),
+        });
         let chapter_title = chapter.map(|editor| {
             chapters
                 .as_ref()
@@ -348,7 +404,7 @@ impl Workspace {
         };
         let measure = style.width.unwrap_or(self.appearance.layout.writing_width);
         let margin = (pane_width - measure).max(0.) / 2. + PAGE_PADDING;
-        let mut dim = if panel.is_some() && margin < PANEL_WIDTH {
+        let mut dim = if panel.is_some() && margin < panel_width {
             links
         } else {
             0.
@@ -535,7 +591,7 @@ impl Workspace {
                         .top(px(top))
                         .right_0()
                         .bottom(px(DOCUMENT_STATUS_HEIGHT))
-                        .w(px(PANEL_WIDTH))
+                        .w(px(panel_width))
                         .max_w(gpui::relative(0.94))
                         .child(
                             Cutout::tracked(
@@ -567,6 +623,9 @@ impl Workspace {
         let (top, bottom) = pane.writing_padding.get();
         let (view, style) = self.templates.renderer(&vault.entries[path]);
         let wiki = self.mobile.is_none() && view == DocumentView::Wiki;
+        let local_template = (self.mobile.is_none() && !wiki)
+            .then(|| self.templates.template_for(&vault.entries[path]))
+            .flatten();
         let width = style.width.unwrap_or(self.appearance.layout.writing_width);
         column()
             .size_full()
@@ -607,6 +666,9 @@ impl Workspace {
                             .when(wiki, |body| {
                                 body.child(self.wiki_entry_header(slot, path, vault, cx))
                             })
+                            .when_some(local_template, |body, template| {
+                                body.child(self.template_entry_header(slot, path, vault, template, cx))
+                            })
                             .child(body)
                             .when(wiki && pane.panel != Some(SidePanel::Connections), |body| {
                                 body.child(self.wiki_relations(slot, path, vault, cx))
@@ -624,6 +686,78 @@ impl Workspace {
             .child(pane.smooth_scroll.capture_wheel(&pane.scroll))
             .relative()
             .into_any_element()
+    }
+
+    fn template_entry_header(
+        &self,
+        slot: usize,
+        path: &Path,
+        vault: &Vault,
+        template: &crate::templates::Template,
+        cx: &Context<Self>,
+    ) -> Div {
+        let colors = &cx.theme().colors;
+        let writing = &self.appearance.typography;
+        let eyebrow = template
+            .style
+            .header_badge
+            .clone()
+            .unwrap_or_else(|| {
+                let mut chars = template.name().chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                }
+            });
+        let tint = template
+            .style
+            .accent
+            .as_deref()
+            .and_then(|hex| hex.strip_prefix('#'))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .map(|val| gpui::Hsla::from(gpui::rgb(val)))
+            .unwrap_or(colors.accent);
+        let rename_path = path.to_owned();
+        let title = vault.entries[path].title.clone();
+        let rename_title = title.clone();
+        column()
+            .debug_selector(|| "template-entry-header".into())
+            .gap_1()
+            .pb_4()
+            .border_b_1()
+            .border_color(colors.border.opacity(0.45))
+            .when(!eyebrow.is_empty(), |col| {
+                col.child(
+                    div()
+                        .font_family(self.interface_font.clone())
+                        .text_size(px(12.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(tint)
+                        .child(eyebrow),
+                )
+            })
+            .child(
+                div()
+                    .id(("template-entry-heading", slot))
+                    .debug_selector(|| "template-entry-heading".into())
+                    .cursor_text()
+                    .tooltip(Tooltip::text("Double-click to rename"))
+                    .text_size(px(writing.writing_size * 1.6))
+                    .line_height(gpui::relative(1.25))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title)
+                    .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                        if event.click_count() == 2 {
+                            view.show_document_rename(
+                                slot,
+                                rename_path.clone(),
+                                &rename_title,
+                                window,
+                                cx,
+                            );
+                        }
+                    })),
+            )
     }
 
     fn manuscript(

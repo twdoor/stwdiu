@@ -96,7 +96,7 @@ impl Workspace {
         };
         let removed_page = |page: &Page| match page {
             Page::Document(path) | Page::Wiki(path) | Page::Export(path) => removed(path),
-            Page::Home => false,
+            Page::Home | Page::PluginView { .. } => false,
         };
         self.file_browser.selected.retain(|file| !removed(file));
         if removed(&self.file_browser.folder) {
@@ -665,7 +665,7 @@ impl Workspace {
             }))
     }
 
-    pub(super) fn file_browser(&self, slot: usize, list_height: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn file_browser(&self, slot: usize, cx: &Context<Self>) -> Div {
         let vault = self.vault.as_ref().unwrap();
         let colors = &cx.theme().colors;
         let folder = self
@@ -716,9 +716,11 @@ impl Workspace {
         let selection = Rc::new(self.file_browser.selected.clone());
         let current = folder.to_owned();
         column()
+            .min_h_0()
             .gap_3()
             .child(
                 row()
+                    .flex_shrink_0()
                     .gap_2()
                     .when(
                         parent
@@ -782,6 +784,7 @@ impl Workspace {
             )
             .child(
                 column()
+                    .min_h_0()
                     .when_some(parent, |list, parent| {
                         let destination = parent.clone();
                         let target = self
@@ -803,8 +806,8 @@ impl Workspace {
                             column()
                                 .id("vault-files-list")
                                 .debug_selector(|| "vault-files-list".into())
-                                .min_h(px(94.))
-                                .max_h(px(list_height))
+                                .min_h(px(34.))
+                                .when(is_empty, |list| list.min_h(px(72.)))
                                 .overflow_y_scroll()
                                 .track_scroll(&self.file_browser.scroll)
                                 .on_mouse_down(
@@ -931,6 +934,7 @@ impl Workspace {
             )
             .child(
                 row()
+                    .flex_shrink_0()
                     .gap_2()
                     .justify_end()
                     .child(

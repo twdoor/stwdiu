@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -33,6 +33,7 @@ pub(super) struct DocumentCache(RefCell<HashMap<PathBuf, CachedDocument>>);
 struct CachedDocument {
     text: String,
     revision: Rc<()>,
+    plugin_revision: Rc<()>,
     document: Rc<Document>,
 }
 
@@ -42,20 +43,29 @@ struct Region {
 }
 
 impl DocumentCache {
-    pub(super) fn get(&self, vault: &Vault, path: &Path, text: &str) -> Rc<Document> {
+    pub(super) fn get(
+        &self,
+        vault: &Vault,
+        path: &Path,
+        text: &str,
+        plugin_revision: &Rc<()>,
+        plugin_blocks: &BTreeSet<String>,
+    ) -> Rc<Document> {
         let mut cache = self.0.borrow_mut();
         if let Some(old) = cache.get(path)
             && old.text == text
             && Rc::ptr_eq(&old.revision, &vault.reference_revision)
+            && Rc::ptr_eq(&old.plugin_revision, plugin_revision)
         {
             return old.document.clone();
         }
-        let document = Rc::new(Document::read(vault, path, text));
+        let document = Rc::new(Document::read_with_blocks(vault, path, text, plugin_blocks));
         cache.insert(
             path.to_owned(),
             CachedDocument {
                 text: text.to_owned(),
                 revision: vault.reference_revision.clone(),
+                plugin_revision: plugin_revision.clone(),
                 document: document.clone(),
             },
         );

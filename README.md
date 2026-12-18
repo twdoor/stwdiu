@@ -59,9 +59,9 @@ Press **Ctrl+Space** anywhere in the app to find a document or command. If `~/.l
 | [Wikis and links](https://twdoor.github.io/stwdiu/guide.html#wiki) | Give characters and places their own pages. Follow links back to the scenes where they appear. |
 | [Split view](https://twdoor.github.io/stwdiu/guide.html#navigation) | Keep a map, research note, or second draft open beside your manuscript. |
 | [Daily goals](https://twdoor.github.io/stwdiu/guide.html#progress) | Track words written, focused time, and writing streaks for each vault. |
-| [Local templates](https://twdoor.github.io/stwdiu/guide.html#templates) | Create reusable character sheets or research notes with editable fields. |
+| [Plugins & addons](REFERENCE.md#plugins-and-addons) | Build sandboxed Lua plugins with commands, custom views, side panels, live Markdown blocks, rich templates, themes, and export styles. |
 
-The [full reference](REFERENCE.md) covers file formats, shortcuts, template plugins, themes, and more. You can also browse the [default settings](config/config.toml) and the [character sheet example](examples/plugins/character-sheet).
+The [full reference](REFERENCE.md) covers file formats, shortcuts, v2 Lua plugins and templates, themes, and more. You can also browse the [default settings](config/config.toml), the [Story Studio showcase addon](examples/plugins/story-studio), and the [character sheet template](examples/plugins/character-sheet).
 
 ## Build from source
 
@@ -103,6 +103,10 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory docs
 
 ### Publish a release
 
-Run [Release builds](.github/workflows/release.yml) manually to test and download the Linux, Windows and Android builds without publishing. For a release, update both Cargo manifests and `Cargo.lock`, then push the matching tag, such as `v0.8.0`. The workflow publishes the AppImages, portable ZIPs, signed ARM64 APK, `SHA256SUMS`, and the Linux installer. The copies named `Twome-*.AppImage` let older installations discover the update. Tags such as `v0.8.0-rc.1` publish prereleases.
+Update both Cargo manifests and `Cargo.lock`, then push a matching tag such as `v0.8.0`. Tags such as `v0.8.0-rc.1` publish prereleases.
+
+To try the packages first, run [Release builds](.github/workflows/release.yml) manually on `main`. This runs desktop tests and release builds in parallel, caches compiled dependencies for later runs, and makes the packages available to download without publishing. Once the run succeeds, tag that exact commit to publish the tested packages without rebuilding. If there is no matching successful run with all five packages, including the signed Android APK, the tag triggers a full build and test run.
+
+The workflow publishes the AppImages, portable ZIPs, signed ARM64 APK, `SHA256SUMS`, and the Linux installer. The copies named `Twome-*.AppImage` let older installations discover the update.
 
 To package locally, run `scripts/build-appimage.sh target/release/stwdiu APPIMAGETOOL RUNTIME dist` on Linux with the matching appimagetool and runtime pinned in the workflow. Packaging uses `patchelf` and `desktop-file-validate`. On Windows, use `./scripts/build-windows.ps1 -Binary target/release/stwdiu.exe -Arch x64` or substitute `ARM64`. The workflow links the MSVC runtime statically for portable builds.

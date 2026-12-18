@@ -5,6 +5,7 @@ pub mod desktop;
 mod export;
 pub mod mobile_storage;
 mod outline;
+mod plugins;
 mod spellcheck;
 mod templates;
 #[cfg(any(target_os = "linux", target_os = "android"))]

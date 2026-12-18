@@ -130,10 +130,14 @@ struct FakeProvider {
     picture: std::sync::Mutex<Option<Vec<u8>>>,
     docs: std::sync::Mutex<std::collections::BTreeMap<PathBuf, String>>,
     selection: std::sync::Mutex<Option<(String, String)>>,
+    remote_files: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
 }
 
 impl VaultProvider for FakeProvider {
     fn http_get(&self, url: &str, _: usize) -> Result<Vec<u8>> {
+        if let Some(bytes) = self.remote_files.lock().unwrap().get(url).cloned() {
+            return Ok(bytes);
+        }
         if url.starts_with("https://api.github.com/repos/twdoor/stwdiu/releases?") {
             if !self.update_available.load(Ordering::Relaxed) {
                 return Ok(b"[]".to_vec());
@@ -156,6 +160,13 @@ impl VaultProvider for FakeProvider {
     }
 
     fn download_file(&self, url: &str, destination: &Path, _: usize) -> Result<String> {
+        if let Some(bytes) = self.remote_files.lock().unwrap().get(url).cloned() {
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(destination, &bytes)?;
+            return Ok(crate::plugins::catalog::sha256_hex(&bytes));
+        }
         assert_eq!(
             url,
             "https://github.com/twdoor/stwdiu/releases/download/v9.1.0/Stwdiu-Android-arm64-v8a.apk"
@@ -3488,4 +3499,260 @@ fn mobile_update_requires_permission_and_matching_checksum(cx: &mut TestAppConte
     tap(&mut app, "install-update");
     cx.run_until_parked();
     assert!(provider.prompted.load(Ordering::Relaxed));
+}
+
+#[gpui::test]
+fn responsive_mobile_settings_reflow_and_scroll_after_rotation(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    provider.hardware_keyboard.store(true, Ordering::Relaxed);
+    let handle = open_story(cx, files.path(), &provider);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.run_action(0, crate::actions::Action::Settings, window, cx);
+        })
+        .unwrap();
+    tap(&mut app, "settings-appearance");
+    for (width, height, stacked) in [(320., 540., true), (720., 320., false), (360., 480., true)] {
+        app.simulate_resize(size(px(width), px(height)));
+        // Let the grid apply the number of columns measured after the resize.
+        app.update(|window, cx| window.simulate_next_frame(cx));
+        app.run_until_parked();
+        let body = app.debug_bounds("settings-body").unwrap();
+        let first = app.debug_bounds("settings-color-Background").unwrap();
+        let second = app.debug_bounds("settings-color-Pane background").unwrap();
+        assert_eq!(first.top() < second.top(), stacked, "{first:?} {second:?}");
+        assert!(body.bottom() <= px(height) && body.size.height > px(100.));
+        let slider = app.debug_bounds("settings-slider-Corner radius").unwrap();
+        assert!(slider.size.width > px(60.) && slider.right() <= body.right());
+        for selector in [
+            "settings-writing",
+            "settings-appearance",
+            "settings-shortcuts",
+            "settings-plugins",
+        ] {
+            let tab = app.debug_bounds(selector).unwrap();
+            assert!(tab.left() >= px(0.) && tab.right() <= px(width) && tab.bottom() <= body.top());
+        }
+    }
+    let body = app.debug_bounds("settings-body").unwrap();
+    let last = app.debug_bounds("settings-swatch-Error").unwrap();
+    assert!(last.bottom() > body.bottom());
+    app.simulate_mouse_move(body.center(), None, gpui::Modifiers::default());
+    app.simulate_event(gpui::ScrollEvent {
+        position: body.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -px(1000.))),
+        ..Default::default()
+    });
+    app.run_until_parked();
+    let last = app.debug_bounds("settings-swatch-Error").unwrap();
+    assert!(body.contains(&last.center()), "{last:?} in {body:?}");
+    tap(&mut app, "settings-swatch-Error");
+    assert!(app.debug_bounds("settings-color-popover").is_some());
+    app.simulate_resize(size(px(280.), px(225.)));
+    let picker = app.debug_bounds("settings-picker-panel").unwrap();
+    assert!(
+        picker.left() >= px(8.) && picker.right() <= px(272.),
+        "{picker:?}"
+    );
+    assert!(
+        picker.top() >= px(8.) && picker.bottom() <= px(217.),
+        "{picker:?}"
+    );
+}
+
+#[gpui::test]
+fn mobile_official_plugin_registry_toggles_fetches_installs_updates_and_uninstalls(
+    cx: &mut TestAppContext,
+) {
+    use crate::plugins::catalog::{
+        CatalogPlugin, OFFICIAL_RAW_BASE, OFFICIAL_REGISTRY_URL, PluginCatalog, RegistryFile,
+        sha256_hex,
+    };
+
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+
+    let make_manifest = |ver: &str| {
+        format!(
+            r#"
+version = 2
+id = "official.mobile-demo"
+name = "Mobile Demo"
+description = "One-tap official plugin"
+author = "Stwdiu"
+plugin_version = "{ver}"
+icon = "sparkles"
+entry = "main.lua"
+permissions = ["editor.write"]
+
+[[commands]]
+id = "stamp"
+name = "Insert stamp"
+context = "editor"
+handler = "stamp"
+"#
+        )
+    };
+    let script = r#"
+function stamp()
+    stwdiu.editor.insert("ok")
+end
+"#;
+
+    let set_remote_version = |provider: &FakeProvider, ver: &str| {
+        let manifest = make_manifest(ver);
+        let entry = CatalogPlugin {
+            id: "official.mobile-demo".into(),
+            folder: "mobile-demo".into(),
+            name: "Mobile Demo".into(),
+            description: "One-tap official plugin".into(),
+            author: Some("Stwdiu".into()),
+            plugin_version: Some(ver.into()),
+            manifest_version: 2,
+            min_app_version: Some("0.8.0".into()),
+            icon: Some("sparkles".into()),
+            permissions: vec!["editor.write".into()],
+            capabilities: vec!["1 command".into(), "Lua".into()],
+            files: vec![
+                RegistryFile {
+                    path: "plugin.toml".into(),
+                    sha256: sha256_hex(manifest.as_bytes()),
+                    size: manifest.len() as u64,
+                },
+                RegistryFile {
+                    path: "main.lua".into(),
+                    sha256: sha256_hex(script.as_bytes()),
+                    size: script.len() as u64,
+                },
+            ],
+        };
+        let catalog = PluginCatalog {
+            version: 1,
+            repository: "https://github.com/twdoor/stwdiu-plugins".into(),
+            plugins: vec![entry.clone()],
+        };
+        let mut remote = provider.remote_files.lock().unwrap();
+        remote.insert(
+            OFFICIAL_REGISTRY_URL.into(),
+            serde_json::to_vec(&catalog).unwrap(),
+        );
+        remote.insert(
+            format!("{OFFICIAL_RAW_BASE}/plugins/mobile-demo/plugin.toml"),
+            manifest.into_bytes(),
+        );
+        remote.insert(
+            format!("{OFFICIAL_RAW_BASE}/plugins/mobile-demo/main.lua"),
+            script.as_bytes().to_vec(),
+        );
+        entry
+    };
+
+    let entry_v1 = set_remote_version(&provider, "1.0.0");
+
+    let handle = open_story(cx, files.path(), &provider);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    app.simulate_resize(size(px(360.), px(720.)));
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_settings_tab(crate::workspace::settings::Tab::Plugins, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    // Official plugins toggle defaults to off; zero catalog entries fetched yet.
+    handle
+        .update(cx, |view, _, _| {
+            assert!(!view.official_plugins_enabled);
+            assert!(view.plugin_catalog.is_none());
+            assert!(view.plugins.plugins.is_empty());
+        })
+        .unwrap();
+    assert!(app.debug_bounds("official-plugins-toggle").is_some());
+
+    // Turn on the official plugin registry: persists to config.toml and fetches the catalog.
+    handle
+        .update(cx, |view, _, cx| {
+            view.set_official_plugins_enabled(true, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, _, _| {
+            assert!(view.official_plugins_enabled);
+            assert!(crate::config::official_plugin_registry(&view.config_dir));
+            assert!(view.plugin_catalog_error.is_none());
+            assert_eq!(
+                view.plugin_catalog
+                    .as_ref()
+                    .map(|c| c.plugins.len()),
+                Some(1)
+            );
+        })
+        .unwrap();
+
+    let body = app.debug_bounds("settings-body").unwrap();
+    let card = app
+        .debug_bounds("catalog-plugin/official.mobile-demo")
+        .expect("catalog card rendered on mobile");
+    assert!(card.right() <= body.right(), "{card:?} in {body:?}");
+
+    // Install v1.0.0 via Android VaultProvider::download_file + SHA-256 verification.
+    handle
+        .update(cx, |view, _, cx| {
+            view.install_catalog_plugin(entry_v1.clone(), cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, _, _| {
+            assert!(view.plugin_catalog_error.is_none());
+            assert!(view.plugins.errors.is_empty());
+            let installed = view
+                .plugins
+                .plugin("official.mobile-demo")
+                .expect("plugin loaded after install");
+            assert_eq!(installed.plugin_version.as_deref(), Some("1.0.0"));
+        })
+        .unwrap();
+
+    // Publish v1.1.0 in remote catalog, refresh, and update cleanly.
+    let entry_v1_1 = set_remote_version(&provider, "1.1.0");
+    handle
+        .update(cx, |view, _, cx| {
+            view.refresh_plugin_catalog(cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    handle
+        .update(cx, |view, _, cx| {
+            view.install_catalog_plugin(entry_v1_1.clone(), cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, _, cx| {
+            assert!(view.plugins.errors.is_empty());
+            let updated = view
+                .plugins
+                .plugin("official.mobile-demo")
+                .expect("updated plugin loaded");
+            assert_eq!(updated.plugin_version.as_deref(), Some("1.1.0"));
+
+            // Uninstall cleanly and disable the registry toggle.
+            view.uninstall_global_plugin("official.mobile-demo", cx);
+            assert!(view.plugins.plugin("official.mobile-demo").is_none());
+
+            view.set_official_plugins_enabled(false, cx);
+            assert!(!view.official_plugins_enabled);
+            assert!(view.plugin_catalog.is_none());
+            assert!(!crate::config::official_plugin_registry(&view.config_dir));
+        })
+        .unwrap();
 }

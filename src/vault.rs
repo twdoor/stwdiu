@@ -27,7 +27,7 @@ mod files;
 mod manuscripts;
 pub(crate) mod store;
 
-pub(crate) use manuscripts::{ManuscriptItem, PlannedChapter};
+pub(crate) use manuscripts::{ManuscriptExportItem, ManuscriptItem, PlannedChapter};
 pub(crate) use store::{LocalFsStore, VaultPatch, VaultStore};
 use manuscripts::{has_chapter_list, manuscript_chapter_link};
 
@@ -1284,6 +1284,7 @@ impl Vault {
         Ok(path)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn prepare_document(
         &self,
         template: &Template,
@@ -1291,9 +1292,25 @@ impl Vault {
         name: &str,
         initial: &str,
     ) -> Result<(PathBuf, String)> {
+        self.prepare_document_with_vars(template, directory, name, initial, &BTreeMap::new())
+    }
+
+    pub(crate) fn prepare_document_with_vars(
+        &self,
+        template: &Template,
+        directory: &Path,
+        name: &str,
+        initial: &str,
+        vars: &BTreeMap<String, String>,
+    ) -> Result<(PathBuf, String)> {
         let kind = template.view.kind();
         let path = self.document_path(kind, directory, name)?;
-        let mut text = template.start(&file_title(&path));
+        let vault_name = self
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut text = template.start_with_vars(&file_title(&path), &vault_name, vars);
         if kind == Kind::Wiki
             && let Some(category) = path.parent().and_then(|folder| self.wiki_category(folder))
         {
@@ -1323,9 +1340,29 @@ impl Vault {
         initial: &str,
         outline: Option<&Path>,
     ) -> Result<PathBuf> {
+        self.create_from_template_with_vars(
+            template,
+            directory,
+            name,
+            initial,
+            outline,
+            &BTreeMap::new(),
+        )
+    }
+
+    pub(crate) fn create_from_template_with_vars(
+        &mut self,
+        template: &Template,
+        directory: &Path,
+        name: &str,
+        initial: &str,
+        outline: Option<&Path>,
+        vars: &BTreeMap<String, String>,
+    ) -> Result<PathBuf> {
         self.run(|this| {
             let kind = template.view.kind();
-            let (path, text) = this.prepare_document(template, directory, name, initial)?;
+            let (path, text) =
+                this.prepare_document_with_vars(template, directory, name, initial, vars)?;
             if let Some(outline) = outline {
                 ensure!(
                     kind == Kind::Manuscript

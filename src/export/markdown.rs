@@ -1,5 +1,5 @@
 use super::{
-    model::{Block, ExportDocument, InlineSpan},
+    model::{Block, ExportDocument, ExportSection, InlineSpan},
     templates::{ExportTemplate, FootnoteStyle},
 };
 
@@ -25,20 +25,19 @@ pub fn render_compiled_markdown(doc: &ExportDocument, template: &ExportTemplate)
     let ieee = template.footnotes == FootnoteStyle::IeeeReferences;
 
     for (idx, section) in doc.sections.iter().enumerate() {
-        if idx > 0 {
+        if idx > 0 && !out.ends_with("\n\n") {
             out.push('\n');
         }
+        if let Some(title) = &section.title {
+            let hashes = "#".repeat(usize::from((section.level.max(1) + 1).clamp(2, 6)));
+            out.push_str(&format!("{hashes} {title}\n\n"));
+        }
         if section.part_heading {
-            if let Some(title) = &section.title {
-                out.push_str(&format!("# {title}\n\n"));
-            }
             continue;
         }
-        if let Some(title) = &section.title {
-            out.push_str(&format!("## {title}\n\n"));
-        }
+        let min_block_level = section.min_block_heading_level().unwrap_or(1);
         for block in &section.blocks {
-            write_block_md(block, template, ieee, "", &mut out);
+            write_block_md(block, section, min_block_level, ieee, "", &mut out);
         }
     }
 
@@ -65,15 +64,21 @@ pub fn render_compiled_markdown(doc: &ExportDocument, template: &ExportTemplate)
 
 fn write_block_md(
     block: &Block,
-    template: &ExportTemplate,
+    section: &ExportSection,
+    min_block_level: u8,
     ieee: bool,
     prefix: &str,
     out: &mut String,
 ) {
     match block {
         Block::Heading { level, spans } => {
+            let md_level = if section.title.is_some() {
+                (section.structural_block_level(*level, min_block_level) + 1).clamp(2, 6)
+            } else {
+                (*level).clamp(1, 6)
+            };
             out.push_str(prefix);
-            for _ in 0..(*level).clamp(1, 6) {
+            for _ in 0..md_level {
                 out.push('#');
             }
             out.push(' ');
@@ -88,7 +93,7 @@ fn write_block_md(
         Block::BlockQuote(children) => {
             let quoted = format!("{prefix}> ");
             for child in children {
-                write_block_md(child, template, ieee, &quoted, out);
+                write_block_md(child, section, min_block_level, ieee, &quoted, out);
             }
         }
         Block::List {
@@ -107,12 +112,12 @@ fn write_block_md(
                     out.push('\n');
                     let sub_prefix = format!("{prefix}  ");
                     for rest in item.iter().skip(1) {
-                        write_block_md(rest, template, ieee, &sub_prefix, out);
+                        write_block_md(rest, section, min_block_level, ieee, &sub_prefix, out);
                     }
                 } else {
                     let sub_prefix = format!("{prefix}  ");
                     for child in item {
-                        write_block_md(child, template, ieee, &sub_prefix, out);
+                        write_block_md(child, section, min_block_level, ieee, &sub_prefix, out);
                     }
                 }
             }
@@ -157,12 +162,7 @@ fn write_block_md(
             out.push('\n');
         }
         Block::SceneBreak => {
-            let marker = if template.scene_break.trim().is_empty() {
-                "***"
-            } else {
-                template.scene_break.trim()
-            };
-            out.push_str(&format!("{prefix}{marker}\n\n"));
+            out.push_str(&format!("{prefix}---\n\n"));
         }
         Block::Image { alt, path } => {
             let name = path

@@ -477,8 +477,7 @@ impl Workspace {
             Home => self.go_mobile(Destination::Home, window, cx),
             Refresh => {
                 self.stop_index_check();
-                (self.templates, self.template_error) =
-                    crate::workspace::load_templates(&self.config_dir);
+                self.reload_plugins(cx);
                 match self.phone().library.current.clone() {
                     Location::Folder { id, path } => {
                         self.load_mobile_home(id, HomeStart::Refresh(Some(path)), window, cx)
@@ -505,12 +504,10 @@ impl Workspace {
             window,
             cx,
             move |provider| mobile_storage::import_template(provider, &config),
-            |view, installed, _, _| {
+            |view, installed, _, cx| {
                 if installed {
-                    (view.templates, view.template_error) =
-                        crate::workspace::load_templates(&view.config_dir);
+                    view.reload_plugins(cx);
                     for pane in &mut view.panes {
-                        pane.markdown = Default::default();
                         pane.home_category = None;
                     }
                 }
@@ -632,12 +629,14 @@ impl Workspace {
         let Form::New(key) = form else { return };
         let template = self.templates.get(key);
         let (folder, initial) = self.creation_options(self.document_folder(0, key), cx);
-        let prepared = mobile_storage::new_document(
+        let vars = self.creation_template_vars(Form::New(key), cx);
+        let prepared = mobile_storage::new_document_with_vars(
             self.vault.as_ref().unwrap(),
             &folder,
             name,
             template,
             &initial,
+            &vars,
         );
         match prepared {
             Ok((path, text)) => {
@@ -681,7 +680,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match page {
-            Page::Home | Page::Export(_) => self.go_mobile(Destination::Home, window, cx),
+            Page::Home | Page::Export(_) | Page::PluginView { .. } => {
+                self.go_mobile(Destination::Home, window, cx)
+            }
             Page::Document(path) => self.follow_mobile(path, window, cx),
             Page::Wiki(path) => self.mobile_folder_action(path, None, window, cx),
         }

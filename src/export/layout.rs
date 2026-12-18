@@ -5,7 +5,7 @@ use std::{
 
 use super::{
     fonts::{FontRole, ResolvedFontFamily},
-    model::{Block, ExportDocument, InlineSpan, InlineStyle},
+    model::{Block, ExportDocument, ExportSection, InlineSpan, InlineStyle},
     templates::{ExportTemplate, FootnoteStyle, HeadingNumbering},
 };
 
@@ -209,31 +209,34 @@ impl<'a> LayoutEngine<'a> {
 
         let multi_section = self.doc.sections.len() > 1;
         for (index, section) in self.doc.sections.iter().enumerate() {
-            if index > 0 && self.template.chapter_break && !section.part_heading {
+            let prev_was_part = index > 0 && self.doc.sections[index - 1].part_heading;
+            if index > 0 && self.template.chapter_break && !section.part_heading && !prev_was_part {
                 self.start_page();
             } else if index > 0 {
                 self.y += self.template.font_size * 0.9;
             }
             if section.part_heading {
                 if let Some(title) = &section.title {
-                    if index > 0 && self.template.chapter_break {
+                    if index > 0 && self.template.chapter_break && !prev_was_part {
                         self.start_page();
                     }
+                    let lvl = section.level.clamp(1, 6);
                     self.render_heading(
-                        1,
+                        lvl,
                         &[InlineSpan::Text {
                             text: title.clone(),
                             style: InlineStyle::default(),
                         }],
-                        true,
+                        self.template.center_title || lvl == 1,
                     );
                 }
                 continue;
             }
             if let Some(title) = &section.title {
-                let centered = self.template.center_title || multi_section;
+                let lvl = section.level.clamp(1, 6);
+                let centered = self.template.center_title || (multi_section && lvl == 1);
                 self.render_heading(
-                    1,
+                    lvl,
                     &[InlineSpan::Text {
                         text: title.clone(),
                         style: InlineStyle::default(),
@@ -241,8 +244,9 @@ impl<'a> LayoutEngine<'a> {
                     centered,
                 );
             }
+            let min_block_level = section.min_block_heading_level().unwrap_or(1);
             for block in &section.blocks {
-                self.render_block(block, 0.0);
+                self.render_block(block, section, min_block_level, 0.0);
             }
         }
 
@@ -337,42 +341,9 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn format_heading_prefix(&mut self, level: u8) -> String {
-        let idx = usize::from(level.clamp(1, 6)) - 1;
-        match self.template.number_headings {
-            HeadingNumbering::None => String::new(),
-            HeadingNumbering::Decimal => {
-                self.heading_counters[idx] += 1;
-                for c in &mut self.heading_counters[idx + 1..] {
-                    *c = 0;
-                }
-                let mut parts = Vec::new();
-                for &c in &self.heading_counters[..=idx] {
-                    parts.push(c.max(1).to_string());
-                }
-                format!("{}. ", parts.join("."))
-            }
-            HeadingNumbering::Ieee => match level {
-                1 | 2 => {
-                    self.heading_counters[0] += 1;
-                    for c in &mut self.heading_counters[1..] {
-                        *c = 0;
-                    }
-                    format!("{}. ", roman(self.heading_counters[0]))
-                }
-                3 => {
-                    self.heading_counters[1] += 1;
-                    for c in &mut self.heading_counters[2..] {
-                        *c = 0;
-                    }
-                    let ch = (b'A' + ((self.heading_counters[1] - 1) % 26) as u8) as char;
-                    format!("{ch}. ")
-                }
-                _ => {
-                    self.heading_counters[2] += 1;
-                    format!("{}) ", self.heading_counters[2])
-                }
-            },
-        }
+        self.template
+            .number_headings
+            .format_prefix(&mut self.heading_counters, level)
     }
 
     fn render_heading(&mut self, level: u8, spans: &[InlineSpan], centered_override: bool) {
@@ -380,8 +351,8 @@ impl<'a> LayoutEngine<'a> {
         let prefix = self.format_heading_prefix(level);
         let (size, base_role, centered, uppercase) = if ieee {
             match level {
-                1 | 2 => (self.template.font_size * 1.05, FontRole::Bold, true, true),
-                3 => (self.template.font_size * 1.0, FontRole::Italic, false, false),
+                1 => (self.template.font_size * 1.05, FontRole::Bold, true, true),
+                2 => (self.template.font_size * 1.0, FontRole::Italic, false, false),
                 _ => (self.template.font_size * 0.98, FontRole::Italic, false, false),
             }
         } else {
@@ -394,7 +365,7 @@ impl<'a> LayoutEngine<'a> {
             (
                 self.template.font_size * scale,
                 FontRole::Bold,
-                centered_override && level == 1,
+                centered_override,
                 false,
             )
         };
@@ -456,10 +427,17 @@ impl<'a> LayoutEngine<'a> {
         self.after_heading_or_break = true;
     }
 
-    fn render_block(&mut self, block: &Block, left_inset: f32) {
+    fn render_block(
+        &mut self,
+        block: &Block,
+        section: &ExportSection,
+        min_block_level: u8,
+        left_inset: f32,
+    ) {
         match block {
             Block::Heading { level, spans } => {
-                self.render_heading(*level, spans, false);
+                let lvl = section.structural_block_level(*level, min_block_level);
+                self.render_heading(lvl, spans, false);
             }
             Block::Paragraph(spans) => {
                 let first_indent = if left_inset > 0.0 || self.after_heading_or_break {
@@ -476,7 +454,7 @@ impl<'a> LayoutEngine<'a> {
                 let start_page = self.pages.len();
                 let start_col = self.col;
                 for child in children {
-                    self.render_block(child, inset);
+                    self.render_block(child, section, min_block_level, inset);
                 }
                 if self.pages.len() == start_page && self.col == start_col && self.y > start_y {
                     let rule_x = self.col_x(self.col) + left_inset + 4.0;
@@ -524,11 +502,11 @@ impl<'a> LayoutEngine<'a> {
                         });
                         self.render_paragraph(first_spans, item_indent, 0.0, 0.0, false);
                         for rest in item.iter().skip(1) {
-                            self.render_block(rest, item_indent);
+                            self.render_block(rest, section, min_block_level, item_indent);
                         }
                     } else {
                         for child in item {
-                            self.render_block(child, item_indent);
+                            self.render_block(child, section, min_block_level, item_indent);
                         }
                     }
                 }
@@ -1231,30 +1209,4 @@ impl<'a> LayoutEngine<'a> {
             pages: self.pages,
         }
     }
-}
-
-fn roman(mut n: usize) -> String {
-    let table = [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut out = String::new();
-    for (val, sym) in table {
-        while n >= val {
-            out.push_str(sym);
-            n -= val;
-        }
-    }
-    out
 }

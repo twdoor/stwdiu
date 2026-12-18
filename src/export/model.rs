@@ -22,7 +22,46 @@ pub struct ExportDocument {
 pub struct ExportSection {
     pub title: Option<String>,
     pub part_heading: bool,
+    /// 1-based structural depth of `title` (1 = top-level volume/part/chapter,
+    /// 2 = subsection/chapter under a part, etc.), or `0` for a standalone body.
+    pub level: u8,
     pub blocks: Vec<Block>,
+}
+
+impl ExportSection {
+    /// Minimum Markdown heading level appearing anywhere inside `self.blocks`.
+    pub fn min_block_heading_level(&self) -> Option<u8> {
+        fn walk(blocks: &[Block], min: &mut Option<u8>) {
+            for block in blocks {
+                match block {
+                    Block::Heading { level, .. } => {
+                        *min = Some(min.map_or(*level, |m| m.min(*level)));
+                    }
+                    Block::BlockQuote(children) => walk(children, min),
+                    Block::List { items, .. } => {
+                        for item in items {
+                            walk(item, min);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut min = None;
+        walk(&self.blocks, &mut min);
+        min
+    }
+
+    /// Maps a Markdown heading level inside `self.blocks` to its 1-based structural
+    /// heading level beneath this section's own `level`.
+    pub fn structural_block_level(&self, raw_level: u8, min_block_level: u8) -> u8 {
+        let base = if self.title.is_some() {
+            self.level.max(1) + 1
+        } else {
+            1
+        };
+        (base + raw_level.saturating_sub(min_block_level)).clamp(1, 6)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -114,17 +153,26 @@ pub fn assemble_document(
     let entry = &vault.entries[path];
     let title = entry.title.clone();
     let mut footnote_defs: HashMap<String, Vec<InlineSpan>> = HashMap::new();
-    let mut raw_sections: Vec<(Option<String>, bool, PathBuf, String)> = Vec::new();
+    let mut raw_sections: Vec<(Option<String>, bool, u8, PathBuf, String)> = Vec::new();
 
     if entry.kind == Kind::Manuscript {
         let chapters = vault.chapters(path);
-        let items = vault.manuscript_items(path, &chapters);
+        let items = vault.manuscript_export_items(path, &chapters);
         for item in items {
             match item {
-                crate::vault::ManuscriptItem::Section(sec_title) => {
-                    raw_sections.push((Some(sec_title), true, path.to_owned(), String::new()));
+                crate::vault::ManuscriptExportItem::Section {
+                    title: sec_title,
+                    level,
+                } => {
+                    raw_sections.push((
+                        Some(sec_title),
+                        true,
+                        level,
+                        path.to_owned(),
+                        String::new(),
+                    ));
                 }
-                crate::vault::ManuscriptItem::Chapter(index) => {
+                crate::vault::ManuscriptExportItem::Chapter { index, level } => {
                     let chapter = &chapters[index];
                     if let Some(ch_path) = &chapter.path
                         && let Some(ch_entry) = vault.entries.get(ch_path)
@@ -138,12 +186,12 @@ pub fn assemble_document(
                         raw_sections.push((
                             Some(chapter.title.clone()),
                             false,
+                            level,
                             ch_path.clone(),
                             cleaned,
                         ));
                     }
                 }
-                crate::vault::ManuscriptItem::Planned(_) => {}
             }
         }
     } else {
@@ -152,17 +200,17 @@ pub fn assemble_document(
             .cloned()
             .unwrap_or_else(|| entry.text.clone());
         let cleaned = clean_markdown_source(&raw, &[&entry.title]);
-        raw_sections.push((None, false, path.to_owned(), cleaned));
+        raw_sections.push((None, false, 0, path.to_owned(), cleaned));
     }
 
     // Pass 1: collect all footnote definitions across all chapters/sections.
-    let mut parsed_sections: Vec<(Option<String>, bool, Vec<Block>, Vec<String>)> = Vec::new();
+    let mut parsed_sections: Vec<(Option<String>, bool, u8, Vec<Block>, Vec<String>)> = Vec::new();
     let mut footnote_order: Vec<String> = Vec::new();
     let mut label_to_number: HashMap<String, usize> = HashMap::new();
 
-    for (sec_title, part_heading, sec_path, md) in raw_sections {
+    for (sec_title, part_heading, level, sec_path, md) in raw_sections {
         if part_heading {
-            parsed_sections.push((sec_title, true, Vec::new(), Vec::new()));
+            parsed_sections.push((sec_title, true, level, Vec::new(), Vec::new()));
             continue;
         }
         let base_dir = vault
@@ -179,16 +227,17 @@ pub fn assemble_document(
                 label_to_number.insert(label.clone(), num);
             }
         }
-        parsed_sections.push((sec_title, false, blocks, refs));
+        parsed_sections.push((sec_title, false, level, blocks, refs));
     }
 
     // Pass 2: remap placeholder FootnoteRef indices to global 1-based numbers.
     let mut sections = Vec::with_capacity(parsed_sections.len());
-    for (sec_title, part_heading, mut blocks, local_refs) in parsed_sections {
+    for (sec_title, part_heading, level, mut blocks, local_refs) in parsed_sections {
         remap_block_footnotes(&mut blocks, &local_refs, &label_to_number);
         sections.push(ExportSection {
             title: sec_title,
             part_heading,
+            level,
             blocks,
         });
     }

@@ -45,10 +45,10 @@ pub(super) fn split_fits(window: &Window) -> bool {
 pub(super) const WRITING_TOOLS_HEIGHT: f32 = TOOLBAR_HEIGHT + PANE_HEADER_HEIGHT - PAGE_INSET;
 
 pub(super) fn toolbar_panel(cx: &App) -> Div {
-    column().relative().px(page_radius(cx)).pb_2()
+    column().relative().min_h_0().px(page_radius(cx)).pb_2()
 }
 
-pub(super) fn toolbar_panel_overlay() -> Div {
+fn toolbar_panel_overlay() -> Div {
     div().absolute().inset_0().occlude()
 }
 
@@ -188,6 +188,14 @@ impl RenderOnce for Field {
                 )
             })
     }
+}
+
+// A long diagnostic should leave room for the controls it describes.
+pub(super) fn panel_message(id: &'static str, message: Div) -> gpui::Stateful<Div> {
+    message
+        .id(id)
+        .max_h(gpui::relative(0.25))
+        .overflow_y_scroll()
 }
 
 pub(super) fn small_label(label: impl Into<SharedString>, color: Hsla) -> Div {
@@ -334,7 +342,9 @@ impl Render for Workspace {
         let drawer = self.sidebar.reveal.animate(self.sidebar.drawer, window, cx);
         for pane in &mut self.panes {
             pane.links_reveal.animate(
-                pane.panel == Some(super::documents::SidePanel::Connections),
+                pane.panel
+                    .as_ref()
+                    .is_some_and(super::documents::SidePanel::is_right_panel),
                 window,
                 cx,
             );
@@ -397,7 +407,7 @@ impl Render for Workspace {
                     .when(visible && !compact, |body| {
                         body.child(self.project_sidebar(vault, &catalog, false, cx))
                     })
-                    .child(self.pane(first, vault, &catalog, first_width, window, cx))
+                    .child(self.pane(first, vault, &catalog, first_width, cx))
                     .when(split, |body| {
                         body.on_mouse_move(cx.listener(
                             move |view, event: &gpui::MouseMoveEvent, _, cx| {
@@ -444,7 +454,6 @@ impl Render for Workspace {
                             vault,
                             &catalog,
                             split_width - left_width,
-                            window,
                             cx,
                         ))
                     })
@@ -589,13 +598,31 @@ impl Render for Workspace {
                             .child(error.clone())
                     }),
             )
+            .children(
+                self.notice
+                    .as_ref()
+                    .filter(|_| {
+                        self.status.is_none()
+                            && self.theme_error.is_none()
+                            && self.binding_error.is_none()
+                            && self.template_error.is_none()
+                    })
+                    .map(|message| {
+                        div()
+                            .px_5()
+                            .py_2()
+                            .text_color(colors.fg_muted)
+                            .text_size(px(12.))
+                            .child(message.clone())
+                    }),
+            )
             .children(self.hover_preview(window, cx))
             .children(self.link_completion_view(window, cx))
             .children(self.toolbar_popup().map(|(slot, form)| {
                 if form == Form::PlaceDocument {
                     self.pane_chooser(divider_center, cx)
                 } else {
-                    self.form_view(slot, form, window, cx)
+                    self.form_view(slot, form, cx)
                 }
             }))
             .children(self.settings_picker_view(window, cx))
@@ -626,14 +653,49 @@ impl Workspace {
         }
     }
 
-    pub(super) fn grow_from_toolbar(&self, panel: impl IntoElement + Styled, cx: &App) -> Div {
+    // Keep a continuous flex column from the available window space through
+    // the focus scope and animated cutout. Only the dialog body needs to shrink.
+    pub(super) fn toolbar_dialog(
+        &self,
+        panel: impl IntoElement + Styled,
+        scope: Option<FocusScope>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let popup = self.grow_from_toolbar(panel, cx);
+        column()
+            .absolute()
+            .inset_0()
+            .pt(px(TOOLBAR_HEIGHT))
+            .pb_3()
+            .px_5()
+            .when(self.form.is_some(), |layer| {
+                layer.child(toolbar_panel_overlay().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        view.dismiss_popup(window, cx);
+                    }),
+                ))
+            })
+            .map(|layer| match scope {
+                Some(scope) => layer.child(scope.flex().flex_col().min_h_0().child(popup)),
+                None => layer.child(popup),
+            })
+    }
+
+    fn grow_from_toolbar(&self, panel: impl IntoElement + Styled, cx: &App) -> Div {
         let amount = self.toolbar_amount(cx);
-        column().w_full().items_center().child(Cutout::tracked(
-            PanelOrigin::Top,
-            amount,
-            self.form.is_none(),
-            panel.opacity(content_opacity(amount)),
-        ))
+        column()
+            .w_full()
+            .min_h_0()
+            .items_center()
+            .child(Cutout::tracked(
+                PanelOrigin::Top,
+                amount,
+                self.form.is_none(),
+                panel.opacity(content_opacity(amount)),
+            ))
     }
 
     fn workspace_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -881,7 +943,6 @@ impl Workspace {
         vault: &Vault,
         catalog: &super::home::Catalog,
         pane_width: f32,
-        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let pane = &self.panes[slot];
@@ -903,7 +964,13 @@ impl Workspace {
                 .min_h_0()
                 .flex_1()
                 .child(self.pane_header(slot, vault, pane_width, cx))
-                .child(self.export_page(slot, pane_width, window, cx))
+                .child(self.export_page(slot, pane_width, cx))
+                .into_any_element(),
+            Page::PluginView { plugin_id, view_id } => column()
+                .min_h_0()
+                .flex_1()
+                .child(self.pane_header(slot, vault, pane_width, cx))
+                .child(self.render_plugin_page(slot, plugin_id, view_id, cx))
                 .into_any_element(),
             Page::Document(path) => {
                 if let Some((folder, _)) = &wiki {
@@ -1070,6 +1137,11 @@ impl Workspace {
             Page::Wiki(folder) => display_name(folder),
             Page::Document(path) => vault.entries[path].title.clone(),
             Page::Export(path) => format!("Export · {}", vault.entries[path].title),
+            Page::PluginView { plugin_id, view_id } => self
+                .plugins
+                .view_by_parts(plugin_id, view_id)
+                .map(|(_, v)| v.name.clone())
+                .unwrap_or_else(|| view_id.clone()),
         };
         div()
             .min_w_0()
@@ -1156,6 +1228,7 @@ impl Workspace {
             .id(SharedString::from(id))
             .px_3()
             .py_2()
+            .flex_shrink_0()
             .min_h(px(34.))
             .gap_2()
             .cursor_pointer()
@@ -1344,18 +1417,12 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn form_view(
-        &self,
-        slot: usize,
-        form: Form,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn form_view(&self, slot: usize, form: Form, cx: &Context<Self>) -> AnyElement {
         if form == Form::Commands {
-            return self.command_panel_view(slot, window, cx).into_any_element();
+            return self.command_panel_view(slot, cx).into_any_element();
         }
         if form == Form::VaultSearch {
-            return self.vault_search_view(slot, window, cx);
+            return self.vault_search_view(slot, cx);
         }
         let colors = &cx.theme().colors;
         let creation = form.creation();
@@ -1363,20 +1430,24 @@ impl Workspace {
         let picker = form.picks_document();
         let settings = form == Form::Settings;
         let choice = matches!(form, Form::Files | Form::AssignOutlineRow(_));
-        let body = column().px_5().py_4().gap_3();
+        let body = column()
+            .id("toolbar-form-body")
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
+            .px_5()
+            .py_4()
+            .gap_3();
         let body = match form {
             Form::NewVault => body.pt_1().child(self.new_vault_fields(cx)),
-            Form::Settings => body.pt_1().pb_3().child(self.settings_view(
-                (f32::from(window.viewport_size().height) - 154.).max(120.),
-                cx,
-            )),
-            Form::Contents | Form::AssignOutlineRow(_) => unreachable!("shown in the chapter navigator"),
-            Form::Files => body.child(self.file_browser(
-                slot,
-                (f32::from(window.viewport_size().height) - 245.).clamp(100., 360.),
-                cx,
-            )),
-            Form::MoveFiles => body.child(Field::new(&self.form_input)).child(self.folder_choices(cx)),
+            Form::Settings => body.pt_1().pb_3().child(self.settings_view(cx)),
+            Form::Contents | Form::AssignOutlineRow(_) => {
+                unreachable!("shown in the chapter navigator")
+            }
+            Form::Files => body.child(self.file_browser(slot, cx)),
+            Form::MoveFiles => body
+                .child(Field::new(&self.form_input))
+                .child(self.folder_choices(cx)),
             Form::DeleteVaultItem { .. } => body
                 .child(self.pending_document.as_ref().map_or_else(String::new, |path| path.display().to_string()))
                 .children(spec.description.as_ref().map(|text| div().text_color(colors.fg_muted).child(text.clone()))),
@@ -1385,7 +1456,7 @@ impl Workspace {
             _ if form.file_creation() => body.pt_1().child(
                 ScrollArea::new("creation-body")
                     .vertical()
-                    .max_h(px((f32::from(window.viewport_size().height) - 154.).max(96.)))
+                    .min_h_0()
                     .child(self.creation_body(form, false, cx)),
             ),
             _ => body
@@ -1396,62 +1467,55 @@ impl Workspace {
                 })
                 .child(Field::new(&self.form_input))
                 .when(form != Form::LinkOutline, |body| {
-                    body.children(spec.description.as_ref().map(|text| {
-                        div().text_color(colors.fg_muted).child(text.clone())
-                    }))
+                    body.children(
+                        spec.description
+                            .as_ref()
+                            .map(|text| div().text_color(colors.fg_muted).child(text.clone())),
+                    )
                 })
-                .when(picker, |body| body.child(self.picker_results(slot, form, window, cx))),
+                .when(picker, |body| {
+                    body.child(self.picker_results(slot, form, cx))
+                }),
         };
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .px_5()
-            .items_start()
-            .pt(px(TOOLBAR_HEIGHT))
-            .when(self.form.is_some(), |layer| {
-                layer.child(toolbar_panel_overlay().on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        view.dismiss_popup(window, cx);
-                    }),
-                ))
+        let panel = toolbar_panel(cx)
+            .occlude()
+            .debug_selector(|| "toolbar-form".into())
+            .w_full()
+            .when(form == Form::Files, |panel| {
+                panel.debug_selector(|| "vault-files-panel".into())
             })
-            .child({
-                let panel = toolbar_panel(cx)
-                    .occlude()
-                    .debug_selector(|| "toolbar-form".into())
-                    .w_full()
-                    .when(form == Form::Files, |panel| {
-                        panel.debug_selector(|| "vault-files-panel".into())
+            .max_w(px(match form {
+                Form::Settings => 720.,
+                Form::Files => 690.,
+                _ if picker => 550.,
+                _ => 460.,
+            }))
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .px_5()
+                    .py_3()
+                    .gap_2()
+                    .min_w_0()
+                    .justify_between()
+                    .child(match form {
+                        Form::Settings => self.settings_tabs(cx),
+                        Form::New(key) => self.creation_heading(key, cx),
+                        _ => div()
+                            .text_size(px(16.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .min_w_0()
+                            .child(spec.title),
                     })
-                    .max_w(px(match form {
-                        Form::Settings => 584.,
-                        Form::Files => 690.,
-                        _ if picker => 550.,
-                        _ => 460.,
-                    }))
                     .child(
                         row()
-                            .px_5()
-                            .py_3()
-                            .justify_between()
-                            .child(match form {
-                                Form::Settings => self.settings_tabs(window, cx),
-                                Form::New(key) => self.creation_heading(key, cx),
-                                _ => div()
-                                    .text_size(px(16.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(spec.title),
-                            })
-                            .child(
-                                row()
-                                    .gap_2()
-                                    .when(settings, |actions| {
-                                        actions.child(icon_button(
+                            .gap_2()
+                            .flex_shrink_0()
+                            .when(settings, |actions| {
+                                actions.child(
+                                    div()
+                                        .debug_selector(|| "settings-config-file".into())
+                                        .child(icon_button(
                                             "config-file",
                                             "Show config",
                                             IconName::FolderOpen,
@@ -1459,106 +1523,99 @@ impl Workspace {
                                             |view, _, cx| {
                                                 cx.reveal_path(&view.config_dir.join("config.toml"))
                                             },
-                                        ))
+                                        )),
+                                )
+                            })
+                            .child(
+                                div().debug_selector(|| "close-popup".into()).child(
+                                    IconButton::new("close-popup", IconName::X)
+                                        .size(ControlSize::Sm)
+                                        .tooltip("Close")
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.dismiss_popup(window, cx)
+                                        })),
+                                ),
+                            ),
+                    ),
+            )
+            .child(
+                body.children(
+                    self.form_error
+                        .as_ref()
+                        .filter(|_| !form.file_creation())
+                        .map(|message| {
+                            panel_message(
+                                "form-error",
+                                div().text_color(colors.danger).child(message.clone()),
+                            )
+                        }),
+                ),
+            )
+            .when(
+                !settings
+                    && !form.file_creation()
+                    && !picker
+                    && !choice
+                    && !matches!(form, Form::Contents | Form::DailyGoal),
+                |popup| {
+                    popup.child(
+                        row()
+                            .flex_shrink_0()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap_2()
+                            .px_5()
+                            .py_3()
+                            .when(form == Form::Folder, |actions| {
+                                actions.child(icon_button(
+                                    "browse-popup",
+                                    "Browse",
+                                    IconName::FolderOpen,
+                                    cx,
+                                    |view, window, cx| view.browse(window, cx),
+                                ))
+                            })
+                            .when(!creation || form == Form::NewVault, |footer| {
+                                footer.child(
+                                    Button::new("cancel-popup", "Cancel")
+                                        .size(ControlSize::Sm)
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.dismiss_popup(window, cx)
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("submit-popup", spec.submit_label)
+                                    .disabled(
+                                        form == Form::NewVault
+                                            && (self.form_input.read(cx).text().trim().is_empty()
+                                                || self.creation_fields.destination.is_none()),
+                                    )
+                                    .variant(if spec.danger {
+                                        ButtonVariant::Danger
+                                    } else {
+                                        ButtonVariant::Primary
                                     })
-                                    .child(
-                                        IconButton::new("close-popup", IconName::X)
-                                            .size(ControlSize::Sm)
-                                            .tooltip("Close")
-                                            .on_click(cx.listener(|view, _, window, cx| {
-                                                view.dismiss_popup(window, cx)
-                                            })),
-                                    ),
+                                    .size(ControlSize::Sm)
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.submit_form(window, cx)
+                                    })),
                             ),
                     )
-                    .child(
-                        body.children(
-                            self.form_error
-                                .as_ref()
-                                .filter(|_| !form.file_creation())
-                                .map(|message| {
-                                    div().text_color(colors.danger).child(message.clone())
-                                }),
-                        ),
-                    )
-                    .when(
-                        !settings
-                            && !form.file_creation()
-                            && !picker
-                            && !choice
-                            && !matches!(form, Form::Contents | Form::DailyGoal),
-                        |popup| {
-                            popup.child(
-                                row()
-                                    .justify_end()
-                                    .gap_2()
-                                    .px_5()
-                                    .py_3()
-                                    .when(form == Form::Folder, |actions| {
-                                        actions.child(icon_button(
-                                            "browse-popup",
-                                            "Browse",
-                                            IconName::FolderOpen,
-                                            cx,
-                                            |view, window, cx| view.browse(window, cx),
-                                        ))
-                                    })
-                                    .when(!creation || form == Form::NewVault, |footer| {
-                                        footer.child(
-                                            Button::new("cancel-popup", "Cancel")
-                                                .size(ControlSize::Sm)
-                                                .on_click(cx.listener(|view, _, window, cx| {
-                                                    view.dismiss_popup(window, cx)
-                                                })),
-                                        )
-                                    })
-                                    .child(
-                                        Button::new("submit-popup", spec.submit_label)
-                                            .disabled(
-                                                form == Form::NewVault
-                                                    && (self
-                                                        .form_input
-                                                        .read(cx)
-                                                        .text()
-                                                        .trim()
-                                                        .is_empty()
-                                                        || self
-                                                            .creation_fields
-                                                            .destination
-                                                            .is_none()),
-                                            )
-                                            .variant(if spec.danger {
-                                                ButtonVariant::Danger
-                                            } else {
-                                                ButtonVariant::Primary
-                                            })
-                                            .size(ControlSize::Sm)
-                                            .on_click(cx.listener(|view, _, window, cx| {
-                                                view.submit_form(window, cx)
-                                            })),
-                                    ),
-                            )
-                        },
-                    );
-                let popup = self.grow_from_toolbar(panel, cx);
-                if let Some(focus) = &self.creation_fields.focus {
-                    FocusScope::new(focus)
-                        .w_full()
-                        .trap()
-                        .child(popup)
-                        .into_any_element()
-                } else {
-                    popup.into_any_element()
-                }
-            })
-            .into_any_element()
+                },
+            );
+        let scope = self
+            .creation_fields
+            .focus
+            .as_ref()
+            .map(|focus| FocusScope::new(focus).trap());
+        self.toolbar_dialog(panel, scope, cx).into_any_element()
     }
 
     pub(super) fn picker_results(
         &self,
         slot: usize,
         form: Form,
-        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let matches = self.link_options(slot, form, self.form_input.read(cx).text());
@@ -1567,15 +1624,8 @@ impl Workspace {
             .id("popup-results")
             .role(gpui::Role::ListBox)
             .aria_label("Matching documents")
-            .when_else(
-                self.platform().sheet_forms,
-                |list| list.flex_1().min_h_0(),
-                |list| {
-                    list.max_h(px(
-                        (f32::from(window.viewport_size().height) - 250.).clamp(72., 290.)
-                    ))
-                },
-            )
+            .min_h_0()
+            .when(self.platform().sheet_forms, |list| list.flex_1())
             .overflow_y_scroll()
             .track_scroll(&self.search_panel.scroll)
             .when(matches.is_empty(), |list| {

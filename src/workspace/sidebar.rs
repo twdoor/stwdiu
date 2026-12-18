@@ -132,13 +132,15 @@ impl Workspace {
                             .when(!drawer, |scroll| scroll.flex_1())
                             .min_h_0()
                             .child(
-                                column().gap_3().pb_4().children(
-                                    catalog.collections.iter().enumerate().map(
+                                column()
+                                    .gap_3()
+                                    .pb_4()
+                                    .children(catalog.collections.iter().enumerate().map(
                                         |(i, collection)| {
                                             self.project_group(i, vault, collection, cx)
                                         },
-                                    ),
-                                ),
+                                    ))
+                                    .children(self.plugin_views_sidebar_group(cx)),
                             ),
                     )
                     .child(scroll_edges(&self.sidebar.scroll, colors.bg, px(0.)).right(px(8.))),
@@ -262,7 +264,7 @@ impl Workspace {
                             let actions = match &context {
                                 Page::Wiki(root) => Self::wiki_context_actions(slot, root),
                                 Page::Document(path) => view.document_context_actions(slot, path),
-                                Page::Home | Page::Export(_) => return,
+                                Page::Home | Page::Export(_) | Page::PluginView { .. } => return,
                             };
                             view.show_context_actions(event, window, actions, cx);
                         }),
@@ -303,6 +305,85 @@ impl Workspace {
             );
         }
         section
+    }
+
+    fn plugin_views_sidebar_group(&self, cx: &Context<Self>) -> Option<Div> {
+        let views: Vec<_> = self.plugins.page_views().collect();
+        if views.is_empty() {
+            return None;
+        }
+        let colors = &cx.theme().colors;
+        let slot = self.active;
+        let active = &self.panes[slot].page;
+        let mut section = column().gap_0p5().child(
+            row()
+                .h(px(28.))
+                .px_1()
+                .gap_1()
+                .text_color(colors.fg_muted)
+                .text_size(px(12.))
+                .child(icon(IconName::Puzzle, colors.fg_muted))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Tools"),
+                )
+                .child(div().pl_1().child(views.len().to_string())),
+        );
+        for view_def in views {
+            let page = Page::PluginView {
+                plugin_id: view_def.plugin_id.clone(),
+                view_id: view_def.id.clone(),
+            };
+            let selected = active == &page;
+            let glyph = crate::plugins::ui::resolve_icon(view_def.icon.as_deref(), IconName::Puzzle);
+            let selector = format!("project-plugin-view/{}", view_def.full_id);
+            let full_id = view_def.full_id.clone();
+            let tip = if view_def.description.is_empty() {
+                view_def.plugin_name.clone()
+            } else {
+                format!("{} — {}", view_def.plugin_name, view_def.description)
+            };
+            section = section.child(
+                row()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .role(gpui::Role::Button)
+                    .tab_index(0)
+                    .tooltip(Tooltip::text(tip))
+                    .gap_2()
+                    .h(px(32.))
+                    .pl_5()
+                    .pr_2()
+                    .rounded(corner_radius(cx))
+                    .cursor_pointer()
+                    .when(selected, |r| r.bg(colors.active).text_color(colors.accent))
+                    .hover(|style| style.bg(colors.hover))
+                    .focus_visible(|style| style.bg(colors.active))
+                    .child(icon(
+                        glyph,
+                        if selected {
+                            colors.accent
+                        } else {
+                            colors.fg_muted
+                        },
+                    ))
+                    .child(div().min_w_0().truncate().child(view_def.name.clone()))
+                    .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                        view.sidebar.drawer = false;
+                        view.open_plugin_view(
+                            slot,
+                            &full_id,
+                            event.modifiers().secondary(cx),
+                            window,
+                            cx,
+                        );
+                    })),
+            );
+        }
+        Some(section)
     }
 
     pub(super) fn open_project_page(

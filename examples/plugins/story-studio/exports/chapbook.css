@@ -1,0 +1,9 @@
+h1, h2 {
+    letter-spacing: 0.04em;
+    font-variant: small-caps;
+}
+hr {
+    border: none;
+    text-align: center;
+    margin: 1.4em 0;
+}

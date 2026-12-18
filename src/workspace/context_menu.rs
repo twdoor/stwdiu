@@ -185,11 +185,7 @@ impl Workspace {
                 .w(px(224.))
                 .p_2()
                 .occlude()
-                .when_some(self.mobile.as_ref(), |panel, phone| {
-                    panel
-                        .max_h(phone.viewport.height - px(16.))
-                        .overflow_y_scroll()
-                })
+                .overflow_y_scroll()
                 .child(body.flex_shrink_0()),
             cx.listener(|view, _, window, cx| {
                 window.prevent_default();

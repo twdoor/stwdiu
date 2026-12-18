@@ -5,8 +5,8 @@ use ely_core::{
     theme::{ActiveTheme, ControlSize},
 };
 use gpui::{
-    ClickEvent, Context, Div, Keystroke, MouseButton, ParentElement, Role, SharedString, Styled,
-    Window, div, prelude::*, px,
+    ClickEvent, Context, Div, Keystroke, ParentElement, Role, SharedString, Styled, Window, div,
+    prelude::*, px,
 };
 
 use crate::{
@@ -20,9 +20,7 @@ use super::{
     search::{file_query, match_rank},
     settings::Tab,
     tooltip::{IconButton, Tooltip},
-    view::{
-        Field, TOOLBAR_HEIGHT, column, icon, kind_icon, row, toolbar_panel, toolbar_panel_overlay,
-    },
+    view::{Field, column, icon, kind_icon, row, toolbar_panel},
 };
 
 #[derive(Clone)]
@@ -102,11 +100,36 @@ impl Workspace {
             } else {
                 continue;
             };
-            let id = if let Action::Template(id) = &action {
-                details.insert(0, id);
-                format!("command-template/{id}")
-            } else {
-                format!("command/{label}")
+            let (id, glyph) = match &action {
+                Action::Template(id) => {
+                    details.insert(0, id);
+                    let glyph = self
+                        .templates
+                        .find_local(id)
+                        .and_then(|(_, t)| t.icon.as_deref())
+                        .map(|icon| crate::plugins::ui::resolve_icon(Some(icon), action.icon()))
+                        .unwrap_or_else(|| action.icon());
+                    (format!("command-template/{id}"), glyph)
+                }
+                Action::PluginCommand(id) => {
+                    if let Some((_, cmd)) = self.plugins.command(id) {
+                        details.insert(0, &cmd.plugin_name);
+                        let glyph = crate::plugins::ui::resolve_icon(cmd.icon.as_deref(), action.icon());
+                        (format!("command-plugin/{id}"), glyph)
+                    } else {
+                        (format!("command-plugin/{id}"), action.icon())
+                    }
+                }
+                Action::PluginView(id) => {
+                    if let Some((_, view)) = self.plugins.view(id) {
+                        details.insert(0, &view.plugin_name);
+                        let glyph = crate::plugins::ui::resolve_icon(view.icon.as_deref(), action.icon());
+                        (format!("command-plugin-view/{id}"), glyph)
+                    } else {
+                        (format!("command-plugin-view/{id}"), action.icon())
+                    }
+                }
+                _ => (format!("command/{label}"), action.icon()),
             };
             results.push((
                 (rank, 0),
@@ -114,7 +137,7 @@ impl Workspace {
                     id: id.into(),
                     label: label.into(),
                     detail: (!details.is_empty()).then(|| details.join("  ").into()),
-                    icon: action.icon(),
+                    icon: glyph,
                     target: Target::Action(action),
                 },
             ));
@@ -212,11 +235,24 @@ impl Workspace {
     }
 
     pub(super) fn actions(&self) -> impl Iterator<Item = Action> + '_ {
-        Action::ALL.iter().cloned().chain(
-            self.templates
-                .local()
-                .map(|(_, template)| Action::Template(template.id.to_string())),
-        )
+        Action::ALL
+            .iter()
+            .cloned()
+            .chain(
+                self.templates
+                    .local()
+                    .map(|(_, template)| Action::Template(template.id.to_string())),
+            )
+            .chain(
+                self.plugins
+                    .commands()
+                    .map(|cmd| Action::PluginCommand(cmd.full_id.clone())),
+            )
+            .chain(
+                self.plugins
+                    .views()
+                    .map(|view| Action::PluginView(view.full_id.clone())),
+            )
     }
 
     pub(super) fn action_label(&self, action: &Action) -> String {
@@ -230,6 +266,19 @@ impl Workspace {
                 .find(|(_, template)| template.id == *id)
         {
             return template.action_label("New");
+        }
+        if let Action::PluginCommand(id) = action
+            && let Some((_, cmd)) = self.plugins.command(id)
+        {
+            return cmd.name.clone();
+        }
+        if let Action::PluginView(id) = action
+            && let Some((_, view)) = self.plugins.view(id)
+        {
+            return match view.placement {
+                crate::plugins::ViewPlacement::Page => format!("Open {}", view.name),
+                crate::plugins::ViewPlacement::Panel => format!("Toggle {} panel", view.name),
+            };
         }
         let mut label = action.name();
         label[..1].make_ascii_uppercase();
@@ -252,6 +301,7 @@ impl Workspace {
         match action {
             Palette
             | Settings
+            | Plugins
             | Appearance
             | Browse
             | NewVault
@@ -259,6 +309,13 @@ impl Workspace {
             | TypewriterMode
             | FocusMode
             | SmartTypography => return true,
+            PluginCommand(id) => {
+                if let Some((_, cmd)) = self.plugins.command(id)
+                    && cmd.context == crate::plugins::CommandContext::Always
+                {
+                    return true;
+                }
+            }
             Shortcuts => return platform.hardware_keyboard,
             Open => return platform.raw_paths,
             _ => {}
@@ -275,6 +332,7 @@ impl Workspace {
         match action {
             Palette
             | Settings
+            | Plugins
             | Shortcuts
             | Appearance
             | Browse
@@ -353,6 +411,33 @@ impl Workspace {
                     && pane.document().is_some_and(|path| !vault.is_export(path))
             }
             Template(id) => self.templates.local().any(|(_, t)| t.id == *id),
+            PluginCommand(id) => {
+                let Some((_, cmd)) = self.plugins.command(id) else {
+                    return false;
+                };
+                match cmd.context {
+                    crate::plugins::CommandContext::Always
+                    | crate::plugins::CommandContext::Vault => true,
+                    crate::plugins::CommandContext::Document => pane.document().is_some(),
+                    crate::plugins::CommandContext::Editor => editing,
+                    crate::plugins::CommandContext::Selection => {
+                        editing
+                            && (!matches!(self.form, Some((_, Form::Commands)))
+                                || self.search_panel.has_selection)
+                    }
+                }
+            }
+            PluginView(id) => {
+                let Some((_, view)) = self.plugins.view(id) else {
+                    return false;
+                };
+                match view.placement {
+                    crate::plugins::ViewPlacement::Page => self.mobile.is_none(),
+                    crate::plugins::ViewPlacement::Panel => {
+                        self.mobile.is_none() && pane.document().is_some()
+                    }
+                }
+            }
             NewSection => pane.document().is_some_and(|path| {
                 vault.entries[path].kind == Kind::Outline && !pane.editors.contains_key(path)
             }),
@@ -408,6 +493,7 @@ impl Workspace {
             Action::Palette
             | Action::SearchVault
             | Action::Settings
+            | Action::Plugins
             | Action::Appearance
             | Action::Shortcuts
             | Action::Spellcheck
@@ -467,6 +553,7 @@ impl Workspace {
         match action {
             Palette => self.toggle_command_panel(window, cx),
             Settings => self.show_form(slot, Form::Settings, window, cx),
+            Plugins => self.open_settings_tab(Tab::Plugins, window, cx),
             Shortcuts => self.open_settings_tab(Tab::Shortcuts, window, cx),
             Appearance => self.open_settings_tab(Tab::Appearance, window, cx),
             Sidebar => self.toggle_sidebar(window, cx),
@@ -506,6 +593,10 @@ impl Workspace {
             Open => self.show_form(slot, Form::Folder, window, cx),
             NewVault => self.show_form(slot, Form::NewVault, window, cx),
             Save => {
+                if let Some((form_slot, Form::TemplateField(line_start))) = self.form {
+                    let input = self.form_input.read(cx).text().to_owned();
+                    self.submit_template_field(form_slot, line_start, &input, window, cx);
+                }
                 self.flush(cx);
             }
             Files => self.show_form(slot, Form::Files, window, cx),
@@ -550,6 +641,8 @@ impl Workspace {
                     self.show_form(slot, Form::New(key), window, cx);
                 }
             }
+            PluginCommand(id) => self.run_plugin_command(slot, &id, window, cx),
+            PluginView(id) => self.open_plugin_view(slot, &id, false, window, cx),
         }
     }
 
@@ -565,12 +658,7 @@ impl Workspace {
         window.focus(&self.form_input.read(cx).focus().clone(), cx);
     }
 
-    pub(super) fn command_panel_view(
-        &self,
-        slot: usize,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Div {
+    pub(super) fn command_panel_view(&self, slot: usize, cx: &Context<Self>) -> Div {
         let query = self.form_input.read(cx).text();
         let commands_only = query.trim_start().starts_with('>');
         let results = self.command_results(slot, query);
@@ -581,7 +669,6 @@ impl Workspace {
         let has_files = self.vault.is_some() && !commands_only;
         let sheet = self.platform().sheet_forms;
         let has_keyboard = self.platform().hardware_keyboard;
-        let viewport = f32::from(window.viewport_size().height);
 
         let file = results
             .get(selected)
@@ -606,33 +693,33 @@ impl Workspace {
         } else {
             "↑ ↓ to choose    Enter to run"
         };
-        let footer =
-            row()
-                .justify_between()
-                .px_3()
-                .py_1()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(colors.fg_muted)
-                        .child(hint),
-                )
-                .when(has_keyboard, |bar| {
-                    bar.child(div().debug_selector(|| "command-shortcuts".into()).child(
-                        super::view::button(
-                            "command-shortcuts",
-                            "Shortcuts",
-                            IconName::Keyboard,
-                            cx,
-                            |view, window, cx| {
-                                view.open_settings_tab(Tab::Shortcuts, window, cx);
-                            },
-                        ),
-                    ))
-                });
+        let footer = row()
+            .flex_shrink_0()
+            .justify_between()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(colors.fg_muted)
+                    .child(hint),
+            )
+            .when(has_keyboard, |bar| {
+                bar.child(div().debug_selector(|| "command-shortcuts".into()).child(
+                    super::view::button(
+                        "command-shortcuts",
+                        "Shortcuts",
+                        IconName::Keyboard,
+                        cx,
+                        |view, window, cx| {
+                            view.open_settings_tab(Tab::Shortcuts, window, cx);
+                        },
+                    ),
+                ))
+            });
 
         let control = if sheet {
             ControlSize::Lg
@@ -676,15 +763,8 @@ impl Workspace {
             column()
                 .id("command-results")
                 .role(Role::ListBox)
-                .when_else(
-                    sheet,
-                    |list| list.flex_1().min_h_0(),
-                    |list| {
-                        list.max_h(px((viewport * 0.55)
-                            .min(350.)
-                            .min((viewport - 195.).max(60.))))
-                    },
-                )
+                .min_h_0()
+                .when(sheet, |list| list.flex_1())
                 .p_2()
                 .overflow_y_scroll()
                 .track_scroll(&self.search_panel.scroll)
@@ -724,50 +804,22 @@ impl Workspace {
                 });
         }
 
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(px(TOOLBAR_HEIGHT))
-            .px_4()
-            .when(self.form.is_some(), |layer| {
-                layer.child(
-                    toolbar_panel_overlay()
-                        .id("command-panel-overlay")
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|view, _, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                                view.close_form(window, cx);
-                            }),
-                        ),
-                )
-            })
-            .child(
-                FocusScope::new(&self.search_panel.focus)
-                    .trap()
-                    .relative()
-                    .w_full()
-                    .max_w(px(self.appearance.layout.writing_width.clamp(620., 760.)))
-                    .child(
-                        self.grow_from_toolbar(
-                            toolbar_panel(cx)
-                                .w_full()
-                                .id("command-panel")
-                                .debug_selector(|| "command-panel".into())
-                                .role(Role::Dialog)
-                                .aria_label("Command panel")
-                                .occlude()
-                                .child(header)
-                                .child(list)
-                                .child(footer),
-                            cx,
-                        ),
-                    ),
-            )
+        let panel = toolbar_panel(cx)
+            .w_full()
+            .max_w(px(self.appearance.layout.writing_width.clamp(620., 760.)))
+            .id("command-panel")
+            .debug_selector(|| "command-panel".into())
+            .role(Role::Dialog)
+            .aria_label("Command panel")
+            .occlude()
+            .child(header)
+            .child(list)
+            .child(footer);
+        self.toolbar_dialog(
+            panel,
+            Some(FocusScope::new(&self.search_panel.focus).trap()),
+            cx,
+        )
     }
 
     fn command_row(

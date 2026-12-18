@@ -394,6 +394,13 @@ impl Workspace {
                 danger: false,
                 confirm_only: false,
             },
+            Form::TemplateField(_) => FormSpec {
+                title: "Edit field".into(),
+                description: None,
+                submit_label: "Save",
+                danger: false,
+                confirm_only: false,
+            },
             Form::CategoryDescription => FormSpec {
                 title: "Category description".into(),
                 description: None,

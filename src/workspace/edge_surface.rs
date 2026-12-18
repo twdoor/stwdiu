@@ -197,11 +197,37 @@ impl Cutout {
         Self::new(id, PanelOrigin::Center, content)
     }
 
+    pub fn anchored(
+        window: &Window,
+        id: &'static str,
+        position: Point<Pixels>,
+        content: impl IntoElement + Styled,
+    ) -> gpui::Anchored {
+        // Include the safe area in the anchored box so snapping keeps the
+        // actual menu clear of system bars and the on-screen keyboard.
+        let margin = window.insets().effective().map(|edge| *edge + px(8.));
+        let viewport = window.viewport_size();
+        let content = content
+            .max_w((viewport.width - margin.left - margin.right).max(px(0.)))
+            .max_h((viewport.height - margin.top - margin.bottom).max(px(0.)));
+        anchored()
+            .position(position - point(margin.left, margin.top))
+            .snap_to_window()
+            .child(
+                div()
+                    .pl(margin.left)
+                    .pr(margin.right)
+                    .pt(margin.top)
+                    .pb(margin.bottom)
+                    .child(Self::floating(id, content)),
+            )
+    }
+
     pub fn popup(
         window: &Window,
         id: &'static str,
         position: Point<Pixels>,
-        content: impl IntoElement,
+        content: impl IntoElement + Styled,
         dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         div()
@@ -214,14 +240,7 @@ impl Cutout {
                     .occlude()
                     .on_any_mouse_down(dismiss),
             )
-            .child(
-                anchored()
-                    .position(position)
-                    .snap_to_window_with_margin(
-                        window.insets().effective().map(|inset| *inset + px(8.)),
-                    )
-                    .child(Self::floating(id, content)),
-            )
+            .child(Self::anchored(window, id, position, content))
             .into_any_element()
     }
 

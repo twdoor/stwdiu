@@ -1,0 +1,21 @@
+width = 760
+header_badge = "Scene Card"
+scene_break = "◇  ◇  ◇"
+
+[sections."Scene Snapshot"]
+layout = "grid"
+columns = 2
+tone = "neutral"
+
+[sections.Premise]
+layout = "callout"
+tone = "accent"
+
+[sections.Beats]
+layout = "checklist"
+tone = "neutral"
+
+[sections."Revision Notes"]
+layout = "collapsed"
+tone = "neutral"
+icon = "note"

@@ -28,8 +28,8 @@ use super::{
     references::FindHighlights,
     tooltip::IconButton,
     view::{
-        Field, WRITING_TOOLS_HEIGHT, column, icon, kind_icon, row, small_label, toolbar_panel,
-        toolbar_panel_overlay,
+        Field, WRITING_TOOLS_HEIGHT, column, icon, kind_icon, panel_message, row, small_label,
+        toolbar_panel,
     },
 };
 
@@ -723,9 +723,11 @@ impl Workspace {
             10.
         };
 
-        let find_row = row()
+        let query_controls = row()
+            .flex_1()
+            .flex_basis(px(288.))
+            .min_w_0()
             .gap_1()
-            .when(touch, |r| r.flex_wrap())
             .child(
                 IconButton::new(
                     ("find-toggle-replace", slot),
@@ -754,11 +756,8 @@ impl Workspace {
             )
             .child(
                 div()
-                    .when_else(
-                        touch,
-                        |d| d.flex_1().min_w(px(120.)),
-                        |d| d.w(px(196.)).min_w_0(),
-                    )
+                    .flex_1()
+                    .min_w_0()
                     .debug_selector(|| "find-query-input".into())
                     .child(Field::new(&bar.query_input).compact().clearable()),
             )
@@ -803,11 +802,17 @@ impl Workspace {
                         view.reveal_current_find_match(false, window, cx);
                         cx.notify();
                     })),
-            )
+            );
+        let navigation = row()
+            .gap_1()
+            .ml_auto()
+            .min_w_0()
             .when(!count_label.is_empty(), |r| {
                 r.child(
                     div()
                         .px_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(12.))
                         .text_color(if has_matches {
                             colors.fg_muted
@@ -843,13 +848,20 @@ impl Workspace {
                     })),
             );
 
+        let find_row = row()
+            .flex_wrap()
+            .gap_1()
+            .child(query_controls)
+            .child(navigation);
         let replace_row = bar.show_replace.then(|| {
             row()
+                .flex_wrap()
                 .gap_1()
-                .pl(px(28.))
+                .pl(cx.theme().control_height(ControlSize::Sm))
                 .child(
                     div()
-                        .w(px(196.))
+                        .flex_1()
+                        .flex_basis(px(108.))
                         .min_w_0()
                         .debug_selector(|| "find-replace-input".into())
                         .child(Field::new(&bar.replace_input).compact().clearable()),
@@ -874,36 +886,49 @@ impl Workspace {
                 )
         });
 
+        let bar = column()
+            .id(("find-bar", slot))
+            .max_h_full()
+            .overflow_y_scroll()
+            .w_full()
+            .max_w(px(504.))
+            .min_w_0()
+            .gap_1p5()
+            .occlude()
+            .debug_selector(|| "find-bar".into())
+            .rounded(corner_radius(cx))
+            .bg(colors.overlay)
+            .border_1()
+            .border_color(colors.border)
+            .px_2()
+            .py_1p5()
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(find_row.flex_shrink_0())
+            .children(replace_row.map(|row| row.flex_shrink_0()))
+            .when_some(error, |col, err| {
+                col.child(
+                    div()
+                        .pl(cx.theme().control_height(ControlSize::Sm))
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .text_color(colors.danger)
+                        .child(err),
+                )
+            });
         Some(
-            div()
+            row()
                 .absolute()
                 .top(px(top))
-                .when_else(touch, |d| d.left_2().right_2(), |d| d.right(px(14.)))
-                .occlude()
-                .debug_selector(|| "find-bar".into())
-                .rounded(corner_radius(cx))
-                .bg(colors.overlay)
-                .border_1()
-                .border_color(colors.border)
-                .px_2()
-                .py_1p5()
-                .shadow_md()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    column()
-                        .gap_1p5()
-                        .child(find_row)
-                        .children(replace_row)
-                        .when_some(error, |col, err| {
-                            col.child(
-                                div()
-                                    .pl(px(28.))
-                                    .text_size(px(11.))
-                                    .text_color(colors.danger)
-                                    .child(err),
-                            )
-                        }),
+                .bottom_2()
+                .items_start()
+                .when_else(
+                    touch,
+                    |r| r.left_2().right_2(),
+                    |r| r.left(px(14.)).right(px(14.)),
                 )
+                .justify_end()
+                .child(bar)
                 .into_any_element(),
         )
     }
@@ -1005,12 +1030,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn vault_search_view(
-        &self,
-        slot: usize,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn vault_search_view(&self, slot: usize, cx: &Context<Self>) -> AnyElement {
         let colors = &cx.theme().colors;
         let query = self.form_input.read(cx).text();
         let results = self.vault_search_results(cx);
@@ -1019,7 +1039,6 @@ impl Workspace {
             .selected
             .min(results.hits.len().saturating_sub(1));
         let sheet = self.platform().sheet_forms;
-        let max_height = px(380.).min(window.viewport_size().height * 0.58);
         let opts = self.vault_search.options;
 
         let summary = if query.is_empty() {
@@ -1062,7 +1081,8 @@ impl Workspace {
             .id("vault-search-results")
             .role(Role::ListBox)
             .aria_label("Vault search results")
-            .when_else(sheet, |l| l.flex_1().min_h_0(), |l| l.max_h(max_height))
+            .min_h_0()
+            .when(sheet, |list| list.flex_1())
             .overflow_y_scroll()
             .track_scroll(&self.vault_search.scroll)
             .gap_1()
@@ -1076,6 +1096,7 @@ impl Workspace {
                 ));
                 column()
                     .id(row_id)
+                    .flex_shrink_0()
                     .debug_selector(move || format!("vault-search-hit-{index}"))
                     .role(Role::Button)
                     .px_3()
@@ -1137,6 +1158,7 @@ impl Workspace {
             }));
 
         let header_controls = row()
+            .flex_shrink_0()
             .gap_2()
             .when(sheet, |r| {
                 r.child(
@@ -1191,62 +1213,29 @@ impl Workspace {
                     })),
             );
 
-        if sheet {
-            return column()
-                .flex_1()
-                .min_h_0()
-                .p_3()
-                .gap_3()
-                .bg(colors.surface)
-                .debug_selector(|| "vault-search-panel".into())
-                .child(header_controls)
-                .child(small_label(
-                    summary,
-                    if results.error.is_some() {
-                        colors.danger
-                    } else {
-                        colors.fg_muted
-                    },
-                ))
-                .child(list)
-                .into_any_element();
-        }
-
-        let panel = toolbar_panel(cx)
-            .w(px(620.))
-            .max_w(gpui::relative(0.92))
+        let panel = if sheet {
+            column().flex_1().min_h_0().p_3().bg(colors.surface)
+        } else {
+            toolbar_panel(cx).w_full().max_w(px(620.)).occlude()
+        };
+        let summary = if results.error.is_some() {
+            panel_message("vault-search-error", small_label(summary, colors.danger))
+                .into_any_element()
+        } else {
+            small_label(summary, colors.fg_muted).into_any_element()
+        };
+        let panel = panel
             .gap_3()
             .debug_selector(|| "vault-search-panel".into())
             .child(header_controls)
-            .child(small_label(
-                summary,
-                if results.error.is_some() {
-                    colors.danger
-                } else {
-                    colors.fg_muted
-                },
-            ))
+            .child(summary)
             .child(list);
-
-        div()
-            .absolute()
-            .inset_0()
-            .child(toolbar_panel_overlay().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _, window, cx| {
-                    view.close_form(window, cx);
-                }),
-            ))
-            .child(
-                div()
-                    .w_full()
-                    .pt(px(super::view::TOOLBAR_HEIGHT))
-                    .child(
-                        FocusScope::new(&self.focus)
-                            .child(self.grow_from_toolbar(panel, cx)),
-                    ),
-            )
-            .into_any_element()
+        if sheet {
+            panel.into_any_element()
+        } else {
+            self.toolbar_dialog(panel, Some(FocusScope::new(&self.focus)), cx)
+                .into_any_element()
+        }
     }
 }
 

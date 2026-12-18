@@ -65,7 +65,11 @@ impl Workspace {
             || self
                 .visible_panes()
                 .iter()
-                .any(|pane| pane.panel == Some(super::documents::SidePanel::Connections));
+                .any(|pane| {
+                    pane.panel
+                        .as_ref()
+                        .is_some_and(super::documents::SidePanel::is_right_panel)
+                });
         self.tools.amount = self
             .tools
             .reveal

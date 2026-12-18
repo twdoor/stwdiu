@@ -8,12 +8,53 @@ on:
 permissions:
   contents: read
 
+env:
+  RELEASE_ASSETS: >-
+    Stwdiu-x86_64.AppImage Stwdiu-aarch64.AppImage
+    Stwdiu-Windows-x64.zip Stwdiu-Windows-ARM64.zip
+    Stwdiu-Android-arm64-v8a.apk
+
 jobs:
+  prepare:
+    name: Check release version and previous builds
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      source_run: ${{ steps.lookup.outputs.source_run }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check the tag before building or reusing packages
+        id: version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Release tag must match v$version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Test release build selection
+        run: bash scripts/test-release-build.sh
+      - name: Look for a verified build of this commit on main
+        id: lookup
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/find-release-build.sh
+
   linux:
-    name: Linux ${{ matrix.arch }}
+    needs: prepare
+    if: needs.prepare.outputs.source_run == ''
+    name: Linux ${{ matrix.arch }} ${{ matrix.task }}
     strategy:
       fail-fast: false
       matrix:
+        arch: [x86_64, aarch64]
+        task: [test, release]
         include:
           - arch: x86_64
             runner: ubuntu-24.04
@@ -26,6 +67,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       ARCH: ${{ matrix.arch }}
+      RUSTUP_TOOLCHAIN: '1.95'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -36,19 +78,28 @@ jobs:
           sudo apt-get install -y desktop-file-utils file patchelf \
             libfontconfig1-dev libfreetype-dev libwayland-dev libxcb1-dev \
             libxkbcommon-dev libxkbcommon-x11-dev
-          rustup toolchain install 1.95 --profile minimal
-      - name: Build and test Stwdiu
-        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           test "$(uname -m)" = "$ARCH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.arch }}-${{ matrix.task }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test Stwdiu and installer
+        if: matrix.task == 'test'
+        run: |
           sh scripts/test-installer.sh
           # GPUI records workspace test selectors in debug builds.
-          cargo +1.95 test --locked --features x11
-          cargo +1.95 build --locked --release --features x11
-          version=$(target/release/stwdiu --version)
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            test "$GITHUB_REF_NAME" = "v${version#stwdiu }"
-          fi
+          cargo test --locked --features x11
+      - name: Build Stwdiu
+        if: matrix.task == 'release'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          cargo build --locked --release --features x11
+          test "$(target/release/stwdiu --version)" = "stwdiu $VERSION"
       - name: Package AppImage
+        if: matrix.task == 'release'
         run: |
           tools=$RUNNER_TEMP/stwdiu-packaging
           mkdir -p "$tools"
@@ -63,6 +114,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           sh scripts/build-appimage.sh target/release/stwdiu "$tools/appimagetool" "$tools/runtime" dist
       - name: Verify packaged CLI and desktop integration
+        if: matrix.task == 'release'
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
@@ -80,16 +132,21 @@ jobs:
           cmp stwdiu_colored.svg "$XDG_DATA_HOME/icons/hicolor/scalable/apps/org.twdoor.twome.svg"
           (cd dist && sha256sum --check SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.task == 'release'
         with:
           path: dist/Stwdiu-${{ matrix.arch }}.AppImage
           archive: false
           if-no-files-found: error
 
   windows:
-    name: Windows ${{ matrix.arch }}
+    needs: prepare
+    if: needs.prepare.outputs.source_run == ''
+    name: Windows ${{ matrix.arch }} ${{ matrix.task }}
     strategy:
       fail-fast: false
       matrix:
+        arch: [x64, ARM64]
+        task: [test, release]
         include:
           - arch: x64
             runner: windows-2025
@@ -100,17 +157,28 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       TARGET: ${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: 1.95-${{ matrix.target }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Build and test Stwdiu
+      - name: Install Rust
+        shell: pwsh
+        run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.arch }}-${{ matrix.task }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test Stwdiu
+        if: matrix.task == 'test'
+        shell: pwsh
+        run: cargo test --locked
+      - name: Build Stwdiu
+        if: matrix.task == 'release'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $toolchain = "1.95-$env:TARGET"
-          rustup toolchain install $toolchain --profile minimal
-          cargo "+$toolchain" test --locked
           # GPUI compiles DirectX shaders at build time for release builds.
           $sdk = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
           $fxc = Get-ChildItem "$sdk\*\${{ matrix.arch }}\fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
@@ -121,34 +189,49 @@ jobs:
           if (!$fxc) { throw "Windows SDK shader compiler (fxc.exe) missing" }
           $env:GPUI_FXC_PATH = $fxc.FullName
           $env:RUSTFLAGS = "-C target-feature=+crt-static"
-          cargo "+$toolchain" build --release --locked --target $env:TARGET
+          cargo build --release --locked --target $env:TARGET
       - name: Package and verify portable ZIP
+        if: matrix.task == 'release'
         shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          ./scripts/build-windows.ps1 -Binary "target/$env:TARGET/release/stwdiu.exe" -Arch "${{ matrix.arch }}"
+          $binary = "target/$env:TARGET/release/stwdiu.exe"
+          if ((Get-Item $binary).VersionInfo.ProductVersion -cne $env:VERSION) { throw "Stwdiu version mismatch" }
+          ./scripts/build-windows.ps1 -Binary $binary -Arch "${{ matrix.arch }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.task == 'release'
         with:
           path: dist/Stwdiu-Windows-${{ matrix.arch }}.zip
           archive: false
           if-no-files-found: error
 
   android:
+    needs: prepare
+    if: needs.prepare.outputs.source_run == ''
     name: Android arm64-v8a
     runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: '1.95'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target/android/cargo
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Android build dependencies
         run: |
-          rustup toolchain install 1.95 --profile minimal --target aarch64-linux-android
-          cargo +1.95 install cargo-ndk --locked
+          cargo install cargo-ndk --locked
           sdkmanager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses > /dev/null || true
           "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
       - name: Build Android APK
         env:
-          RUSTUP_TOOLCHAIN: '1.95'
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           TWOME_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -164,6 +247,9 @@ jobs:
             exit 1
           fi
           bash scripts/build-android.sh arm64-v8a
+          if [ -n "${TWOME_KEYSTORE:-}" ]; then
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify dist/Stwdiu-Android-arm64-v8a.apk
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: dist/Stwdiu-Android-arm64-v8a*.apk
@@ -171,10 +257,18 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [linux, windows, android]
+    needs: [prepare, linux, windows, android]
+    # A verified previous run deliberately skips all three build jobs.
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.prepare.result == 'success' &&
+      ((needs.prepare.outputs.source_run != '' &&
+        needs.linux.result == 'skipped' && needs.windows.result == 'skipped' && needs.android.result == 'skipped') ||
+       (needs.prepare.outputs.source_run == '' &&
+        needs.linux.result == 'success' && needs.windows.result == 'success' && needs.android.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -182,6 +276,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.prepare.outputs.source_run || github.run_id }}
           pattern: Stwdiu-*
           path: dist
           merge-multiple: true
@@ -194,7 +290,8 @@ jobs:
           for arch in x86_64 aarch64; do
             cp "dist/Stwdiu-$arch.AppImage" "dist/Twome-$arch.AppImage"
           done
-          assets=(Twome-x86_64.AppImage Twome-aarch64.AppImage Stwdiu-x86_64.AppImage Stwdiu-aarch64.AppImage Stwdiu-Windows-x64.zip Stwdiu-Windows-ARM64.zip Stwdiu-Android-arm64-v8a.apk)
+          read -ra assets <<< "$RELEASE_ASSETS"
+          assets+=(Twome-x86_64.AppImage Twome-aarch64.AppImage)
           (cd dist && sha256sum "${assets[@]}" > SHA256SUMS && sha256sum --check SHA256SUMS)
           flags=()
           releases="https://github.com/$GITHUB_REPOSITORY/releases"

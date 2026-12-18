@@ -10,7 +10,7 @@ use flate2::{Compression, Crc, write::DeflateEncoder};
 
 use super::{
     fonts::{FontRole, ResolvedFontFamily},
-    model::{Block, ExportDocument, InlineSpan},
+    model::{Block, ExportDocument, ExportSection, InlineSpan},
     templates::{ExportTemplate, FootnoteStyle, HeadingNumbering},
 };
 
@@ -183,23 +183,34 @@ pub fn render_epub(
             ));
         }
         if section.part_heading {
+            let lvl = section.level.clamp(1, 6);
+            let prefix = template
+                .number_headings
+                .format_prefix(&mut heading_counters, lvl);
             body.push_str(&format!(
-                "<h1 class=\"part-title\">{}</h1>\n",
+                "<h{lvl} class=\"part-title\">{}{}</h{lvl}>\n",
+                xml_escape(&prefix),
                 xml_escape(&sec_label)
             ));
         } else if let Some(title) = &section.title {
-            let prefix = next_heading_prefix(template.number_headings, &mut heading_counters, 1);
+            let lvl = section.level.clamp(1, 6);
+            let prefix = template
+                .number_headings
+                .format_prefix(&mut heading_counters, lvl);
             body.push_str(&format!(
-                "<h1 class=\"chapter-title\">{}{}</h1>\n",
+                "<h{lvl} class=\"chapter-title\">{}{}</h{lvl}>\n",
                 xml_escape(&prefix),
                 xml_escape(title)
             ));
         }
 
         let mut after_break = true;
+        let min_block_level = section.min_block_heading_level().unwrap_or(1);
         for block in &section.blocks {
             render_block_xhtml(
                 block,
+                section,
+                min_block_level,
                 template,
                 &mut heading_counters,
                 has_notes,
@@ -331,7 +342,7 @@ fn build_epub_css(font_css: &str, font_family: &str, template: &ExportTemplate) 
     let indent_em = (template.paragraph_indent / template.font_size.max(1.0)).max(0.0);
     let space_em = (template.paragraph_spacing / template.font_size.max(1.0)).max(0.0);
     let ieee_heading = if template.number_headings == HeadingNumbering::Ieee {
-        "h1, h2 { text-align: center; text-transform: uppercase; font-size: 1.05em; }\nh3 { font-style: italic; font-weight: normal; font-size: 1em; }\n"
+        "h1:not(.doc-title) { text-align: center; text-transform: uppercase; font-size: 1.05em; }\nh2, h3, h4, h5, h6 { text-align: left; font-style: italic; font-weight: normal; font-size: 1em; }\n"
     } else {
         "h1 { font-size: 1.55em; margin: 1.4em 0 0.7em; }\nh2 { font-size: 1.25em; margin: 1.2em 0 0.5em; }\nh3 { font-size: 1.1em; margin: 1em 0 0.4em; }\n"
     };
@@ -387,6 +398,8 @@ fn wrap_xhtml(title: &str, lang: &str, body: &str) -> String {
 
 fn render_block_xhtml(
     block: &Block,
+    section: &ExportSection,
+    min_block_level: u8,
     template: &ExportTemplate,
     counters: &mut [usize; 6],
     has_notes: bool,
@@ -396,8 +409,8 @@ fn render_block_xhtml(
 ) {
     match block {
         Block::Heading { level, spans } => {
-            let lvl = (*level).clamp(1, 6);
-            let prefix = next_heading_prefix(template.number_headings, counters, lvl);
+            let lvl = section.structural_block_level(*level, min_block_level);
+            let prefix = template.number_headings.format_prefix(counters, lvl);
             out.push_str(&format!("<h{lvl}>{}", xml_escape(&prefix)));
             render_inlines_xhtml(spans, template, has_notes, out);
             out.push_str(&format!("</h{lvl}>\n"));
@@ -417,7 +430,17 @@ fn render_block_xhtml(
             out.push_str("<blockquote>\n");
             let mut inner = true;
             for child in children {
-                render_block_xhtml(child, template, counters, has_notes, &mut inner, register_image, out);
+                render_block_xhtml(
+                    child,
+                    section,
+                    min_block_level,
+                    template,
+                    counters,
+                    has_notes,
+                    &mut inner,
+                    register_image,
+                    out,
+                );
             }
             out.push_str("</blockquote>\n");
             *after_break = true;
@@ -432,7 +455,17 @@ fn render_block_xhtml(
                 out.push_str("<li>");
                 let mut inner = true;
                 for child in item {
-                    render_block_xhtml(child, template, counters, has_notes, &mut inner, register_image, out);
+                    render_block_xhtml(
+                        child,
+                        section,
+                        min_block_level,
+                        template,
+                        counters,
+                        has_notes,
+                        &mut inner,
+                        register_image,
+                        out,
+                    );
                 }
                 out.push_str("</li>\n");
             }
@@ -536,71 +569,6 @@ fn render_inlines_xhtml(
             }
         }
     }
-}
-
-fn next_heading_prefix(mode: HeadingNumbering, counters: &mut [usize; 6], level: u8) -> String {
-    let idx = usize::from(level.clamp(1, 6)) - 1;
-    match mode {
-        HeadingNumbering::None => String::new(),
-        HeadingNumbering::Decimal => {
-            counters[idx] += 1;
-            for c in &mut counters[idx + 1..] {
-                *c = 0;
-            }
-            let parts: Vec<String> = counters[..=idx]
-                .iter()
-                .map(|c| c.max(&1).to_string())
-                .collect();
-            format!("{}. ", parts.join("."))
-        }
-        HeadingNumbering::Ieee => match level {
-            1 | 2 => {
-                counters[0] += 1;
-                for c in &mut counters[1..] {
-                    *c = 0;
-                }
-                format!("{}. ", to_roman(counters[0]))
-            }
-            3 => {
-                counters[1] += 1;
-                for c in &mut counters[2..] {
-                    *c = 0;
-                }
-                let ch = (b'A' + ((counters[1] - 1) % 26) as u8) as char;
-                format!("{ch}. ")
-            }
-            _ => {
-                counters[2] += 1;
-                format!("{}) ", counters[2])
-            }
-        },
-    }
-}
-
-fn to_roman(mut n: usize) -> String {
-    let table = [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut out = String::new();
-    for (val, sym) in table {
-        while n >= val {
-            out.push_str(sym);
-            n -= val;
-        }
-    }
-    out
 }
 
 fn image_ext_mime(path: &Path) -> (&'static str, &'static str) {

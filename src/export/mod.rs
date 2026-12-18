@@ -12,8 +12,11 @@ pub use fonts::{FontCatalog, FontRole, ResolvedFontFamily};
 pub use layout::{LayoutDocument, layout_document};
 pub use model::{ExportDocument, assemble_document};
 pub use templates::{
-    ExportTemplate, FootnoteStyle, export_templates_dir, load_export_templates,
+    ExportTemplate, FootnoteStyle, PageSize, export_templates_dir,
+    load_export_templates_with_plugins,
 };
+#[cfg(test)]
+pub use templates::load_export_templates;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExportFormat {
@@ -194,5 +197,120 @@ number_headings = "decimal"
         assert_eq!(thesis.name, "University Thesis");
         assert_eq!(thesis.number_headings, HeadingNumbering::Decimal);
         assert!(thesis.extra_css.as_deref().unwrap().contains("letter-spacing"));
+    }
+
+    #[test]
+    fn manuscript_outline_hierarchy_numbers_ieee_decimal_and_markdown_by_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(dir.path()).unwrap();
+
+        let book = vault.create(Kind::Manuscript, "Script").unwrap();
+        let plan = vault.create(Kind::Outline, "Outline").unwrap();
+        let boar = vault.create(Kind::Text, "Boar Hunt").unwrap();
+        let road = vault.create(Kind::Text, "On the road").unwrap();
+        let gate = vault.create(Kind::Text, "Gatehouse").unwrap();
+
+        vault
+            .save_editor_text(
+                &boar,
+                "Through a dark forest.\n\n## The Clearing\n\nMorning mist rises.\n".into(),
+            )
+            .unwrap();
+        vault
+            .save_editor_text(&road, "The sun begins to set.\n".into())
+            .unwrap();
+        vault
+            .save_editor_text(&gate, "Guards watch the road.\n".into())
+            .unwrap();
+
+        let outline_src = "\
+- Wondering Arc
+  - Boar Hunt [[Boar Hunt]]
+  - On the road [[On the road]]
+- Capital Arc
+  - Arrival Arc
+    - Gatehouse [[Gatehouse]]
+";
+        vault.save(&plan, outline_src.into()).unwrap();
+        vault.attach(&book, &plan).unwrap();
+        vault.import_outline_chapters(&book).unwrap();
+
+        let doc = assemble_document(
+            &vault,
+            &book,
+            &HashMap::new(),
+            String::new(),
+            String::new(),
+            None,
+        );
+
+        let levels: Vec<(&str, bool, u8)> = doc
+            .sections
+            .iter()
+            .map(|s| (s.title.as_deref().unwrap_or(""), s.part_heading, s.level))
+            .collect();
+        assert_eq!(
+            levels,
+            vec![
+                ("Wondering Arc", true, 1),
+                ("Boar Hunt", false, 2),
+                ("On the road", false, 2),
+                ("Capital Arc", true, 1),
+                ("Arrival Arc", true, 2),
+                ("Gatehouse", false, 3),
+            ]
+        );
+
+        let (templates, _) = load_export_templates(config.path());
+        let ieee = templates.iter().find(|t| t.id == "ieee").unwrap();
+        let catalog = FontCatalog::load(config.path());
+        let fonts = catalog.resolve("");
+
+        // IEEE: I. WONDERING ARC -> A. Boar Hunt -> 1) The Clearing -> B. On the road ->
+        // II. CAPITAL ARC -> A. Arrival Arc -> 1) Gatehouse.
+        let ieee_layout = layout_document(&doc, ieee, &fonts);
+        let ieee_lines: Vec<String> = ieee_layout
+            .pages
+            .iter()
+            .flat_map(|p| &p.lines)
+            .map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+            .collect();
+        assert!(ieee_lines.iter().any(|l| l.contains("I. WONDERING ARC")), "{ieee_lines:?}");
+        assert!(ieee_lines.iter().any(|l| l.contains("A. Boar Hunt")), "{ieee_lines:?}");
+        assert!(ieee_lines.iter().any(|l| l.contains("1) The Clearing")), "{ieee_lines:?}");
+        assert!(ieee_lines.iter().any(|l| l.contains("B. On the road")), "{ieee_lines:?}");
+        assert!(ieee_lines.iter().any(|l| l.contains("II. CAPITAL ARC")), "{ieee_lines:?}");
+        assert!(ieee_lines.iter().any(|l| l.contains("A. Arrival Arc")), "{ieee_lines:?}");
+        assert!(ieee_lines.iter().any(|l| l.contains("1) Gatehouse")), "{ieee_lines:?}");
+
+        // Decimal: 1. Wondering Arc -> 1.1. Boar Hunt -> 1.1.1. The Clearing -> 1.2. On the road ->
+        // 2. Capital Arc -> 2.1. Arrival Arc -> 2.1.1. Gatehouse.
+        let mut decimal = ieee.clone();
+        decimal.number_headings = HeadingNumbering::Decimal;
+        let dec_layout = layout_document(&doc, &decimal, &fonts);
+        let dec_lines: Vec<String> = dec_layout
+            .pages
+            .iter()
+            .flat_map(|p| &p.lines)
+            .map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+            .collect();
+        assert!(dec_lines.iter().any(|l| l.contains("1. Wondering Arc")), "{dec_lines:?}");
+        assert!(dec_lines.iter().any(|l| l.contains("1.1. Boar Hunt")), "{dec_lines:?}");
+        assert!(dec_lines.iter().any(|l| l.contains("1.1.1. The Clearing")), "{dec_lines:?}");
+        assert!(dec_lines.iter().any(|l| l.contains("1.2. On the road")), "{dec_lines:?}");
+        assert!(dec_lines.iter().any(|l| l.contains("2. Capital Arc")), "{dec_lines:?}");
+        assert!(dec_lines.iter().any(|l| l.contains("2.1. Arrival Arc")), "{dec_lines:?}");
+        assert!(dec_lines.iter().any(|l| l.contains("2.1.1. Gatehouse")), "{dec_lines:?}");
+
+        // Compiled Markdown reflects full section nesting too.
+        let md = String::from_utf8(
+            export_bytes(ExportFormat::Markdown, &doc, ieee, &fonts, "en_US").unwrap(),
+        )
+        .unwrap();
+        assert!(md.contains("## Wondering Arc\n\n### Boar Hunt"), "{md}");
+        assert!(md.contains("#### The Clearing"), "{md}");
+        assert!(md.contains("### On the road"), "{md}");
+        assert!(md.contains("## Capital Arc\n\n### Arrival Arc\n\n#### Gatehouse"), "{md}");
     }
 }

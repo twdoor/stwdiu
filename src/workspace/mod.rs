@@ -25,7 +25,9 @@ mod mobile;
 mod outline_view;
 mod pairs;
 mod platform;
+mod plugin_ui;
 mod references;
+mod responsive;
 mod search;
 mod settings;
 mod settings_picker;
@@ -107,6 +109,7 @@ enum Form {
     WikiTags,
     WikiAlias(Option<usize>),
     WikiFact(Option<usize>),
+    TemplateField(usize),
     CategoryDescription,
     CategoryFact,
     OutlineTitle(usize),
@@ -195,6 +198,7 @@ impl Form {
             Self::WikiTags
                 | Self::WikiAlias(_)
                 | Self::WikiFact(_)
+                | Self::TemplateField(_)
                 | Self::CategoryDescription
                 | Self::CategoryFact
         )
@@ -208,6 +212,10 @@ enum Page {
     Document(PathBuf),
     Wiki(PathBuf),
     Export(PathBuf),
+    PluginView {
+        plugin_id: String,
+        view_id: String,
+    },
 }
 
 struct LinkHover {
@@ -258,6 +266,7 @@ struct Pane {
     link_hover: Option<LinkHover>,
     hover_close: Option<Task<()>>,
     export: Option<export_view::ExportState>,
+    template_toggled: HashSet<String>,
 }
 
 impl Pane {
@@ -304,6 +313,15 @@ pub(super) struct ChapterDropPreview {
     pub title: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DictionaryTarget {
+    GlobalPrimary,
+    VaultPrimary,
+    GlobalExtra,
+    VaultExtra,
+    InstallOnly,
+}
+
 pub struct Workspace {
     mobile: Option<mobile::Mobile>,
     config_dir: PathBuf,
@@ -317,8 +335,23 @@ pub struct Workspace {
     binding_error: Option<String>,
     settings_tab: settings::Tab,
     shortcuts: shortcuts::ShortcutSettings,
+    plugins: crate::plugins::PluginRegistry,
     templates: TemplateRegistry,
     template_error: Option<String>,
+    plugin_inputs: BTreeMap<String, Entity<TextInput>>,
+    plugin_input_subs: BTreeMap<String, Subscription>,
+    plugin_block_cache:
+        std::cell::RefCell<BTreeMap<(String, String), (Rc<()>, Result<crate::plugins::ui::UiNode, String>)>>,
+    plugin_diagnostics: Vec<crate::plugins::runtime::PluginDiagnostic>,
+    plugin_settings_expanded: HashSet<String>,
+    plugin_setting_inputs: BTreeMap<(String, String), Entity<TextInput>>,
+    official_plugins_enabled: bool,
+    plugin_catalog: Option<crate::plugins::catalog::PluginCatalog>,
+    plugin_catalog_loading: bool,
+    plugin_catalog_error: Option<String>,
+    plugin_installing: Option<String>,
+    _plugin_catalog_task: Option<Task<()>>,
+    _plugin_install_task: Option<Task<()>>,
     vault: Option<Vault>,
     session: Session,
     device_id: Option<String>,
@@ -334,6 +367,8 @@ pub struct Workspace {
     split_fraction: f32,
     split_resize: Option<(gpui::Pixels, f32)>,
     status: Option<String>,
+    notice: Option<String>,
+    _notice_timer: Option<Task<()>>,
     form_error: Option<String>,
     autosave: Option<Task<()>>,
     _theme_watch: Task<()>,
@@ -342,9 +377,9 @@ pub struct Workspace {
     font_choices: Vec<ely_core::forms::Choice>,
     dictionaries: Vec<crate::spellcheck::DictionaryInfo>,
     spellchecker: Option<Rc<crate::spellcheck::Spellchecker>>,
-    spellcheck_loaded_lang: Option<String>,
+    spellcheck_loaded_langs: Vec<String>,
     spellcheck_wiki_rev: Option<Rc<()>>,
-    vault_spellcheck_language: Option<String>,
+    vault_spellcheck: crate::spellcheck::VaultSpellConfig,
     spellcheck_downloading: Option<String>,
     spellcheck_download_error: Option<String>,
     _spellcheck_task: Task<()>,
@@ -407,7 +442,6 @@ impl Workspace {
             Err(error) => (Appearance::defaults(), Some(format!("{error:#}"))),
         };
         appearance.apply(None, cx);
-        let (templates, template_error) = load_templates(&config_dir);
 
         let session = Session::load(&config_dir);
         let library_read_ok = session.is_ok();
@@ -432,6 +466,12 @@ impl Workspace {
                 None
             }
         });
+        let plugins = crate::plugins::PluginRegistry::load(
+            &config_dir,
+            vault.as_ref().map(|v| v.root.as_path()),
+        );
+        let templates = plugins.template_registry();
+        let template_error = plugins.error_summary();
         let mut save_library = vault.is_some();
         if let Some(device) = &device_id {
             for history in &mut session.vaults {
@@ -552,14 +592,20 @@ impl Workspace {
             }
         });
 
-        let vault_spellcheck_language = vault
+        let vault_spellcheck = vault
             .as_ref()
-            .and_then(|v| crate::spellcheck::load_vault_language(&v.root));
+            .map(|v| crate::spellcheck::load_vault_spell_config(&v.root))
+            .unwrap_or_default();
         let spell_config_dir = config_dir.clone();
         let spell_enabled = appearance.layout.spellcheck;
-        let spell_pref = vault_spellcheck_language
+        let spell_pref = vault_spellcheck
+            .language
             .clone()
             .unwrap_or_else(|| appearance.layout.spellcheck_language.clone());
+        let mut combined_extras = appearance.layout.spellcheck_extra_languages.clone();
+        combined_extras.extend(vault_spellcheck.extra_languages.iter().cloned());
+        let spell_extras =
+            crate::spellcheck::normalize_extra_languages(Some(&spell_pref), &combined_extras);
         let spell_initial_vault = vault.as_ref().map(|v| {
             let (wiki_words, wiki_cased) = crate::spellcheck::extract_wiki_terms(v);
             (v.root.clone(), wiki_words, wiki_cased)
@@ -573,10 +619,12 @@ impl Workspace {
                         .map(|(root, _, _)| root.as_path());
                     let dicts =
                         crate::spellcheck::discover_dictionaries(&spell_config_dir, vault_root);
-                    let loaded = if spell_enabled
-                        && let Some(info) =
-                            crate::spellcheck::select_dictionary(&dicts, &spell_pref)
-                    {
+                    let selected = crate::spellcheck::select_dictionaries(
+                        &dicts,
+                        &spell_pref,
+                        &spell_extras,
+                    );
+                    let loaded = if spell_enabled && !selected.is_empty() {
                         let personal = crate::spellcheck::load_word_list(
                             &crate::spellcheck::personal_dictionary_path(&spell_config_dir),
                         );
@@ -589,8 +637,8 @@ impl Workspace {
                             } else {
                                 (Default::default(), Default::default(), Vec::new())
                             };
-                        crate::spellcheck::Spellchecker::load(
-                            info,
+                        crate::spellcheck::Spellchecker::load_many(
+                            &selected,
                             personal,
                             vault_custom,
                             wiki_words,
@@ -607,7 +655,7 @@ impl Workspace {
                 let (dicts, loaded) = discovered;
                 view.dictionaries = dicts;
                 if let Some(checker) = loaded {
-                    view.spellcheck_loaded_lang = Some(checker.language.clone());
+                    view.spellcheck_loaded_langs = checker.languages.clone();
                     view.spellchecker = Some(Rc::new(checker));
                     view.spellcheck_wiki_rev =
                         view.vault.as_ref().map(|v| v.reference_revision.clone());
@@ -624,6 +672,7 @@ impl Workspace {
         let panel_frames = std::array::from_fn(|_| cx.new(|_| manuscript_panel::PanelFrame));
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let updates = update_settings::Updates::new(&config_dir);
+        let official_plugins_enabled = config::official_plugin_registry(&config_dir);
         let fonts = cx.text_system().all_font_names();
         let interface_font = [
             "Inter",
@@ -648,8 +697,22 @@ impl Workspace {
             binding_error,
             settings_tab: Default::default(),
             shortcuts: Default::default(),
+            plugins,
             templates,
             template_error,
+            plugin_inputs: BTreeMap::new(),
+            plugin_input_subs: BTreeMap::new(),
+            plugin_block_cache: Default::default(),
+            plugin_diagnostics: Vec::new(),
+            plugin_settings_expanded: HashSet::new(),
+            plugin_setting_inputs: BTreeMap::new(),
+            official_plugins_enabled,
+            plugin_catalog: None,
+            plugin_catalog_loading: false,
+            plugin_catalog_error: None,
+            plugin_installing: None,
+            _plugin_catalog_task: None,
+            _plugin_install_task: None,
             vault,
             session,
             device_id,
@@ -664,6 +727,8 @@ impl Workspace {
             split_fraction: 0.5,
             split_resize: None,
             status,
+            notice: None,
+            _notice_timer: None,
             form_error: None,
             autosave: None,
             _theme_watch: theme_watch,
@@ -672,9 +737,9 @@ impl Workspace {
             font_choices: Vec::new(),
             dictionaries: Vec::new(),
             spellchecker: None,
-            spellcheck_loaded_lang: None,
+            spellcheck_loaded_langs: Vec::new(),
             spellcheck_wiki_rev: None,
-            vault_spellcheck_language,
+            vault_spellcheck,
             spellcheck_downloading: None,
             spellcheck_download_error: None,
             _spellcheck_task: spellcheck_task,
@@ -717,7 +782,9 @@ impl Workspace {
                     let spell_changed = appearance.layout.spellcheck
                         != self.appearance.layout.spellcheck
                         || appearance.layout.spellcheck_language
-                            != self.appearance.layout.spellcheck_language;
+                            != self.appearance.layout.spellcheck_language
+                        || appearance.layout.spellcheck_extra_languages
+                            != self.appearance.layout.spellcheck_extra_languages;
                     let typewriter_changed =
                         appearance.layout.typewriter_mode != self.appearance.layout.typewriter_mode;
                     appearance.apply(Some(&self.appearance), cx);
@@ -763,9 +830,27 @@ impl Workspace {
     }
 
     pub(super) fn effective_spellcheck_language(&self) -> &str {
-        self.vault_spellcheck_language
+        self.vault_spellcheck
+            .language
             .as_deref()
             .unwrap_or(&self.appearance.layout.spellcheck_language)
+    }
+
+    pub(super) fn effective_spellcheck_extra_languages(&self) -> Vec<String> {
+        let mut combined = self.appearance.layout.spellcheck_extra_languages.clone();
+        combined.extend(self.vault_spellcheck.extra_languages.iter().cloned());
+        crate::spellcheck::normalize_extra_languages(
+            Some(self.effective_spellcheck_language()),
+            &combined,
+        )
+    }
+
+    pub(super) fn spellcheck_language_label(&self, code: &str) -> String {
+        self.dictionaries
+            .iter()
+            .find(|dict| dict.code.eq_ignore_ascii_case(code))
+            .map(|dict| dict.label.clone())
+            .unwrap_or_else(|| crate::spellcheck::language_label(code))
     }
 
     pub(super) fn spellcheck_language_display(&self) -> String {
@@ -778,41 +863,50 @@ impl Workspace {
                 "Auto".to_owned()
             }
         } else {
-            self.dictionaries
-                .iter()
-                .find(|dict| dict.code.eq_ignore_ascii_case(pref))
-                .map(|dict| dict.label.clone())
-                .unwrap_or_else(|| crate::spellcheck::language_label(pref))
+            self.spellcheck_language_label(pref)
         }
     }
 
     pub(super) fn vault_spellcheck_language_display(&self) -> String {
-        match &self.vault_spellcheck_language {
-            Some(code) => self
-                .dictionaries
-                .iter()
-                .find(|dict| dict.code.eq_ignore_ascii_case(code))
-                .map(|dict| dict.label.clone())
-                .unwrap_or_else(|| crate::spellcheck::language_label(code)),
+        match &self.vault_spellcheck.language {
+            Some(code) => self.spellcheck_language_label(code),
             None => format!("Use default ({})", self.spellcheck_language_display()),
         }
     }
 
+    pub(super) fn missing_spellcheck_downloads(
+        &self,
+    ) -> Vec<&'static crate::spellcheck::DownloadableDictionary> {
+        let mut missing: Vec<&'static crate::spellcheck::DownloadableDictionary> = Vec::new();
+        let primary = self.effective_spellcheck_language().to_owned();
+        let extras = self.effective_spellcheck_extra_languages();
+        for code in std::iter::once(primary).chain(extras) {
+            if code.is_empty() || code.eq_ignore_ascii_case("auto") {
+                continue;
+            }
+            let installed = self
+                .dictionaries
+                .iter()
+                .any(|dict| dict.code.eq_ignore_ascii_case(&code));
+            if installed {
+                continue;
+            }
+            if let Some(entry) = crate::spellcheck::downloadable_dictionary(&code)
+                && !missing
+                    .iter()
+                    .any(|existing| existing.code.eq_ignore_ascii_case(entry.code))
+            {
+                missing.push(entry);
+            }
+        }
+        missing
+    }
+
+    #[cfg(test)]
     pub(super) fn missing_spellcheck_download(
         &self,
     ) -> Option<&'static crate::spellcheck::DownloadableDictionary> {
-        let pref = self.effective_spellcheck_language();
-        if pref.is_empty() || pref.eq_ignore_ascii_case("auto") {
-            return None;
-        }
-        let installed = self
-            .dictionaries
-            .iter()
-            .any(|dict| dict.code.eq_ignore_ascii_case(pref));
-        if installed {
-            return None;
-        }
-        crate::spellcheck::downloadable_dictionary(pref)
+        self.missing_spellcheck_downloads().into_iter().next()
     }
 
     pub(super) fn set_vault_spellcheck_language(
@@ -827,9 +921,120 @@ impl Workspace {
             .map(str::trim)
             .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("default"))
             .map(ToOwned::to_owned);
-        match crate::spellcheck::save_vault_language(&root, normalized.as_deref()) {
+        let mut next = self.vault_spellcheck.clone();
+        next.language = normalized;
+        next.extra_languages = crate::spellcheck::normalize_extra_languages(
+            next.language.as_deref(),
+            &next.extra_languages,
+        );
+        match crate::spellcheck::save_vault_spell_config(&root, &next) {
             Ok(()) => {
-                self.vault_spellcheck_language = normalized;
+                self.vault_spellcheck = next;
+                self.reload_spellchecker(cx);
+                cx.notify();
+            }
+            Err(error) => self.set_status(error, cx),
+        }
+    }
+
+    pub(super) fn add_global_spellcheck_language(
+        &mut self,
+        code: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(code) = crate::spellcheck::normalize_language_code(code) else {
+            return;
+        };
+        let mut next = self.appearance.layout.spellcheck_extra_languages.clone();
+        next.push(code);
+        let primary = Some(self.appearance.layout.spellcheck_language.as_str());
+        let cleaned = crate::spellcheck::normalize_extra_languages(primary, &next);
+        if cleaned == self.appearance.layout.spellcheck_extra_languages {
+            return;
+        }
+        match config::write_spellcheck_extra_languages(&self.config_dir, &cleaned) {
+            Ok(appearance) => {
+                self.form_error = None;
+                self.update_theme(Ok(appearance), cx);
+                cx.notify();
+            }
+            Err(error) => self.set_status(error, cx),
+        }
+    }
+
+    pub(super) fn remove_global_spellcheck_language(
+        &mut self,
+        code: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let next: Vec<String> = self
+            .appearance
+            .layout
+            .spellcheck_extra_languages
+            .iter()
+            .filter(|lang| !lang.eq_ignore_ascii_case(code))
+            .cloned()
+            .collect();
+        if next == self.appearance.layout.spellcheck_extra_languages {
+            return;
+        }
+        match config::write_spellcheck_extra_languages(&self.config_dir, &next) {
+            Ok(appearance) => {
+                self.form_error = None;
+                self.update_theme(Ok(appearance), cx);
+                cx.notify();
+            }
+            Err(error) => self.set_status(error, cx),
+        }
+    }
+
+    pub(super) fn add_vault_spellcheck_language(
+        &mut self,
+        code: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.vault.as_ref().map(|v| v.root.clone()) else {
+            return;
+        };
+        let Some(code) = crate::spellcheck::normalize_language_code(code) else {
+            return;
+        };
+        let mut next = self.vault_spellcheck.clone();
+        next.extra_languages.push(code);
+        next.extra_languages = crate::spellcheck::normalize_extra_languages(
+            next.language.as_deref(),
+            &next.extra_languages,
+        );
+        if next == self.vault_spellcheck {
+            return;
+        }
+        match crate::spellcheck::save_vault_spell_config(&root, &next) {
+            Ok(()) => {
+                self.vault_spellcheck = next;
+                self.reload_spellchecker(cx);
+                cx.notify();
+            }
+            Err(error) => self.set_status(error, cx),
+        }
+    }
+
+    pub(super) fn remove_vault_spellcheck_language(
+        &mut self,
+        code: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.vault.as_ref().map(|v| v.root.clone()) else {
+            return;
+        };
+        let mut next = self.vault_spellcheck.clone();
+        next.extra_languages
+            .retain(|lang| !lang.eq_ignore_ascii_case(code));
+        if next == self.vault_spellcheck {
+            return;
+        }
+        match crate::spellcheck::save_vault_spell_config(&root, &next) {
+            Ok(()) => {
+                self.vault_spellcheck = next;
                 self.reload_spellchecker(cx);
                 cx.notify();
             }
@@ -840,7 +1045,7 @@ impl Workspace {
     pub(super) fn download_and_select_dictionary(
         &mut self,
         code: &str,
-        for_vault: bool,
+        target: DictionaryTarget,
         cx: &mut Context<Self>,
     ) {
         let Some(entry) = crate::spellcheck::downloadable_dictionary(code) else {
@@ -868,15 +1073,27 @@ impl Workspace {
                     Ok(dicts) => {
                         view.dictionaries = dicts;
                         view.spellcheck_download_error = None;
-                        view.spellcheck_loaded_lang = None;
-                        if for_vault {
-                            view.set_vault_spellcheck_language(Some(&code), cx);
-                        } else {
-                            view.save_preference(
-                                config::Preference::SpellcheckLanguage,
-                                &code,
-                                cx,
-                            );
+                        view.spellcheck_loaded_langs.clear();
+                        match target {
+                            DictionaryTarget::GlobalPrimary => {
+                                view.save_preference(
+                                    config::Preference::SpellcheckLanguage,
+                                    &code,
+                                    cx,
+                                );
+                            }
+                            DictionaryTarget::VaultPrimary => {
+                                view.set_vault_spellcheck_language(Some(&code), cx);
+                            }
+                            DictionaryTarget::GlobalExtra => {
+                                view.add_global_spellcheck_language(&code, cx);
+                            }
+                            DictionaryTarget::VaultExtra => {
+                                view.add_vault_spellcheck_language(&code, cx);
+                            }
+                            DictionaryTarget::InstallOnly => {
+                                view.reload_spellchecker(cx);
+                            }
                         }
                     }
                     Err(error) => {
@@ -924,12 +1141,13 @@ impl Workspace {
             return;
         }
         let pref = self.effective_spellcheck_language().to_owned();
+        let extras = self.effective_spellcheck_extra_languages();
         let config_dir = self.config_dir.clone();
         let vault_data = self.vault.as_ref().map(|vault| {
             let (wiki_words, wiki_cased) = crate::spellcheck::extract_wiki_terms(vault);
             (vault.root.clone(), wiki_words, wiki_cased)
         });
-        let loaded_lang = self.spellcheck_loaded_lang.clone();
+        let loaded_langs = self.spellcheck_loaded_langs.clone();
         let has_checker = self.spellchecker.is_some();
         self._spellcheck_task = cx.spawn(async move |view, cx| {
             let result = cx
@@ -937,15 +1155,20 @@ impl Workspace {
                 .spawn(async move {
                     let vault_root = vault_data.as_ref().map(|(root, _, _)| root.as_path());
                     let dicts = crate::spellcheck::discover_dictionaries(&config_dir, vault_root);
-                    let selected = crate::spellcheck::select_dictionary(&dicts, &pref);
-                    if let Some(info) = selected
+                    let selected =
+                        crate::spellcheck::select_dictionaries(&dicts, &pref, &extras);
+                    let selected_codes: Vec<String> =
+                        selected.iter().map(|info| info.code.clone()).collect();
+                    if !selected.is_empty()
                         && has_checker
-                        && loaded_lang.as_deref() == Some(info.code.as_str())
-                        && vault_root.is_none_or(|root| !info.dic.starts_with(root))
+                        && loaded_langs == selected_codes
+                        && vault_root.is_none_or(|root| {
+                            selected.iter().all(|info| !info.dic.starts_with(root))
+                        })
                     {
                         return (dicts, None, true);
                     }
-                    let loaded = selected.and_then(|info| {
+                    let loaded = if !selected.is_empty() {
                         let personal = crate::spellcheck::load_word_list(
                             &crate::spellcheck::personal_dictionary_path(&config_dir),
                         );
@@ -958,15 +1181,17 @@ impl Workspace {
                             } else {
                                 (Default::default(), Default::default(), Vec::new())
                             };
-                        crate::spellcheck::Spellchecker::load(
-                            info,
+                        crate::spellcheck::Spellchecker::load_many(
+                            &selected,
                             personal,
                             vault_custom,
                             wiki_words,
                             wiki_cased,
                         )
                         .ok()
-                    });
+                    } else {
+                        None
+                    };
                     (dicts, loaded, false)
                 })
                 .await;
@@ -976,13 +1201,13 @@ impl Workspace {
                 if keep_existing {
                     view.sync_spellcheck_vault_words();
                 } else if let Some(checker) = loaded {
-                    view.spellcheck_loaded_lang = Some(checker.language.clone());
+                    view.spellcheck_loaded_langs = checker.languages.clone();
                     view.spellchecker = Some(Rc::new(checker));
                     view.spellcheck_wiki_rev =
                         view.vault.as_ref().map(|v| v.reference_revision.clone());
                     view.sync_spellcheck_vault_words();
                 } else {
-                    view.spellcheck_loaded_lang = None;
+                    view.spellcheck_loaded_langs.clear();
                     view.spellchecker = None;
                 }
                 cx.notify();
@@ -1152,6 +1377,21 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn set_notice(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.status = None;
+        self.notice = Some(message.into());
+        self._notice_timer = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(3))
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.notice = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn vault_home_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.flush(cx) {
             self.reset_vault_view(window, cx);
@@ -1165,9 +1405,10 @@ impl Workspace {
             }
             self.publish_mobile_history(None, cx);
             self.vault = None;
-            self.vault_spellcheck_language = None;
+            self.vault_spellcheck = Default::default();
             self.spellcheck_wiki_rev = None;
             self.reload_spellchecker(cx);
+            self.reload_plugins(cx);
             self.reset_vault_view(window, cx);
         }
     }
@@ -1208,10 +1449,11 @@ impl Workspace {
             self.save_vault_session();
         }
         self.status = skipped_files(&vault);
-        self.vault_spellcheck_language = crate::spellcheck::load_vault_language(&vault.root);
+        self.vault_spellcheck = crate::spellcheck::load_vault_spell_config(&vault.root);
         self.vault = Some(vault);
         self.spellcheck_wiki_rev = None;
         self.reload_spellchecker(cx);
+        self.reload_plugins(cx);
         self.reset_vault_view(window, cx);
         self.session
             .visit(self.vault.as_ref().unwrap().root.clone(), None);
@@ -1287,22 +1529,14 @@ impl Workspace {
         match Vault::open(&vault.root) {
             Ok(vault) => {
                 self.status = skipped_files(&vault);
-                self.vault_spellcheck_language =
-                    crate::spellcheck::load_vault_language(&vault.root);
+                self.vault_spellcheck = crate::spellcheck::load_vault_spell_config(&vault.root);
                 self.vault = Some(vault);
                 self.spellcheck_wiki_rev = None;
                 self.reload_spellchecker(cx);
                 self.refresh_vault_session();
                 let active = self.active;
                 self.close_form(window, cx);
-                // A closing creation panel can still hold an index into the old registry.
-                if self.closing_form.is_some_and(|exit| {
-                    matches!(exit.form, Form::New(TemplateKey::Local(_)))
-                }) {
-                    self.closing_form = None;
-                    self.creation_fields = CreationFields::default();
-                }
-                (self.templates, self.template_error) = load_templates(&self.config_dir);
+                self.reload_plugins(cx);
                 for slot in 0..self.panes.len() {
                     let previous = self.panes[slot].page.clone();
                     self.set_page(slot, previous, window, cx);
@@ -1577,6 +1811,12 @@ impl Workspace {
                 page = Page::Home;
                 (None, None)
             }
+            Page::PluginView { plugin_id, view_id }
+                if self.plugins.view_by_parts(plugin_id, view_id).is_none() =>
+            {
+                page = Page::Home;
+                (None, None)
+            }
             _ => (None, None),
         };
         let pane = &mut self.panes[slot];
@@ -1584,6 +1824,7 @@ impl Workspace {
         if changed_page {
             pane.markdown = Default::default();
             pane.export = None;
+            pane.template_toggled.clear();
         }
         pane.page = page;
         if changed_page && let Some(bar) = &mut self.find_bar && bar.slot == slot {
@@ -1627,11 +1868,24 @@ impl Workspace {
             }
             self.remember(Some(path.clone()));
             self.resume_document(slot, &path, window, cx);
+            self.run_plugin_hooks(
+                plugin_ui::PluginHookEvent::OnOpen,
+                slot,
+                &path,
+                Some(window),
+                cx,
+            );
         } else if let Some(path) = export_target {
             if cursor_changed {
                 self.save_session();
             }
             self.prepare_export_state(slot, path, window, cx);
+            window.focus(&self.focus, cx);
+        } else if let Page::PluginView { plugin_id, view_id } = self.panes[slot].page.clone() {
+            if cursor_changed {
+                self.save_session();
+            }
+            self.prepare_plugin_view_inputs(slot, &plugin_id, &view_id, window, cx);
             window.focus(&self.focus, cx);
         } else if cursor_changed {
             self.save_session();
@@ -1646,6 +1900,14 @@ impl Workspace {
         }
         if let Some((slot, Form::CategoryDescription)) = self.form {
             if !self.save_category_description(slot, cx) {
+                return false;
+            }
+            self.form = None;
+            return true;
+        }
+        if let Some((slot, Form::TemplateField(line_start))) = self.form {
+            let value = self.form_input.read(cx).text().to_owned();
+            if !self.save_template_field(slot, line_start, &value, cx) {
                 return false;
             }
             self.form = None;
@@ -1825,6 +2087,7 @@ impl Workspace {
             Form::WikiAlias(_) => "Alias",
             Form::WikiFact(None) => "Name: value",
             Form::WikiFact(Some(_)) => "Fact value",
+            Form::TemplateField(_) => "Field value",
             Form::CategoryDescription => "Category description",
             Form::CategoryFact => "Fact name",
             Form::OutlineNote(_) => "A short note about this section",
@@ -1866,6 +2129,9 @@ impl Workspace {
                         .get(index)
                         .map(|fact| fact.value.to_owned())
                 })
+                .unwrap_or_default(),
+            Form::TemplateField(line_start) => self
+                .template_field_value(slot, line_start, cx)
                 .unwrap_or_default(),
             Form::WikiTags => self.panes[slot]
                 .document()
@@ -1980,6 +2246,10 @@ impl Workspace {
                 | Form::Files
                 | Form::AssignOutlineRow(_)
         );
+        if form == Form::Settings && self.settings_tab == settings::Tab::Plugins {
+            self.prepare_plugin_setting_inputs(window, cx);
+            self.ensure_plugin_catalog_loaded(cx);
+        }
         let handle = if focus {
             self.focus.clone()
         } else {
@@ -2088,6 +2358,9 @@ impl Workspace {
             | Form::CategoryDescription
             | Form::CategoryFact => {
                 self.submit_wiki_field(slot, form, &input, window, cx);
+            }
+            Form::TemplateField(line_start) => {
+                self.submit_template_field(slot, line_start, &input, window, cx);
             }
             Form::Folder => match folder_path(&input) {
                 Ok(path) => {
@@ -2465,7 +2738,7 @@ impl Workspace {
         let folder = match &self.panes[slot].page {
             Page::Wiki(folder) => folder,
             Page::Document(path) => path.parent()?,
-            Page::Home | Page::Export(_) => self.mobile_wiki_directory()?,
+            Page::Home | Page::Export(_) | Page::PluginView { .. } => self.mobile_wiki_directory()?,
         };
         Some((folder, wiki_root(folder)?))
     }
@@ -2516,14 +2789,15 @@ impl Workspace {
         if !self.save_pane(slot, cx) {
             return;
         }
-        let template = self.templates.get(key);
+        let template = self.templates.get(key).clone();
         let view = template.view;
         let (folder, initial) = self.creation_options(self.document_folder(slot, key), cx);
+        let vars = self.creation_template_vars(Form::New(key), cx);
         let outline = self.creation_fields.outline.as_deref().filter(|_| {
             self.form == Some((slot, Form::New(key))) && view.kind() == Kind::Manuscript
         });
         let Some(vault) = &mut self.vault else { return };
-        match vault.create_from_template(template, &folder, name, &initial, outline) {
+        match vault.create_from_template_with_vars(&template, &folder, name, &initial, outline, &vars) {
             Ok(path) => {
                 let words = activity::writing_words(&initial);
                 let caret = vault.editor_text(&path, &vault.entries[&path].text).len();
@@ -2531,8 +2805,15 @@ impl Workspace {
                 self.record_vault_work(words, cx);
                 self.open_document(slot, path.clone(), window, cx);
                 if view.live() {
-                    self.start_editor(slot, path, Some(caret), window, cx);
+                    self.start_editor(slot, path.clone(), Some(caret), window, cx);
                 }
+                self.run_plugin_hooks(
+                    plugin_ui::PluginHookEvent::OnCreate,
+                    slot,
+                    &path,
+                    Some(window),
+                    cx,
+                );
             }
             Err(error) => self.set_status(error, cx),
         }
@@ -2872,11 +3153,6 @@ impl Workspace {
 
 fn skipped_files(vault: &Vault) -> Option<String> {
     (vault.skipped > 0).then(|| format!("{} files or folders could not be read.", vault.skipped))
-}
-
-fn load_templates(config_dir: &Path) -> (TemplateRegistry, Option<String>) {
-    let (registry, errors) = TemplateRegistry::load(config_dir);
-    (registry, (!errors.is_empty()).then(|| errors.join("\n")))
 }
 
 fn folder_path(input: &str) -> Result<PathBuf> {

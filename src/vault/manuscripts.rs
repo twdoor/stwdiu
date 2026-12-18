@@ -6,6 +6,11 @@ pub(crate) enum ManuscriptItem {
     Planned(PlannedChapter),
 }
 
+pub(crate) enum ManuscriptExportItem {
+    Section { title: String, level: u8 },
+    Chapter { index: usize, level: u8 },
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PlannedChapter {
     outline: PathBuf,
@@ -214,6 +219,100 @@ impl Vault {
                 push(chapter_sections[index], ManuscriptItem::Chapter(index));
             }
         }
+        items
+    }
+
+    pub(crate) fn manuscript_export_items(
+        &self,
+        book: &Path,
+        chapters: &[Chapter],
+    ) -> Vec<ManuscriptExportItem> {
+        let source = &self.entries[book].text;
+        let outline_paths = self.outlines(book);
+        let plans: Vec<(Outline, &str)> = outline_paths
+            .iter()
+            .map(|path| (Outline::read(self, path), self.entries[path].text.as_str()))
+            .collect();
+
+        let mut assigned = vec![false; chapters.len()];
+        let mut chapter_outline_row: Vec<Option<(usize, usize)>> = vec![None; chapters.len()];
+        let mut chapter_rows: HashSet<(usize, usize)> = HashSet::new();
+
+        for (outline_index, (plan, _)) in plans.iter().enumerate() {
+            let mut rows_by_id = HashMap::new();
+            let mut rows_by_chapter = HashMap::new();
+            for (row_index, row) in plan.rows.iter().enumerate() {
+                if let Some(id) = row.id.as_deref() {
+                    rows_by_id.entry(id).or_insert(row_index);
+                }
+                for chapter in &row.chapters {
+                    rows_by_chapter.entry(chapter.as_path()).or_insert(row_index);
+                }
+            }
+            for (index, chapter) in chapters.iter().enumerate() {
+                if assigned[index] {
+                    continue;
+                }
+                let explicit = (outline_index == 0)
+                    .then(|| chapter_row_id(source, chapter))
+                    .flatten()
+                    .and_then(|id| rows_by_id.get(id));
+                if let Some(&row) =
+                    explicit.or_else(|| rows_by_chapter.get(chapter.path.as_deref()?))
+                {
+                    assigned[index] = true;
+                    chapter_outline_row[index] = Some((outline_index, row));
+                    chapter_rows.insert((outline_index, row));
+                }
+            }
+        }
+
+        let mut items = Vec::new();
+        let mut active_ancestors: Vec<(usize, usize)> = Vec::new();
+
+        for (index, _) in chapters.iter().enumerate() {
+            let Some((oi, row)) = chapter_outline_row[index] else {
+                active_ancestors.clear();
+                items.push(ManuscriptExportItem::Chapter { index, level: 1 });
+                continue;
+            };
+
+            let (plan, outline_source) = &plans[oi];
+            let mut chain = Vec::new();
+            let mut cur = plan.rows[row].parent;
+            while let Some(parent) = cur {
+                if chapter_rows.contains(&(oi, parent))
+                    || !plan.title(parent, outline_source).is_empty()
+                {
+                    chain.push((oi, parent));
+                }
+                cur = plan.rows[parent].parent;
+            }
+            chain.reverse();
+
+            let common = active_ancestors
+                .iter()
+                .zip(chain.iter())
+                .take_while(|(a, b)| a == b)
+                .count();
+            active_ancestors.truncate(common);
+
+            for (depth, &(aoi, arow)) in chain.iter().enumerate().skip(common) {
+                let level = (depth as u8 + 1).clamp(1, 6);
+                if !chapter_rows.contains(&(aoi, arow)) {
+                    let (aplan, asource) = &plans[aoi];
+                    let title = aplan.title(arow, asource);
+                    if !title.is_empty() {
+                        items.push(ManuscriptExportItem::Section { title, level });
+                    }
+                }
+                active_ancestors.push((aoi, arow));
+            }
+
+            let level = (active_ancestors.len() as u8 + 1).clamp(1, 6);
+            items.push(ManuscriptExportItem::Chapter { index, level });
+        }
+
         items
     }
 

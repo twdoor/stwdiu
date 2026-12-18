@@ -13,7 +13,7 @@ use crate::{
         edge_surface::page_radius,
         markdown_view::CaretReveal,
         tooltip::IconButton,
-        view::{Field, column, icon_button, pane_surface, paper, row},
+        view::{Field, column, icon_button, pane_surface, panel_message, paper, row},
     },
 };
 
@@ -219,11 +219,11 @@ impl Workspace {
                 .mobile_header(title, "Print preview & export", cx)
                 .children(self.export_header_controls(0, cx));
             root.child(header).child(mobile_sheet(
-                self.export_page(0, f32::from(pane_size.width), window, cx),
+                self.export_page(0, f32::from(pane_size.width), cx),
                 cx,
             ))
         } else if let Some((_, form)) = self.form {
-            root.child(self.mobile_form(form, window, cx))
+            root.child(self.mobile_form(form, cx))
         } else if let Some(picker) = &self.panes[1].picker {
             root.child(self.mobile_header("Split view".into(), "Open another document", cx))
                 .child(mobile_sheet(
@@ -448,12 +448,12 @@ impl Workspace {
         }))
     }
 
-    fn mobile_form(&self, form: Form, window: &Window, cx: &Context<Self>) -> Div {
+    fn mobile_form(&self, form: Form, cx: &Context<Self>) -> Div {
         if form == Form::Commands {
-            return mobile_sheet(self.command_panel_view(0, window, cx), cx);
+            return mobile_sheet(self.command_panel_view(0, cx), cx);
         }
         if form == Form::VaultSearch {
-            return mobile_sheet(self.vault_search_view(0, window, cx), cx);
+            return mobile_sheet(self.vault_search_view(0, cx), cx);
         }
         let colors = &cx.theme().colors;
         let input = div().child(Field::new(&self.form_input).large());
@@ -462,13 +462,12 @@ impl Workspace {
             .as_ref()
             .map(|message| div().text_color(colors.danger).child(message.clone()));
         if form == Form::Settings {
-            let height = (f32::from(self.phone().viewport.height) - 94.).max(60.);
             return column()
                 .flex_1()
                 .min_h_0()
                 .child(
                     row()
-                        .h(px(54.))
+                        .min_h(px(MOBILE_HEADER_HEIGHT))
                         .px(px(MOBILE_INSET))
                         .gap_2()
                         .flex_shrink_0()
@@ -482,7 +481,7 @@ impl Workspace {
                             )
                             .size(ControlSize::Lg),
                         )
-                        .child(self.settings_tabs(window, cx)),
+                        .child(self.settings_tabs(cx)),
                 )
                 .child(mobile_sheet(
                     column()
@@ -490,8 +489,8 @@ impl Workspace {
                         .min_h_0()
                         .p_3()
                         .gap_3()
-                        .children(error)
-                        .child(self.settings_view(height, cx)),
+                        .children(error.map(|message| panel_message("settings-error", message)))
+                        .child(self.settings_view(cx)),
                     cx,
                 ));
         }
@@ -563,7 +562,7 @@ impl Workspace {
                             .child(input.flex_1().min_w_0()),
                     )
                     .children(error)
-                    .child(self.picker_results(0, form, window, cx)),
+                    .child(self.picker_results(0, form, cx)),
                 cx,
             );
         }

@@ -24,6 +24,8 @@ pub fn corner_radius(cx: &App) -> Rems {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Appearance {
+    #[serde(default)]
+    pub theme: Option<String>,
     mode: ColorMode,
     pub typography: Typography,
     pub layout: Layout,
@@ -32,6 +34,7 @@ pub struct Appearance {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preference {
+    Theme,
     Font,
     Size,
     Leading,
@@ -46,7 +49,9 @@ pub enum Preference {
     FocusMode,
     Spellcheck,
     SpellcheckLanguage,
+    SpellcheckAddLanguage,
     VaultSpellcheckLanguage,
+    VaultSpellcheckAddLanguage,
     Background,
     SidebarColor,
     Surface,
@@ -73,6 +78,7 @@ impl Preference {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Theme => "Theme",
             Self::Font => "Writing font",
             Self::Size => "Font size",
             Self::Leading => "Line height",
@@ -87,7 +93,9 @@ impl Preference {
             Self::FocusMode => "Focus dimming (fade surrounding paragraphs)",
             Self::Spellcheck => "Check spelling",
             Self::SpellcheckLanguage => "Default language",
+            Self::SpellcheckAddLanguage => "Additional languages",
             Self::VaultSpellcheckLanguage => "This vault's language",
+            Self::VaultSpellcheckAddLanguage => "Additional languages for this vault",
             Self::Background => "Background",
             Self::SidebarColor => "Pane background",
             Self::Surface => "Surface",
@@ -102,6 +110,7 @@ impl Preference {
 
     fn key(self) -> (&'static str, &'static str) {
         match self {
+            Self::Theme => ("appearance", "theme"),
             Self::Font => ("typography", "writing_font"),
             Self::Size => ("typography", "writing_size"),
             Self::Leading => ("typography", "line_height"),
@@ -117,6 +126,9 @@ impl Preference {
             Self::Spellcheck => ("layout", "spellcheck"),
             Self::SpellcheckLanguage | Self::VaultSpellcheckLanguage => {
                 ("layout", "spellcheck_language")
+            }
+            Self::SpellcheckAddLanguage | Self::VaultSpellcheckAddLanguage => {
+                ("layout", "spellcheck_extra_languages")
             }
             Self::Background => ("colors", "background"),
             Self::SidebarColor => ("colors", "sidebar"),
@@ -174,6 +186,8 @@ pub struct Layout {
     pub spellcheck: bool,
     #[serde(default = "default_spellcheck_language")]
     pub spellcheck_language: String,
+    #[serde(default)]
+    pub spellcheck_extra_languages: Vec<String>,
     pub reduce_motion: bool,
     pub corner_radius: f32,
     pub sidebar_width: f32,
@@ -255,6 +269,19 @@ impl Appearance {
             .expect("embedded appearance is valid")
     }
 
+    pub fn active_theme_id(&self, directory: &Path) -> String {
+        if let Some(theme) = &self.theme {
+            return theme.clone();
+        }
+        if directory.join("theme.toml").is_file() {
+            "external".into()
+        } else if self.is_dark() {
+            "dark".into()
+        } else {
+            "light".into()
+        }
+    }
+
     pub fn load(directory: &Path) -> Result<Self> {
         let path = directory.join("config.toml");
         Self::load_config(&path, read_toml(&path, true)?)
@@ -263,18 +290,54 @@ impl Appearance {
     fn load_config(path: &Path, config: Option<Table>) -> Result<Self> {
         let mut merged: Table = toml::from_str(DEFAULT)?;
         merged.remove("include");
+        let explicit_theme = config
+            .as_ref()
+            .and_then(|table| table.get("appearance"))
+            .and_then(Value::as_table)
+            .and_then(|appearance| appearance.get("theme"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let use_external = matches!(explicit_theme.as_deref(), None | Some("external"));
+        let mut merged_external = false;
+        let mut external_set_mode = false;
         if let Some(config) = config {
-            add_layer(&mut merged, path, config, &mut Vec::new())?;
-        } else {
+            add_layer(
+                &mut merged,
+                path,
+                config,
+                &mut Vec::new(),
+                use_external,
+                &mut merged_external,
+                &mut external_set_mode,
+            )?;
+        }
+        if use_external && !merged_external {
             let theme = path.with_file_name("theme.toml");
             if let Some(layer) = read_toml(&theme, true)? {
-                add_layer(&mut merged, &theme, layer, &mut Vec::new())?;
+                external_set_mode = layer
+                    .get("appearance")
+                    .and_then(Value::as_table)
+                    .and_then(|a| a.get("mode"))
+                    .is_some();
+                add_layer(
+                    &mut merged,
+                    &theme,
+                    layer,
+                    &mut Vec::new(),
+                    true,
+                    &mut merged_external,
+                    &mut external_set_mode,
+                )?;
+                merged_external = true;
             }
         }
-        let appearance: Self = merged
+        let mut appearance: Self = merged
             .remove("appearance")
             .context("Missing [appearance]")?
             .try_into()?;
+        if explicit_theme.as_deref() == Some("external") && merged_external && !external_set_mode {
+            appearance.mode = infer_mode_from_bg(appearance.colors.background);
+        }
         let typography = &appearance.typography;
         let layout = &appearance.layout;
         ensure!(
@@ -360,11 +423,55 @@ struct OptionalIncludes {
     files: Vec<PathBuf>,
 }
 
+fn infer_mode_from_bg(bg: HexColor) -> ColorMode {
+    let r = ((bg.0 >> 16) & 0xff) as f32 / 255.0;
+    let g = ((bg.0 >> 8) & 0xff) as f32 / 255.0;
+    let b = (bg.0 & 0xff) as f32 / 255.0;
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if luminance < 0.5 {
+        ColorMode::Dark
+    } else {
+        ColorMode::Light
+    }
+}
+
+pub fn external_theme_label(directory: &Path) -> Option<String> {
+    let path = directory.join("theme.toml");
+    let raw = fs::read_to_string(&path).ok()?;
+    if let Ok(parsed) = toml::from_str::<Table>(&raw) {
+        if let Some(name) = parsed
+            .get("name")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                parsed
+                    .get("appearance")
+                    .and_then(Value::as_table)
+                    .and_then(|a| a.get("name"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(name.to_owned());
+        }
+    }
+    if raw.to_ascii_lowercase().contains("noctalia")
+        || dirs::config_dir().is_some_and(|dir| dir.join("noctalia").exists())
+    {
+        Some("Noctalia".into())
+    } else {
+        Some("Generated (theme.toml)".into())
+    }
+}
+
 fn add_layer(
     base: &mut Table,
     path: &Path,
     mut layer: Table,
     stack: &mut Vec<PathBuf>,
+    use_external_theme: bool,
+    merged_external: &mut bool,
+    external_set_mode: &mut bool,
 ) -> Result<()> {
     let real_path = path
         .canonicalize()
@@ -384,9 +491,33 @@ fn add_layer(
     let parent = path.parent().context("Missing config directory")?;
     for (paths, optional) in [(includes.files, false), (includes.optional.files, true)] {
         for include in paths {
+            let is_external_theme = optional
+                && include.file_name().and_then(|name| name.to_str()) == Some("theme.toml");
+            if is_external_theme && !use_external_theme {
+                continue;
+            }
             let include = parent.join(include);
             if let Some(layer) = read_toml(&include, optional)? {
-                add_layer(base, &include, layer, stack)?;
+                if is_external_theme {
+                    *merged_external = true;
+                    if layer
+                        .get("appearance")
+                        .and_then(Value::as_table)
+                        .and_then(|a| a.get("mode"))
+                        .is_some()
+                    {
+                        *external_set_mode = true;
+                    }
+                }
+                add_layer(
+                    base,
+                    &include,
+                    layer,
+                    stack,
+                    use_external_theme,
+                    merged_external,
+                    external_set_mode,
+                )?;
             }
         }
     }
@@ -733,11 +864,41 @@ pub fn write_include_prereleases(directory: &Path, include: bool) -> Result<()> 
     write_toml(directory, &path, &document.to_string(), true)
 }
 
+pub fn official_plugin_registry(directory: &Path) -> bool {
+    read_toml(&directory.join("config.toml"), true)
+        .ok()
+        .flatten()
+        .and_then(|config| config.get("plugins")?.get("official_registry")?.as_bool())
+        .unwrap_or(false)
+}
+
+pub fn write_official_plugin_registry(directory: &Path, enabled: bool) -> Result<()> {
+    let path = directory.join("config.toml");
+    if !path.is_file() {
+        initialize(directory)?;
+    }
+    let mut document: toml_edit::DocumentMut = fs::read_to_string(&path)?.parse()?;
+    let plugins = document
+        .entry("plugins")
+        .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_like_mut()
+        .context("Expected a [plugins] table in config.toml")?;
+    plugins.insert("official_registry", toml_edit::value(enabled));
+    write_toml(directory, &path, &document.to_string(), true)
+}
+
 pub fn write_preset(directory: &Path, dark: bool) -> Result<Appearance> {
     let scheme: toml_edit::DocumentMut = if dark { DEFAULT } else { LEGACY_DEFAULT }.parse()?;
     update_config(directory, |document| {
+        document["appearance"]["theme"] = toml_edit::value(if dark { "dark" } else { "light" });
         document["appearance"]["mode"] = scheme["appearance"]["mode"].clone();
         document["appearance"]["colors"] = scheme["appearance"]["colors"].clone();
+    })
+}
+
+pub fn select_external_theme(directory: &Path) -> Result<Appearance> {
+    update_config(directory, |document| {
+        document["appearance"]["theme"] = toml_edit::value("external");
     })
 }
 
@@ -784,8 +945,72 @@ pub fn write_preference(
     };
     update_config(directory, |document| {
         document["appearance"][table][key] = value;
+        if Preference::PALETTE.contains(&preference) {
+            document["appearance"]["theme"] = toml_edit::value("custom");
+        }
         if let Some(height) = minimum_line_height {
             document["appearance"]["typography"]["line_height"] = toml_edit::value(height);
+        }
+    })
+}
+
+pub fn write_spellcheck_extra_languages(
+    directory: &Path,
+    languages: &[String],
+) -> Result<Appearance> {
+    let cleaned = crate::spellcheck::normalize_extra_languages(None, languages);
+    update_config(directory, |document| {
+        if cleaned.is_empty() {
+            if let Some(layout) = document
+                .get_mut("appearance")
+                .and_then(|item| item.get_mut("layout"))
+                .and_then(|item| item.as_table_like_mut())
+            {
+                layout.remove("spellcheck_extra_languages");
+            }
+        } else {
+            let mut array = toml_edit::Array::new();
+            for code in &cleaned {
+                array.push(code.as_str());
+            }
+            document["appearance"]["layout"]["spellcheck_extra_languages"] =
+                toml_edit::value(array);
+        }
+    })
+}
+
+pub fn apply_plugin_theme(
+    directory: &Path,
+    theme_id: &str,
+    toml_source: &str,
+) -> Result<Appearance> {
+    let parsed: Table = toml::from_str(toml_source).context("Parse plugin theme")?;
+    let appearance = parsed
+        .get("appearance")
+        .and_then(Value::as_table)
+        .context("Plugin theme must define an [appearance] table")?;
+    update_config(directory, |document| {
+        document["appearance"]["theme"] = toml_edit::value(format!("plugin:{theme_id}"));
+        if let Some(mode) = appearance.get("mode").and_then(Value::as_str) {
+            document["appearance"]["mode"] = toml_edit::value(mode);
+        }
+        if let Some(colors) = appearance.get("colors").and_then(Value::as_table) {
+            for (key, value) in colors {
+                if let Some(hex) = value.as_str() {
+                    document["appearance"]["colors"][key.as_str()] = toml_edit::value(hex);
+                }
+            }
+        }
+        if let Some(typography) = appearance.get("typography").and_then(Value::as_table) {
+            for (key, value) in typography {
+                if let Some(s) = value.as_str() {
+                    document["appearance"]["typography"][key.as_str()] = toml_edit::value(s);
+                } else if let Some(n) = value.as_float() {
+                    document["appearance"]["typography"][key.as_str()] = toml_edit::value(n);
+                } else if let Some(n) = value.as_integer() {
+                    document["appearance"]["typography"][key.as_str()] = toml_edit::value(n as f64);
+                }
+            }
         }
     })
 }
@@ -823,7 +1048,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_preserve_comments_and_included_palette() {
+    fn settings_preserve_comments_and_explicit_themes_override_external_theme() {
         let root = tempfile::tempdir().unwrap();
         initialize(root.path()).unwrap();
         fs::write(
@@ -831,6 +1056,12 @@ mod tests {
             "[appearance.colors]\nbackground = \"#281d36\"\n",
         )
         .unwrap();
+        // Before choosing an explicit theme, legacy config still follows theme.toml.
+        let initial = Appearance::load(root.path()).unwrap();
+        assert_eq!(initial.colors.background, HexColor(0x281d36));
+        assert_eq!(initial.active_theme_id(root.path()), "external");
+
+        // Picking Light explicitly is no longer clobbered by theme.toml.
         write_preset(root.path(), false).unwrap();
         write_preference(root.path(), Preference::Size, "19").unwrap();
         write_preference(root.path(), Preference::Measure, "680").unwrap();
@@ -838,7 +1069,7 @@ mod tests {
         assert!(source.contains("# Paths are relative"));
         let theme = Appearance::load(root.path()).unwrap();
         assert_eq!(theme.mode, ColorMode::Light);
-        assert_eq!(theme.colors.background, HexColor(0x281d36));
+        assert_eq!(theme.colors.background, HexColor(0xfbf8f0));
         assert_eq!(theme.typography.writing_size, 19.);
         assert_eq!(theme.layout.writing_width, 680.);
         write_preference(root.path(), Preference::Font, "Inter").unwrap();
@@ -849,7 +1080,16 @@ mod tests {
         assert_eq!(theme.typography.line_height, 32.);
         assert_eq!(theme.layout.sidebar_width, 250.);
         assert_eq!(theme.colors.accent_primary, HexColor(0x112233));
-        assert_eq!(theme.colors.background, HexColor(0x281d36));
+        assert_eq!(theme.colors.background, HexColor(0xfbf8f0));
+        assert_eq!(theme.active_theme_id(root.path()), "custom");
+
+        // Re-selecting the external theme (Noctalia / theme.toml) restores live theme.toml layering
+        // and infers dark mode from its dark background.
+        let external = select_external_theme(root.path()).unwrap();
+        assert_eq!(external.active_theme_id(root.path()), "external");
+        assert_eq!(external.colors.background, HexColor(0x281d36));
+        assert_eq!(external.mode, ColorMode::Dark);
+
         let file = root.path().join("config.toml");
         let saved = fs::read_to_string(&file).unwrap();
         assert!(write_preference(root.path(), Preference::Leading, "20").is_err());
@@ -909,5 +1149,55 @@ mod tests {
         assert_eq!(updated.typography, original.typography);
         fs::remove_file(theme).unwrap();
         assert_eq!(Appearance::load(directory.path()).unwrap(), original);
+    }
+
+    #[test]
+    fn spellcheck_extra_languages_round_trips_and_cleans_up() {
+        let directory = tempfile::tempdir().unwrap();
+        initialize(directory.path()).unwrap();
+
+        let updated = write_spellcheck_extra_languages(
+            directory.path(),
+            &[
+                "ro_RO".into(),
+                "auto".into(),
+                "fr_FR".into(),
+                "ro_ro".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            updated.layout.spellcheck_extra_languages,
+            vec!["ro_RO", "fr_FR"]
+        );
+        let reloaded = Appearance::load(directory.path()).unwrap();
+        assert_eq!(
+            reloaded.layout.spellcheck_extra_languages,
+            vec!["ro_RO", "fr_FR"]
+        );
+        let source = fs::read_to_string(directory.path().join("config.toml")).unwrap();
+        assert!(source.contains("# Paths are relative"));
+        assert!(source.contains("spellcheck_extra_languages"));
+
+        let cleared = write_spellcheck_extra_languages(directory.path(), &[]).unwrap();
+        assert!(cleared.layout.spellcheck_extra_languages.is_empty());
+        let source = fs::read_to_string(directory.path().join("config.toml")).unwrap();
+        assert!(!source.contains("spellcheck_extra_languages"));
+    }
+
+    #[test]
+    fn official_plugin_registry_toggle_persists_and_preserves_config() {
+        let directory = tempfile::tempdir().unwrap();
+        initialize(directory.path()).unwrap();
+        assert!(!official_plugin_registry(directory.path()));
+
+        write_official_plugin_registry(directory.path(), true).unwrap();
+        assert!(official_plugin_registry(directory.path()));
+        let source = fs::read_to_string(directory.path().join("config.toml")).unwrap();
+        assert!(source.contains("# Paths are relative"));
+        assert!(source.contains("official_registry = true"));
+
+        write_official_plugin_registry(directory.path(), false).unwrap();
+        assert!(!official_plugin_registry(directory.path()));
     }
 }

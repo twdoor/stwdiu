@@ -8,6 +8,8 @@ macro_rules! actions {
         pub(crate) enum Action {
             $($($variant,)*)*
             Template(String),
+            PluginCommand(String),
+            PluginView(String),
         }
 
         impl Action {
@@ -16,9 +18,17 @@ macro_rules! actions {
             pub fn parse(name: &str) -> Option<Self> {
                 match name.trim() {
                     $($($name => Some(Self::$variant),)*)*
-                    other => other.strip_prefix("new template ")
-                        .filter(|id| !id.is_empty())
-                        .map(|id| Self::Template(id.into())),
+                    other => {
+                        if let Some(id) = other.strip_prefix("new template ").filter(|id| !id.is_empty()) {
+                            Some(Self::Template(id.into()))
+                        } else if let Some(id) = other.strip_prefix("plugin command ").filter(|id| !id.is_empty()) {
+                            Some(Self::PluginCommand(id.into()))
+                        } else if let Some(id) = other.strip_prefix("open plugin view ").filter(|id| !id.is_empty()) {
+                            Some(Self::PluginView(id.into()))
+                        } else {
+                            None
+                        }
+                    }
                 }
             }
 
@@ -26,6 +36,8 @@ macro_rules! actions {
                 match self {
                     $($(Self::$variant => $name.into(),)*)*
                     Self::Template(id) => format!("new template {id}"),
+                    Self::PluginCommand(id) => format!("plugin command {id}"),
+                    Self::PluginView(id) => format!("open plugin view {id}"),
                 }
             }
 
@@ -33,6 +45,7 @@ macro_rules! actions {
                 match self {
                     $($(Self::$variant => $group,)*)*
                     Self::Template(_) => "Local templates",
+                    Self::PluginCommand(_) | Self::PluginView(_) => "Plugins",
                 }
             }
 
@@ -40,6 +53,8 @@ macro_rules! actions {
                 match self {
                     $($(Self::$variant => IconName::$icon,)*)*
                     Self::Template(_) => IconName::FileText,
+                    Self::PluginCommand(_) => IconName::Terminal,
+                    Self::PluginView(_) => IconName::Puzzle,
                 }
             }
         }
@@ -50,6 +65,7 @@ actions! {
     "Workspace" {
         Palette => "open palette", Search;
         Settings => "settings", Settings;
+        Plugins => "plugins", Puzzle;
         Shortcuts => "keyboard shortcuts", Keyboard;
         Appearance => "appearance settings", Palette;
         Sidebar => "toggle sidebar", PanelLeft;
@@ -140,6 +156,10 @@ impl Action {
             }
             "smart quotes" | "curly quotes" | "em dash" | "ellipsis" => {
                 *self == Self::SmartTypography
+            }
+            "plugin" | "plugins" | "addon" | "addons" | "extension" | "extensions" | "lua" => {
+                *self == Self::Plugins
+                    || matches!(self, Self::PluginCommand(_) | Self::PluginView(_))
             }
             _ => false,
         }

@@ -57,46 +57,136 @@ pub fn downloadable_dictionary(code: &str) -> Option<&'static DownloadableDictio
         .find(|entry| entry.code.eq_ignore_ascii_case(code))
 }
 
-#[derive(Default, Deserialize, Serialize)]
-struct VaultSpellConfig {
-    language: Option<String>,
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct VaultSpellConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extra_languages: Vec<String>,
+    #[serde(skip_serializing)]
+    languages: Vec<String>,
+}
+
+impl VaultSpellConfig {
+    pub fn is_empty(&self) -> bool {
+        self.language.is_none() && self.extra_languages.is_empty()
+    }
+}
+
+pub fn normalize_language_code(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("default")
+        || trimmed.eq_ignore_ascii_case("auto")
+    {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+pub fn normalize_extra_languages(primary: Option<&str>, extras: &[String]) -> Vec<String> {
+    let primary = primary.and_then(normalize_language_code);
+    let mut out: Vec<String> = Vec::new();
+    for raw in extras {
+        let Some(code) = normalize_language_code(raw) else {
+            continue;
+        };
+        if primary
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(&code))
+        {
+            continue;
+        }
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(&code)) {
+            out.push(code);
+        }
+    }
+    out
 }
 
 pub fn vault_spellcheck_config_path(vault_root: &Path) -> PathBuf {
     vault_root.join(".twome").join("spellcheck.toml")
 }
 
-pub fn load_vault_language(vault_root: &Path) -> Option<String> {
-    let content = fs::read_to_string(vault_spellcheck_config_path(vault_root)).ok()?;
-    let config: VaultSpellConfig = toml::from_str(&content).ok()?;
-    config
+pub fn load_vault_spell_config(vault_root: &Path) -> VaultSpellConfig {
+    let Ok(content) = fs::read_to_string(vault_spellcheck_config_path(vault_root)) else {
+        return VaultSpellConfig::default();
+    };
+    let Ok(parsed) = toml::from_str::<VaultSpellConfig>(&content) else {
+        return VaultSpellConfig::default();
+    };
+    let mut language = parsed
         .language
-        .map(|lang| lang.trim().to_owned())
+        .as_deref()
+        .map(str::trim)
         .filter(|lang| !lang.is_empty() && !lang.eq_ignore_ascii_case("default"))
+        .map(ToOwned::to_owned);
+    let mut raw_extras = parsed.extra_languages;
+    if !parsed.languages.is_empty() {
+        let mut iter = parsed.languages.into_iter();
+        if language.is_none()
+            && let Some(first) = iter.next()
+        {
+            let trimmed = first.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("default") {
+                language = Some(trimmed.to_owned());
+            }
+        }
+        raw_extras.extend(iter);
+    }
+    let extra_languages = normalize_extra_languages(language.as_deref(), &raw_extras);
+    VaultSpellConfig {
+        language,
+        extra_languages,
+        languages: Vec::new(),
+    }
 }
 
-pub fn save_vault_language(vault_root: &Path, language: Option<&str>) -> Result<()> {
+pub fn save_vault_spell_config(vault_root: &Path, config: &VaultSpellConfig) -> Result<()> {
     let path = vault_spellcheck_config_path(vault_root);
-    let cleaned = language
+    let language = config
+        .language
+        .as_deref()
         .map(str::trim)
-        .filter(|lang| !lang.is_empty() && !lang.eq_ignore_ascii_case("default"));
-    match cleaned {
-        Some(code) => {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let body = toml::to_string(&VaultSpellConfig {
-                language: Some(code.to_owned()),
-            })?;
-            fs::write(&path, body)?;
-        }
-        None => match fs::remove_file(&path) {
+        .filter(|lang| !lang.is_empty() && !lang.eq_ignore_ascii_case("default"))
+        .map(ToOwned::to_owned);
+    let extra_languages = normalize_extra_languages(language.as_deref(), &config.extra_languages);
+    let cleaned = VaultSpellConfig {
+        language,
+        extra_languages,
+        languages: Vec::new(),
+    };
+    if cleaned.is_empty() {
+        match fs::remove_file(&path) {
             Ok(()) => {}
             Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(err) => return Err(err.into()),
-        },
+        }
+    } else {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let body = toml::to_string(&cleaned)?;
+        fs::write(&path, body)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub fn load_vault_language(vault_root: &Path) -> Option<String> {
+    load_vault_spell_config(vault_root).language
+}
+
+#[cfg(test)]
+pub fn save_vault_language(vault_root: &Path, language: Option<&str>) -> Result<()> {
+    let mut config = load_vault_spell_config(vault_root);
+    config.language = language
+        .map(str::trim)
+        .filter(|lang| !lang.is_empty() && !lang.eq_ignore_ascii_case("default"))
+        .map(ToOwned::to_owned);
+    save_vault_spell_config(vault_root, &config)
 }
 
 pub fn download_dictionary(
@@ -195,10 +285,22 @@ pub struct DictionaryInfo {
     pub dic: PathBuf,
 }
 
+struct LoadedDictionary {
+    is_romanian: bool,
+    dictionary: Arc<Dictionary>,
+}
+
+fn is_romanian_code(code: &str) -> bool {
+    code.split(['_', '-'])
+        .next()
+        .is_some_and(|lang| lang.eq_ignore_ascii_case("ro"))
+}
+
 #[derive(Clone)]
 pub struct Spellchecker {
     pub language: String,
-    dictionary: Arc<Dictionary>,
+    pub languages: Vec<String>,
+    dictionaries: Arc<Vec<LoadedDictionary>>,
     personal: Arc<HashSet<String>>,
     vault_custom: Arc<HashSet<String>>,
     wiki_words: Arc<HashSet<String>>,
@@ -206,6 +308,7 @@ pub struct Spellchecker {
 }
 
 impl Spellchecker {
+    #[cfg(test)]
     pub fn load(
         info: &DictionaryInfo,
         personal: HashSet<String>,
@@ -213,15 +316,43 @@ impl Spellchecker {
         wiki_words: HashSet<String>,
         wiki_cased: Vec<String>,
     ) -> Result<Self> {
-        let aff = read_dictionary_text(&info.aff)
-            .with_context(|| format!("Read {}", info.aff.display()))?;
-        let dic = read_dictionary_text(&info.dic)
-            .with_context(|| format!("Read {}", info.dic.display()))?;
-        let dictionary = Dictionary::new(&aff, &dic)
-            .map_err(|err| anyhow::anyhow!("Parse dictionary {}: {err}", info.code))?;
+        Self::load_many(&[info], personal, vault_custom, wiki_words, wiki_cased)
+    }
+
+    pub fn load_many(
+        infos: &[&DictionaryInfo],
+        personal: HashSet<String>,
+        vault_custom: HashSet<String>,
+        wiki_words: HashSet<String>,
+        wiki_cased: Vec<String>,
+    ) -> Result<Self> {
+        ensure!(!infos.is_empty(), "No spellcheck dictionaries selected");
+        let mut languages = Vec::new();
+        let mut dictionaries = Vec::new();
+        for info in infos {
+            if languages
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&info.code))
+            {
+                continue;
+            }
+            let aff = read_dictionary_text(&info.aff)
+                .with_context(|| format!("Read {}", info.aff.display()))?;
+            let dic = read_dictionary_text(&info.dic)
+                .with_context(|| format!("Read {}", info.dic.display()))?;
+            let dictionary = Dictionary::new(&aff, &dic)
+                .map_err(|err| anyhow::anyhow!("Parse dictionary {}: {err}", info.code))?;
+            languages.push(info.code.clone());
+            dictionaries.push(LoadedDictionary {
+                is_romanian: is_romanian_code(&info.code),
+                dictionary: Arc::new(dictionary),
+            });
+        }
+        ensure!(!dictionaries.is_empty(), "No spellcheck dictionaries loaded");
         Ok(Self {
-            language: info.code.clone(),
-            dictionary: Arc::new(dictionary),
+            language: languages[0].clone(),
+            languages,
+            dictionaries: Arc::new(dictionaries),
             personal: Arc::new(personal),
             vault_custom: Arc::new(vault_custom),
             wiki_words: Arc::new(wiki_words),
@@ -236,8 +367,26 @@ impl Spellchecker {
         dic: &str,
         wiki_terms: impl IntoIterator<Item = String>,
     ) -> Result<Self> {
-        let dictionary = Dictionary::new(aff, dic)
-            .map_err(|err| anyhow::anyhow!("Parse dictionary {language}: {err}"))?;
+        Self::from_hunspell_many(&[(language, aff, dic)], wiki_terms)
+    }
+
+    #[cfg(test)]
+    pub fn from_hunspell_many(
+        sources: &[(&str, &str, &str)],
+        wiki_terms: impl IntoIterator<Item = String>,
+    ) -> Result<Self> {
+        ensure!(!sources.is_empty(), "Provide at least one dictionary");
+        let mut languages = Vec::new();
+        let mut dictionaries = Vec::new();
+        for (language, aff, dic) in sources {
+            let dictionary = Dictionary::new(aff, dic)
+                .map_err(|err| anyhow::anyhow!("Parse dictionary {language}: {err}"))?;
+            languages.push((*language).to_owned());
+            dictionaries.push(LoadedDictionary {
+                is_romanian: is_romanian_code(language),
+                dictionary: Arc::new(dictionary),
+            });
+        }
         let mut wiki_words = HashSet::new();
         let mut wiki_cased = Vec::new();
         let mut seen_cased = HashSet::new();
@@ -245,8 +394,9 @@ impl Spellchecker {
             collect_term_tokens(&term, &mut wiki_words, &mut wiki_cased, &mut seen_cased);
         }
         Ok(Self {
-            language: language.to_owned(),
-            dictionary: Arc::new(dictionary),
+            language: languages[0].clone(),
+            languages,
+            dictionaries: Arc::new(dictionaries),
             personal: Arc::new(HashSet::new()),
             vault_custom: Arc::new(HashSet::new()),
             wiki_words: Arc::new(wiki_words),
@@ -262,7 +412,8 @@ impl Spellchecker {
     ) -> Self {
         Self {
             language: self.language.clone(),
-            dictionary: self.dictionary.clone(),
+            languages: self.languages.clone(),
+            dictionaries: self.dictionaries.clone(),
             personal: self.personal.clone(),
             vault_custom: Arc::new(vault_custom),
             wiki_words: Arc::new(wiki_words),
@@ -275,7 +426,8 @@ impl Spellchecker {
         insert_custom_word(&mut personal, word);
         Self {
             language: self.language.clone(),
-            dictionary: self.dictionary.clone(),
+            languages: self.languages.clone(),
+            dictionaries: self.dictionaries.clone(),
             personal: Arc::new(personal),
             vault_custom: self.vault_custom.clone(),
             wiki_words: self.wiki_words.clone(),
@@ -288,7 +440,8 @@ impl Spellchecker {
         insert_custom_word(&mut vault_custom, word);
         Self {
             language: self.language.clone(),
-            dictionary: self.dictionary.clone(),
+            languages: self.languages.clone(),
+            dictionaries: self.dictionaries.clone(),
             personal: self.personal.clone(),
             vault_custom: Arc::new(vault_custom),
             wiki_words: self.wiki_words.clone(),
@@ -317,19 +470,17 @@ impl Spellchecker {
         if self.in_custom_lists(word) {
             return true;
         }
-        if self.dictionary.check(word) {
-            return true;
-        }
-        // Accept legacy Romanian cedilla diacritics (ş/ţ) alongside standard comma-below (ș/ț).
-        if self
-            .language
-            .split(['_', '-'])
-            .next()
-            .is_some_and(|lang| lang.eq_ignore_ascii_case("ro"))
-            && word.contains(['\u{015f}', '\u{0163}', '\u{015e}', '\u{0162}'])
-        {
-            let normalized_ro = normalize_romanian_cedillas(word);
-            if self.dictionary.check(&normalized_ro) {
+        let has_ro_cedillas = word.contains(['\u{015f}', '\u{0163}', '\u{015e}', '\u{0162}']);
+        let normalized_ro = has_ro_cedillas.then(|| normalize_romanian_cedillas(word));
+        for entry in self.dictionaries.iter() {
+            if entry.dictionary.check(word) {
+                return true;
+            }
+            // Accept legacy Romanian cedilla diacritics (ş/ţ) alongside standard comma-below (ș/ț).
+            if entry.is_romanian
+                && let Some(ro_word) = &normalized_ro
+                && entry.dictionary.check(ro_word)
+            {
                 return true;
             }
         }
@@ -428,13 +579,56 @@ impl Spellchecker {
             }
         }
 
-        let mut dict_suggestions = Vec::new();
-        self.dictionary.suggest(word, &mut dict_suggestions);
-        for suggestion in dict_suggestions {
-            if seen.insert(suggestion.to_lowercase()) {
-                out.push(suggestion);
-                if out.len() >= limit {
-                    break;
+        let has_ro_cedillas = word.contains(['\u{015f}', '\u{0163}', '\u{015e}', '\u{0162}']);
+        let normalized_ro = has_ro_cedillas.then(|| normalize_romanian_cedillas(word));
+        let lower_ro = normalized_ro.as_ref().map(|s| s.to_lowercase());
+
+        if self.dictionaries.len() == 1 {
+            let entry = &self.dictionaries[0];
+            let query = if entry.is_romanian {
+                normalized_ro.as_deref().unwrap_or(word)
+            } else {
+                word
+            };
+            let mut dict_suggestions = Vec::new();
+            entry.dictionary.suggest(query, &mut dict_suggestions);
+            for suggestion in dict_suggestions {
+                if seen.insert(suggestion.to_lowercase()) {
+                    out.push(suggestion);
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        } else {
+            let mut ranked: Vec<(usize, usize, usize, String)> = Vec::new();
+            let mut buf = Vec::new();
+            for (dict_idx, entry) in self.dictionaries.iter().enumerate() {
+                buf.clear();
+                let query = if entry.is_romanian {
+                    normalized_ro.as_deref().unwrap_or(word)
+                } else {
+                    word
+                };
+                let query_lower = if entry.is_romanian {
+                    lower_ro.as_deref().unwrap_or(&lower)
+                } else {
+                    &lower
+                };
+                entry.dictionary.suggest(query, &mut buf);
+                for (rank, suggestion) in buf.iter().take(limit).enumerate() {
+                    let cand_lower = suggestion.to_lowercase();
+                    let dist = damerau_levenshtein(query_lower, &cand_lower);
+                    ranked.push((dist, dict_idx, rank, suggestion.clone()));
+                }
+            }
+            ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+            for (_, _, _, suggestion) in ranked {
+                if seen.insert(suggestion.to_lowercase()) {
+                    out.push(suggestion);
+                    if out.len() >= limit {
+                        break;
+                    }
                 }
             }
         }
@@ -742,26 +936,35 @@ fn scan_dictionary_dir(dir: &Path, found: &mut BTreeMap<String, DictionaryInfo>)
     }
 }
 
+pub fn find_dictionary<'a>(
+    dictionaries: &'a [DictionaryInfo],
+    preferred: &str,
+) -> Option<&'a DictionaryInfo> {
+    let preferred = preferred.trim();
+    if preferred.is_empty() || preferred.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    if let Some(exact) = dictionaries
+        .iter()
+        .find(|dict| dict.code.eq_ignore_ascii_case(preferred))
+    {
+        return Some(exact);
+    }
+    let pref_lang = preferred.split(['_', '-']).next().unwrap_or(preferred);
+    dictionaries.iter().find(|dict| {
+        dict.code
+            .split(['_', '-'])
+            .next()
+            .is_some_and(|lang| lang.eq_ignore_ascii_case(pref_lang))
+    })
+}
+
 pub fn select_dictionary<'a>(
     dictionaries: &'a [DictionaryInfo],
     preferred: &str,
 ) -> Option<&'a DictionaryInfo> {
-    if !preferred.is_empty() && !preferred.eq_ignore_ascii_case("auto") {
-        if let Some(exact) = dictionaries
-            .iter()
-            .find(|dict| dict.code.eq_ignore_ascii_case(preferred))
-        {
-            return Some(exact);
-        }
-        let pref_lang = preferred.split(['_', '-']).next().unwrap_or(preferred);
-        if let Some(same_lang) = dictionaries.iter().find(|dict| {
-            dict.code
-                .split(['_', '-'])
-                .next()
-                .is_some_and(|lang| lang.eq_ignore_ascii_case(pref_lang))
-        }) {
-            return Some(same_lang);
-        }
+    if let Some(matched) = find_dictionary(dictionaries, preferred) {
+        return Some(matched);
     }
     dictionaries
         .iter()
@@ -772,6 +975,31 @@ pub fn select_dictionary<'a>(
                 .find(|dict| dict.code.starts_with("en_") || dict.code == "en")
         })
         .or_else(|| dictionaries.first())
+}
+
+pub fn select_dictionaries<'a>(
+    dictionaries: &'a [DictionaryInfo],
+    primary: &str,
+    extras: &[String],
+) -> Vec<&'a DictionaryInfo> {
+    let mut selected: Vec<&'a DictionaryInfo> = Vec::new();
+    let mut push_unique = |info: &'a DictionaryInfo| {
+        if !selected
+            .iter()
+            .any(|existing| existing.code.eq_ignore_ascii_case(&info.code))
+        {
+            selected.push(info);
+        }
+    };
+    if let Some(main) = select_dictionary(dictionaries, primary) {
+        push_unique(main);
+    }
+    for code in extras {
+        if let Some(info) = find_dictionary(dictionaries, code) {
+            push_unique(info);
+        }
+    }
+    selected
 }
 
 pub fn language_label(code: &str) -> String {
@@ -987,5 +1215,91 @@ mod tests {
         assert!(checker.is_correct("țară"));
         assert!(checker.is_correct("ţară")); // legacy cedilla accepted
         assert!(!checker.is_correct("greșeală"));
+    }
+
+    #[test]
+    fn multilingual_spellchecker_accepts_all_active_languages_and_ranks_suggestions() {
+        let en_aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\n";
+        let en_dic = "10\nThe\nhello\nquiet\nhunter\nfaced\nthe\nand\nnear\nnot\nbeast\n";
+        let ro_aff = "SET UTF-8\nTRY iaăâșțîertolncugmzbv\n";
+        let ro_dic = "5\nstrigoi\nbalaur\nmiorița\nșcoală\nțară\n";
+
+        let checker = Spellchecker::from_hunspell_many(
+            &[("en_US", en_aff, en_dic), ("ro_RO", ro_aff, ro_dic)],
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(checker.language, "en_US");
+        assert_eq!(checker.languages, vec!["en_US", "ro_RO"]);
+
+        // English words, Romanian folklore words, legacy cedillas, and mixed compounds all pass.
+        assert!(checker.is_correct("quiet"));
+        assert!(checker.is_correct("hunter"));
+        assert!(checker.is_correct("strigoi"));
+        assert!(checker.is_correct("balaur"));
+        assert!(checker.is_correct("miorița"));
+        assert!(checker.is_correct("mioriţa"));
+        assert!(checker.is_correct("şcoală"));
+        assert!(checker.is_correct("strigoi-hunter"));
+
+        // Actual typos in either language are still flagged.
+        assert!(!checker.is_correct("wrng"));
+        assert!(!checker.is_correct("strigoy"));
+        assert!(!checker.is_correct("helo"));
+
+        let text = "The quiet hunter faced the strigoi and balaur near mioriţa, not a wrng beast.";
+        let flagged: Vec<&str> = checker
+            .misspelled_ranges(text, &[], None)
+            .into_iter()
+            .map(|r| &text[r])
+            .collect();
+        assert_eq!(flagged, vec!["wrng"]);
+
+        // Suggestions rank closest match across all active dictionaries.
+        let ro_suggestions = checker.suggestions("strigoy", 5);
+        assert_eq!(ro_suggestions.first().map(String::as_str), Some("strigoi"));
+        let en_suggestions = checker.suggestions("helo", 5);
+        assert_eq!(en_suggestions.first().map(String::as_str), Some("hello"));
+    }
+
+    #[test]
+    fn vault_spell_config_round_trips_multi_language_and_legacy_syntax() {
+        let vault = tempfile::tempdir().unwrap();
+        assert!(load_vault_spell_config(vault.path()).is_empty());
+
+        // Extra language only (no primary override).
+        let extra_only = VaultSpellConfig {
+            language: None,
+            extra_languages: vec!["ro_RO".into(), "auto".into(), "ro_ro".into()],
+            languages: Vec::new(),
+        };
+        save_vault_spell_config(vault.path(), &extra_only).unwrap();
+        let loaded = load_vault_spell_config(vault.path());
+        assert_eq!(loaded.language, None);
+        assert_eq!(loaded.extra_languages, vec!["ro_RO"]);
+
+        // Primary + extras deduplicates primary from extras.
+        let both = VaultSpellConfig {
+            language: Some("en_US".into()),
+            extra_languages: vec!["en_us".into(), "ro_RO".into(), "fr_FR".into()],
+            languages: Vec::new(),
+        };
+        save_vault_spell_config(vault.path(), &both).unwrap();
+        let loaded = load_vault_spell_config(vault.path());
+        assert_eq!(loaded.language.as_deref(), Some("en_US"));
+        assert_eq!(loaded.extra_languages, vec!["ro_RO", "fr_FR"]);
+
+        // Clearing removes the config file completely.
+        save_vault_spell_config(vault.path(), &VaultSpellConfig::default()).unwrap();
+        assert!(!vault_spellcheck_config_path(vault.path()).exists());
+
+        // Hand-edited `languages = [...]` shorthand is also accepted.
+        let path = vault_spellcheck_config_path(vault.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "languages = [\"en_US\", \"ro_RO\", \"de_DE\"]\n").unwrap();
+        let loaded = load_vault_spell_config(vault.path());
+        assert_eq!(loaded.language.as_deref(), Some("en_US"));
+        assert_eq!(loaded.extra_languages, vec!["ro_RO", "de_DE"]);
     }
 }

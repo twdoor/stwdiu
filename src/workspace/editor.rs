@@ -880,6 +880,7 @@ impl Workspace {
         }
         let mut error = None;
         let mut words = None;
+        let mut saved_paths = Vec::new();
         let vault = self.vault.as_mut().expect("editing within a vault");
         for editor in self.panes[slot]
             .editors
@@ -888,7 +889,10 @@ impl Workspace {
         {
             let text = editor.input.read(cx).text().to_owned();
             match editor.save(vault, text) {
-                Ok(delta) => words = Some(words.unwrap_or(0) + delta),
+                Ok(delta) => {
+                    words = Some(words.unwrap_or(0) + delta);
+                    saved_paths.push(editor.path.clone());
+                }
                 Err(failure) => error = Some(failure),
             }
         }
@@ -898,6 +902,15 @@ impl Workspace {
         if let Some(words) = words {
             self.sync_mobile(cx);
             self.record_vault_work(words, cx);
+        }
+        for saved in &saved_paths {
+            self.run_plugin_hooks(
+                super::plugin_ui::PluginHookEvent::OnSave,
+                slot,
+                saved,
+                None,
+                cx,
+            );
         }
         if let Some(error) = error {
             self.set_status(error, cx);

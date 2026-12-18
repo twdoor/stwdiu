@@ -1,0 +1,15 @@
+name = "Chapbook"
+description = "Compact 5.5 × 8.5 in digest chapbook with centered titles and endnotes"
+page_size = "digest"
+columns = 1
+font_size = 10.5
+line_height = 1.48
+paragraph_indent = 16.0
+paragraph_spacing = 2.0
+justify = true
+chapter_break = true
+center_title = true
+scene_break = "✦  ✦  ✦"
+footnotes = "endnotes"
+page_numbers = true
+running_header = true

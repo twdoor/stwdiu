@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 pub enum PageSize {
     #[default]
     A4,
+    A5,
+    B5,
     Letter,
     Trade,
     Digest,
@@ -19,10 +21,21 @@ pub enum PageSize {
 }
 
 impl PageSize {
+    pub const PRESETS: [Self; 6] = [
+        Self::A4,
+        Self::A5,
+        Self::B5,
+        Self::Letter,
+        Self::Trade,
+        Self::Digest,
+    ];
+
     pub fn dimensions_pt(self, custom_w: Option<f32>, custom_h: Option<f32>) -> (f32, f32) {
         match self {
             Self::A4 => (595.28, 841.89),
-            Self::Letter => (612.0, 792.0),
+            Self::A5 => (419.53, 595.28),    // 148 × 210 mm
+            Self::B5 => (498.90, 708.66),    // 176 × 250 mm
+            Self::Letter => (612.0, 792.0),  // 8.5 × 11 in
             Self::Trade => (432.0, 648.0),   // 6 × 9 in trade paperback
             Self::Digest => (396.0, 612.0),  // 5.5 × 8.5 in digest
             Self::Custom => (
@@ -35,6 +48,8 @@ impl PageSize {
     pub fn label(self) -> &'static str {
         match self {
             Self::A4 => "A4",
+            Self::A5 => "A5",
+            Self::B5 => "B5",
             Self::Letter => "US Letter",
             Self::Trade => "6 × 9 in",
             Self::Digest => "5.5 × 8.5 in",
@@ -50,6 +65,84 @@ pub enum HeadingNumbering {
     None,
     Decimal,
     Ieee,
+}
+
+impl HeadingNumbering {
+    /// Formats a numbered heading prefix for a normalized 1-based structural level (`1..=6`),
+    /// updating hierarchical counters in place.
+    pub fn format_prefix(self, counters: &mut [usize; 6], level: u8) -> String {
+        let lvl = level.clamp(1, 6);
+        let idx = usize::from(lvl) - 1;
+        match self {
+            Self::None => String::new(),
+            Self::Decimal => {
+                counters[idx] += 1;
+                for c in &mut counters[idx + 1..] {
+                    *c = 0;
+                }
+                let parts: Vec<String> = counters[..=idx]
+                    .iter()
+                    .map(|c| (*c).max(1).to_string())
+                    .collect();
+                format!("{}. ", parts.join("."))
+            }
+            Self::Ieee => match lvl {
+                1 => {
+                    counters[0] += 1;
+                    for c in &mut counters[1..] {
+                        *c = 0;
+                    }
+                    format!("{}. ", to_roman(counters[0]))
+                }
+                2 => {
+                    counters[1] += 1;
+                    for c in &mut counters[2..] {
+                        *c = 0;
+                    }
+                    let ch = (b'A' + ((counters[1] - 1) % 26) as u8) as char;
+                    format!("{ch}. ")
+                }
+                3 => {
+                    counters[2] += 1;
+                    for c in &mut counters[3..] {
+                        *c = 0;
+                    }
+                    format!("{}) ", counters[2])
+                }
+                _ => {
+                    counters[3] += 1;
+                    let ch = (b'a' + ((counters[3] - 1) % 26) as u8) as char;
+                    format!("{ch}) ")
+                }
+            },
+        }
+    }
+}
+
+fn to_roman(mut n: usize) -> String {
+    let table = [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut out = String::new();
+    for (val, sym) in table {
+        while n >= val {
+            out.push_str(sym);
+            n -= val;
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -273,7 +366,15 @@ pub fn builtin_templates() -> Vec<ExportTemplate> {
 /// Loads built-in export templates plus any user-defined templates from
 /// `<config_dir>/export-templates/` (supporting both `<name>.toml` files and
 /// `<name>/template.toml` folders with an optional `extra.css` for EPUB).
+#[cfg(test)]
 pub fn load_export_templates(config_dir: &Path) -> (Vec<ExportTemplate>, Option<String>) {
+    load_export_templates_with_plugins(config_dir, &[])
+}
+
+pub fn load_export_templates_with_plugins(
+    config_dir: &Path,
+    plugin_templates: &[ExportTemplate],
+) -> (Vec<ExportTemplate>, Option<String>) {
     let mut order = Vec::new();
     let mut by_id: BTreeMap<String, ExportTemplate> = BTreeMap::new();
     for template in builtin_templates() {
@@ -312,6 +413,13 @@ pub fn load_export_templates(config_dir: &Path) -> (Vec<ExportTemplate>, Option<
                 Err(err) => errors.push(format!("{}: {err:#}", path.display())),
             }
         }
+    }
+
+    for template in plugin_templates {
+        if !by_id.contains_key(&template.id) {
+            order.push(template.id.clone());
+        }
+        by_id.insert(template.id.clone(), template.clone());
     }
 
     let list = order

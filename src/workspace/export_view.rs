@@ -7,17 +7,18 @@ use ely_core::{
     theme::{ActiveTheme, ControlSize},
 };
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, FontStyle, FontWeight, Keystroke,
-    ParentElement, Role, SharedString, Styled, Subscription, TextRun, Window, canvas, div, fill,
-    point, prelude::*, px, rgb, size,
+    AnyElement, App, AppContext, AvailableSpace, Bounds, Context, Entity, FontStyle, FontWeight,
+    Keystroke, ParentElement, Role, SharedString, Styled, Subscription, TextRun, Window, canvas,
+    div, fill, point, prelude::*, px, rgb, size,
 };
 
 use crate::{
     config::corner_radius,
     export::{
         ExportDocument, ExportFormat, ExportTemplate, FontCatalog, FontRole, FootnoteStyle,
-        LayoutDocument, ResolvedFontFamily, assemble_document, export_bytes, export_templates_dir,
-        layout_document, load_export_templates, markdown::render_compiled_markdown,
+        LayoutDocument, PageSize, ResolvedFontFamily, assemble_document, export_bytes,
+        export_templates_dir, layout_document, load_export_templates_with_plugins,
+        markdown::render_compiled_markdown,
     },
     vault::Kind,
 };
@@ -25,9 +26,7 @@ use crate::{
 use super::{
     Page, Workspace,
     tooltip::IconButton,
-    view::{
-        Field, PANE_HEADER_HEIGHT, TOOLBAR_HEIGHT, column, icon, row, small_label,
-    },
+    view::{Field, column, icon, row, small_label},
 };
 
 pub(super) struct ExportState {
@@ -37,6 +36,7 @@ pub(super) struct ExportState {
     pub(super) template_error: Option<String>,
     pub(super) template_id: String,
     pub(super) font_family: String,
+    pub(super) page_size_override: Option<PageSize>,
     pub(super) footnote_override: Option<FootnoteStyle>,
     pub(super) author_input: Entity<TextInput>,
     pub(super) subtitle_input: Entity<TextInput>,
@@ -57,6 +57,7 @@ pub(super) struct ExportState {
 pub(super) struct LayoutKey {
     template_id: String,
     font_family: String,
+    page_size_override: Option<PageSize>,
     footnote_override: Option<FootnoteStyle>,
     author: String,
     subtitle: String,
@@ -72,6 +73,9 @@ impl ExportState {
             .or_else(|| self.templates.first())
             .cloned()
             .unwrap_or_default();
+        if let Some(page_size) = self.page_size_override {
+            template.page_size = page_size;
+        }
         if let Some(style) = self.footnote_override {
             template.footnotes = style;
         }
@@ -98,6 +102,7 @@ impl ExportState {
         let key = LayoutKey {
             template_id: self.template_id.clone(),
             font_family: self.font_family.clone(),
+            page_size_override: self.page_size_override,
             footnote_override: self.footnote_override,
             author: author.clone(),
             subtitle: subtitle.clone(),
@@ -125,6 +130,26 @@ impl ExportState {
 }
 
 impl Workspace {
+    pub(super) fn refresh_export_templates(&mut self) {
+        let plugin_export_templates = self.plugins.export_templates();
+        for pane in &mut self.panes {
+            let Some(state) = &mut pane.export else {
+                continue;
+            };
+            let (templates, template_error) =
+                load_export_templates_with_plugins(&self.config_dir, &plugin_export_templates);
+            if !templates.iter().any(|t| t.id == state.template_id) {
+                state.template_id = templates
+                    .first()
+                    .map(|t| t.id.clone())
+                    .unwrap_or_else(|| "paper".into());
+            }
+            state.templates = templates;
+            state.template_error = template_error;
+            state.cached_key = None;
+        }
+    }
+
     pub(super) fn open_export_page(
         &mut self,
         slot: usize,
@@ -172,7 +197,9 @@ impl Workspace {
             cover_image,
         );
 
-        let (templates, template_error) = load_export_templates(&self.config_dir);
+        let plugin_export_templates = self.plugins.export_templates();
+        let (templates, template_error) =
+            load_export_templates_with_plugins(&self.config_dir, &plugin_export_templates);
         let default_template = if entry_kind == Kind::Manuscript {
             "novel"
         } else {
@@ -221,6 +248,7 @@ impl Workspace {
             template_error,
             template_id,
             font_family: self.appearance.typography.writing_font.clone(),
+            page_size_override: None,
             footnote_override: None,
             author_input,
             subtitle_input,
@@ -508,7 +536,6 @@ impl Workspace {
         &self,
         slot: usize,
         pane_width: f32,
-        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let Some(state) = &self.panes[slot].export else {
@@ -521,6 +548,8 @@ impl Workspace {
         let active_template_id = state.template_id.clone();
         let templates = state.templates.clone();
         let font_name = state.effective_font(&template).to_owned();
+        let page_size_override = state.page_size_override;
+        let active_page_size = template.page_size;
         let footnote_override = state.footnote_override;
         let active_footnote = template.footnotes;
         let page_index = state.page_index;
@@ -535,28 +564,9 @@ impl Workspace {
             .then(|| render_compiled_markdown(&state.document, &template));
         let layout_for_preview = state.cached_layout.clone();
 
-        let vp = window.viewport_size();
         let narrow = pane_width < 600.;
         let raw_paths = self.platform().raw_paths;
         let show_options = state.mobile_show_options;
-        let page_h = (f32::from(vp.height) - TOOLBAR_HEIGHT - PANE_HEADER_HEIGHT - 24.).max(320.);
-        let sidebar_w = if narrow {
-            pane_width
-        } else if pane_width < 680. {
-            236.
-        } else {
-            284.
-        };
-        let preview_w = if narrow {
-            (pane_width - 24.).max(220.)
-        } else {
-            (pane_width - sidebar_w - 48.).max(240.)
-        };
-        let preview_h = if narrow {
-            (page_h - 84.).max(220.)
-        } else {
-            (page_h - 32.).max(260.)
-        };
 
         // Font list filtered by font_search.
         let font_query = font_search.read(cx).text().trim().to_lowercase();
@@ -578,12 +588,18 @@ impl Workspace {
         // Left settings rail (or full-width scrollable options tab on narrow phones).
         let controls = column()
             .id(("export-controls", slot))
-            .when_else(narrow, |c| c.flex_1().w_full(), |c| {
-                c.w(px(sidebar_w))
-                    .flex_none()
-                    .border_r_1()
-                    .border_color(colors.border)
-            })
+            .when_else(
+                narrow,
+                |c| c.flex_1().w_full(),
+                |c| {
+                    c.w(gpui::relative(0.38))
+                        .min_w(px(224.))
+                        .max_w(px(284.))
+                        .flex_shrink_0()
+                        .border_r_1()
+                        .border_color(colors.border)
+                },
+            )
             .h_full()
             .min_h_0()
             .overflow_y_scroll()
@@ -594,97 +610,144 @@ impl Workspace {
                 column()
                     .gap_1p5()
                     .child(small_label("Format", colors.accent))
-                    .child(row().gap_1().children(ExportFormat::ALL.map(|fmt| {
-                        let active = fmt == format;
-                        Button::new(("export-fmt", slot * 16 + fmt as usize), fmt.label())
-                            .size(ControlSize::Sm)
-                            .variant(if active {
-                                ButtonVariant::Subtle
-                            } else {
-                                ButtonVariant::Ghost
-                            })
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(state) = &mut view.panes[slot].export {
-                                    state.format = fmt;
-                                    state.exported_path = None;
-                                    state.error = None;
-                                }
-                                cx.notify();
-                            }))
-                    }))),
-            )
-            .child(
-                column()
-                    .gap_1p5()
                     .child(
                         row()
-                            .justify_between()
-                            .child(small_label("Style template", colors.accent))
-                            .when(raw_paths, |r| {
-                                r.child(
-                                    IconButton::new(
-                                        ("export-templates-folder", slot),
-                                        IconName::FolderOpen,
-                                    )
+                            .flex_wrap()
+                            .gap_1()
+                            .children(ExportFormat::ALL.map(|fmt| {
+                                let active = fmt == format;
+                                Button::new(("export-fmt", slot * 16 + fmt as usize), fmt.label())
                                     .size(ControlSize::Sm)
-                                    .tooltip("Open export-templates folder")
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        let dir = export_templates_dir(&view.config_dir);
-                                        let _ = fs::create_dir_all(&dir);
-                                        cx.reveal_path(&dir);
-                                    })),
-                                )
-                            }),
-                    )
-                    .child(column().gap_1().children(templates.into_iter().map(|tmpl| {
-                        let selected = tmpl.id == active_template_id;
-                        let id = tmpl.id.clone();
-                        let meta = format!(
-                            "{} · {} col · {}",
-                            tmpl.page_size.label(),
-                            tmpl.columns,
-                            tmpl.footnotes.label()
-                        );
-                        column()
-                            .id(SharedString::from(format!("export-tmpl-{slot}-{id}")))
-                            .debug_selector(move || format!("export-template-{}", tmpl.id))
-                            .role(Role::Button)
-                            .px_2p5()
-                            .py_1p5()
-                            .rounded(corner_radius(cx))
-                            .cursor_pointer()
-                            .when(selected, |el| el.bg(colors.active))
-                            .when(!selected, |el| el.hover(|s| s.bg(colors.hover)))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(state) = &mut view.panes[slot].export {
-                                    state.template_id = id.clone();
-                                    state.footnote_override = None;
-                                    state.cached_key = None;
-                                    state.page_index = 0;
-                                }
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(if selected {
-                                        FontWeight::SEMIBOLD
+                                    .variant(if active {
+                                        ButtonVariant::Subtle
                                     } else {
-                                        FontWeight::NORMAL
+                                        ButtonVariant::Ghost
                                     })
-                                    .child(tmpl.name),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(colors.fg_muted)
-                                    .truncate()
-                                    .child(meta),
-                            )
-                    }))),
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        if let Some(state) = &mut view.panes[slot].export {
+                                            state.format = fmt;
+                                            if fmt == ExportFormat::Markdown {
+                                                state.font_picker_open = false;
+                                            }
+                                            state.exported_path = None;
+                                            state.error = None;
+                                        }
+                                        cx.notify();
+                                    }))
+                            })),
+                    ),
             )
             .when(format != ExportFormat::Markdown, |col| {
                 col.child(
+                    column()
+                        .gap_1p5()
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(small_label("Style template", colors.accent))
+                                .when(raw_paths, |r| {
+                                    r.child(
+                                        IconButton::new(
+                                            ("export-templates-folder", slot),
+                                            IconName::FolderOpen,
+                                        )
+                                        .size(ControlSize::Sm)
+                                        .tooltip("Open export-templates folder")
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            let dir = export_templates_dir(&view.config_dir);
+                                            let _ = fs::create_dir_all(&dir);
+                                            cx.reveal_path(&dir);
+                                        })),
+                                    )
+                                }),
+                        )
+                        .child(column().gap_1().children(templates.into_iter().map(|tmpl| {
+                            let selected = tmpl.id == active_template_id;
+                            let id = tmpl.id.clone();
+                            let meta = format!(
+                                "{} · {} col · {}",
+                                tmpl.page_size.label(),
+                                tmpl.columns,
+                                tmpl.footnotes.label()
+                            );
+                            column()
+                                .id(SharedString::from(format!("export-tmpl-{slot}-{id}")))
+                                .debug_selector(move || format!("export-template-{}", tmpl.id))
+                                .role(Role::Button)
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded(corner_radius(cx))
+                                .cursor_pointer()
+                                .when(selected, |el| el.bg(colors.active))
+                                .when(!selected, |el| el.hover(|s| s.bg(colors.hover)))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    if let Some(state) = &mut view.panes[slot].export {
+                                        state.template_id = id.clone();
+                                        state.page_size_override = None;
+                                        state.footnote_override = None;
+                                        state.cached_key = None;
+                                        state.page_index = 0;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .child(tmpl.name),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(colors.fg_muted)
+                                        .truncate()
+                                        .child(meta),
+                                )
+                        }))),
+                )
+                .when(format == ExportFormat::Pdf, |col| {
+                    col.child(
+                        column()
+                            .gap_1p5()
+                            .child(small_label("Paper size", colors.accent))
+                            .child(
+                                row()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .children(PageSize::PRESETS.into_iter().map(|size| {
+                                        let selected = active_page_size == size;
+                                        Button::new(
+                                            ("export-paper-size", slot * 16 + size as usize),
+                                            size.label(),
+                                        )
+                                        .size(ControlSize::Sm)
+                                        .variant(if selected {
+                                            ButtonVariant::Subtle
+                                        } else {
+                                            ButtonVariant::Ghost
+                                        })
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            if let Some(state) = &mut view.panes[slot].export {
+                                                state.page_size_override =
+                                                    if page_size_override == Some(size) {
+                                                        None
+                                                    } else {
+                                                        Some(size)
+                                                    };
+                                                state.cached_key = None;
+                                                state.page_index = 0;
+                                            }
+                                            cx.notify();
+                                        }))
+                                    })),
+                            ),
+                    )
+                })
+                .child(
                     column()
                         .gap_1p5()
                         .child(small_label("Font", colors.accent))
@@ -782,37 +845,77 @@ impl Workspace {
                         row()
                             .flex_wrap()
                             .gap_1()
-                            .children(
-                                [
-                                    (FootnoteStyle::Page, "Page"),
-                                    (FootnoteStyle::Endnotes, "Endnotes"),
-                                    (FootnoteStyle::IeeeReferences, "IEEE [1]"),
-                                ]
-                                .map(|(style, label)| {
-                                    let selected = active_footnote == style;
-                                    Button::new(
-                                        ("export-fn", slot * 16 + style as usize),
-                                        label,
+                            .when_else(
+                                format == ExportFormat::Markdown,
+                                |r| {
+                                    r.children(
+                                        [
+                                            (
+                                                FootnoteStyle::Endnotes,
+                                                "Standard [^1]",
+                                                active_footnote != FootnoteStyle::IeeeReferences,
+                                            ),
+                                            (
+                                                FootnoteStyle::IeeeReferences,
+                                                "IEEE [1]",
+                                                active_footnote == FootnoteStyle::IeeeReferences,
+                                            ),
+                                        ]
+                                        .map(|(style, label, selected)| {
+                                            Button::new(
+                                                ("export-fn-md", slot * 16 + style as usize),
+                                                label,
+                                            )
+                                            .size(ControlSize::Sm)
+                                            .variant(if selected {
+                                                ButtonVariant::Subtle
+                                            } else {
+                                                ButtonVariant::Ghost
+                                            })
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                if let Some(state) = &mut view.panes[slot].export {
+                                                    state.footnote_override = Some(style);
+                                                    state.cached_key = None;
+                                                }
+                                                cx.notify();
+                                            }))
+                                        }),
                                     )
-                                    .size(ControlSize::Sm)
-                                    .variant(if selected {
-                                        ButtonVariant::Subtle
-                                    } else {
-                                        ButtonVariant::Ghost
-                                    })
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        if let Some(state) = &mut view.panes[slot].export {
-                                            state.footnote_override =
-                                                if footnote_override == Some(style) {
-                                                    None
-                                                } else {
-                                                    Some(style)
-                                                };
-                                            state.cached_key = None;
-                                        }
-                                        cx.notify();
-                                    }))
-                                }),
+                                },
+                                |r| {
+                                    r.children(
+                                        [
+                                            (FootnoteStyle::Page, "Page"),
+                                            (FootnoteStyle::Endnotes, "Endnotes"),
+                                            (FootnoteStyle::IeeeReferences, "IEEE [1]"),
+                                        ]
+                                        .map(|(style, label)| {
+                                            let selected = active_footnote == style;
+                                            Button::new(
+                                                ("export-fn", slot * 16 + style as usize),
+                                                label,
+                                            )
+                                            .size(ControlSize::Sm)
+                                            .variant(if selected {
+                                                ButtonVariant::Subtle
+                                            } else {
+                                                ButtonVariant::Ghost
+                                            })
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                if let Some(state) = &mut view.panes[slot].export {
+                                                    state.footnote_override =
+                                                        if footnote_override == Some(style) {
+                                                            None
+                                                        } else {
+                                                            Some(style)
+                                                        };
+                                                    state.cached_key = None;
+                                                }
+                                                cx.notify();
+                                            }))
+                                        }),
+                                    )
+                                },
                             ),
                     ),
             )
@@ -894,16 +997,7 @@ impl Workspace {
                 });
                 let displayed_page_num = current_page.as_ref().map_or(1, |(_, _, p)| p.number);
                 let page_el = current_page
-                    .map(|(w, h, page)| {
-                        render_paper_preview(
-                            w,
-                            h,
-                            page,
-                            font_name.clone(),
-                            preview_w - 32.,
-                            preview_h - 60.,
-                        )
-                    })
+                    .map(|(w, h, page)| render_paper_preview(w, h, page, font_name))
                     .unwrap_or_else(|| div().into_any_element());
 
                 column()
@@ -920,15 +1014,14 @@ impl Workspace {
                             .flex_1()
                             .w_full()
                             .min_h_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
                             .overflow_hidden()
                             .debug_selector(|| "export-print-preview".into())
                             .child(page_el),
                     )
                     .child(
                         row()
+                            .flex_shrink_0()
+                            .max_w_full()
                             .gap_2()
                             .items_center()
                             .child(
@@ -948,6 +1041,8 @@ impl Workspace {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(colors.fg_muted)
+                                    .min_w_0()
+                                    .text_center()
                                     .debug_selector(|| "export-page-counter".into())
                                     .child(format!(
                                         "Page {} of {}{}",
@@ -1033,7 +1128,14 @@ impl Workspace {
                                 })),
                         )
                         .child(
-                            Button::new(("export-tab-options", slot), "Style & font")
+                            Button::new(
+                                ("export-tab-options", slot),
+                                if format == ExportFormat::Markdown {
+                                    "Options"
+                                } else {
+                                    "Style & font"
+                                },
+                            )
                                 .size(ControlSize::Sm)
                                 .variant(if show_options {
                                     ButtonVariant::Subtle
@@ -1074,12 +1176,38 @@ fn render_paper_preview(
     page_h: f32,
     page: crate::export::layout::LayoutPage,
     font_family: String,
-    max_w: f32,
-    max_h: f32,
 ) -> AnyElement {
-    let scale = (max_w / page_w).min(max_h / page_h).clamp(0.28, 1.5);
-    let draw_w = (page_w * scale).round();
-    let draw_h = (page_h * scale).round();
+    // The preview gets the space left by the options, status and page controls.
+    // Fit the whole page there, including in landscape and split views.
+    canvas(
+        move |bounds, window, cx| {
+            let scale = (f32::from(bounds.size.width) / page_w)
+                .min(f32::from(bounds.size.height) / page_h)
+                .min(1.5);
+            if scale <= 0. {
+                return None;
+            }
+            let size = size(px(page_w * scale), px(page_h * scale));
+            let origin = Bounds::centered_at(bounds.center(), size).origin;
+            let mut paper = preview_sheet(page, font_family, scale);
+            paper.prepaint_as_root(origin, size.map(AvailableSpace::Definite), window, cx);
+            Some(paper)
+        },
+        |_, paper, window, cx| {
+            if let Some(mut paper) = paper {
+                paper.paint(window, cx);
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
+
+fn preview_sheet(
+    page: crate::export::layout::LayoutPage,
+    font_family: String,
+    scale: f32,
+) -> AnyElement {
     let family: SharedString = if font_family.is_empty() {
         "DejaVu Serif".into()
     } else {
@@ -1087,8 +1215,8 @@ fn render_paper_preview(
     };
 
     div()
-        .w(px(draw_w))
-        .h(px(draw_h))
+        .debug_selector(|| "export-paper".into())
+        .size_full()
         .bg(rgb(0xffffff))
         .border_1()
         .border_color(rgb(0xd8d5ce))
@@ -1153,7 +1281,7 @@ fn render_paper_preview(
 
                     for line in &page.lines {
                         for run in &line.runs {
-                            let font_px = px((run.font_size * scale).max(3.5));
+                            let font_px = px(run.font_size * scale);
                             let mut font = gpui::font(if run.face == FontRole::Mono {
                                 SharedString::from("DejaVu Sans Mono")
                             } else {

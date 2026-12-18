@@ -214,12 +214,34 @@ mod tests {
         for action in Action::ALL {
             assert_eq!(Action::parse(&action.name()).as_ref(), Some(action));
         }
-        let keys=parse("[keybinds]\n'CTRL+Space'='open palette'\n'shift + control + p'='open palette'\n'F8'='new template local.notes'\n").unwrap();
+        let keys = parse(
+            "[keybinds]\n\
+             'CTRL+Space'='open palette'\n\
+             'shift + control + p'='open palette'\n\
+             'F8'='new template local.notes'\n\
+             'F9'='plugin command community.story-studio:check-echoes'\n\
+             'F10'='open plugin view community.story-studio:dashboard'\n\
+             'F11'='plugins'\n",
+        )
+        .unwrap();
         assert_eq!(keys.get("Ctrl+Shift+P"), Some(&Action::Palette));
         assert_eq!(
             keys.get("F8"),
             Some(&Action::Template("local.notes".into()))
         );
+        assert_eq!(
+            keys.get("F9"),
+            Some(&Action::PluginCommand(
+                "community.story-studio:check-echoes".into()
+            ))
+        );
+        assert_eq!(
+            keys.get("F10"),
+            Some(&Action::PluginView(
+                "community.story-studio:dashboard".into()
+            ))
+        );
+        assert_eq!(keys.get("F11"), Some(&Action::Plugins));
         assert_eq!(keys.for_action(&Action::Palette).count(), 2);
         assert!(keys.get("Ctrl+B").is_none());
         assert_eq!(normalize("Ctrl++").unwrap(), "Ctrl+Plus");

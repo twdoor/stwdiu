@@ -1,6 +1,6 @@
 use super::{
     Form, Workspace,
-    view::{Field, button, column, icon, icon_button, row, small_label},
+    view::{Field, button, column, icon, icon_button, panel_message, row, small_label},
 };
 use crate::{
     actions::Action,
@@ -226,6 +226,7 @@ impl Workspace {
             }
         };
         row()
+            .flex_wrap()
             .gap_1()
             .p_2()
             .bg(colors.surface)
@@ -233,6 +234,7 @@ impl Workspace {
             .child(
                 column()
                     .flex_1()
+                    .flex_basis(px(160.))
                     .min_w_0()
                     .gap_1()
                     .child(small_label(title, colors.fg))
@@ -279,7 +281,7 @@ impl Workspace {
             )
     }
 
-    pub(super) fn shortcuts_view(&self, max_height: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn shortcuts_view(&self, cx: &Context<Self>) -> Div {
         let colors = &cx.theme().colors;
         let query = self.form_input.read(cx).text().trim().to_lowercase();
         let mut group = None;
@@ -386,29 +388,25 @@ impl Workspace {
             .error
             .as_ref()
             .or(self.binding_error.as_ref());
-        let controls = if self.shortcuts.edit.is_some() {
-            90.
-        } else {
-            48.
-        };
-        let height = (max_height - controls - if error.is_some() { 40. } else { 0. }).max(72.);
         column()
+            .min_h_0()
             .gap_2()
-            .child(self.shortcut_controls(cx))
+            .child(self.shortcut_controls(cx).flex_shrink_0())
             .when_some(error, |body, message| {
-                body.child(
+                body.child(panel_message(
+                    "shortcut-error",
                     div()
                         .text_size(px(12.))
                         .text_color(colors.danger)
                         .child(message.clone()),
-                )
+                ))
             })
             .child(
                 ScrollArea::new("shortcut-actions")
                     .track_scroll(&self.shortcuts.scroll)
                     .vertical()
                     .shadows()
-                    .max_h(px(height))
+                    .min_h_0()
                     .child(rows),
             )
     }

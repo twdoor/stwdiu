@@ -1,16 +1,21 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, btree_map::Entry as MapEntry},
+    collections::BTreeMap,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
+#[cfg(test)]
+use std::collections::btree_map::Entry as MapEntry;
 
 use anyhow::{Context, Result, ensure};
+use chrono::Local;
 use serde::Deserialize;
 
-use crate::vault::{Entry, Kind, visible_path};
+use crate::vault::{Entry, Kind};
+#[cfg(test)]
+use crate::vault::visible_path;
 
 mod style;
 pub(crate) use style::{
@@ -49,17 +54,87 @@ impl DocumentView {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum TemplateFieldKind {
+    #[default]
+    Text,
+    Multiline,
+    Select,
+    Checkbox,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct TemplateField {
+    pub(crate) key: String,
+    pub(crate) label: String,
+    pub(crate) placeholder: String,
+    pub(crate) kind: TemplateFieldKind,
+    pub(crate) options: Vec<String>,
+    pub(crate) default: String,
+    pub(crate) required: bool,
+}
+
+impl Default for TemplateField {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            label: String::new(),
+            placeholder: String::new(),
+            kind: TemplateFieldKind::Text,
+            options: Vec::new(),
+            default: String::new(),
+            required: false,
+        }
+    }
+}
+
+impl TemplateField {
+    pub(crate) fn validate(&self) -> Result<()> {
+        let key = self.key.trim();
+        ensure!(
+            !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')),
+            "Invalid template field key '{}'",
+            self.key
+        );
+        ensure!(
+            !self.label.trim().is_empty() && !self.label.chars().any(char::is_control),
+            "Template field '{}' needs a single-line label",
+            self.key
+        );
+        if self.kind == TemplateFieldKind::Select {
+            ensure!(
+                !self.options.is_empty(),
+                "Select field '{}' must declare at least one option",
+                self.key
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
 enum Starter {
     Builtin(fn(&str) -> String),
     Local(String),
 }
 
+#[derive(Clone)]
 pub(crate) struct Template {
     pub(crate) id: Cow<'static, str>,
+    #[allow(dead_code)]
+    pub(crate) plugin_id: Option<String>,
     name: Cow<'static, str>,
+    pub(crate) description: String,
+    pub(crate) icon: Option<String>,
     default_folder: Cow<'static, str>,
     pub(crate) view: DocumentView,
     pub(crate) style: RendererStyle,
+    pub(crate) fields: Vec<TemplateField>,
     starter: Starter,
 }
 
@@ -73,11 +148,40 @@ impl Template {
         let kind = view.kind();
         Self {
             id: Cow::Borrowed(id),
+            plugin_id: None,
             name: Cow::Borrowed(kind.label()),
+            description: String::new(),
+            icon: None,
             default_folder: Cow::Borrowed(kind.folder()),
             view,
             style,
+            fields: Vec::new(),
             starter: Starter::Builtin(starter),
+        }
+    }
+
+    pub(crate) fn local(
+        id: String,
+        plugin_id: String,
+        name: String,
+        description: String,
+        icon: Option<String>,
+        default_folder: String,
+        style: RendererStyle,
+        fields: Vec<TemplateField>,
+        starter: String,
+    ) -> Self {
+        Self {
+            id: Cow::Owned(id),
+            plugin_id: Some(plugin_id),
+            name: Cow::Owned(name),
+            description,
+            icon,
+            default_folder: Cow::Owned(default_folder),
+            view: DocumentView::Markdown { prose: false },
+            style,
+            fields,
+            starter: Starter::Local(starter),
         }
     }
 
@@ -97,13 +201,79 @@ impl Template {
     }
 
     pub(crate) fn start(&self, title: &str) -> String {
+        self.start_with_vars(title, "", &BTreeMap::new())
+    }
+
+    pub(crate) fn start_with_vars(
+        &self,
+        title: &str,
+        vault_name: &str,
+        values: &BTreeMap<String, String>,
+    ) -> String {
         match &self.starter {
             Starter::Builtin(start) => start(title),
             Starter::Local(markdown) => {
-                format!("{TEMPLATE_MARKER}{} -->\n# {title}\n\n{markdown}", self.id)
+                let rendered = expand_template_vars(markdown, title, vault_name, &self.fields, values);
+                if rendered.starts_with("# ") {
+                    format!("{TEMPLATE_MARKER}{} -->\n{rendered}", self.id)
+                } else {
+                    format!("{TEMPLATE_MARKER}{} -->\n# {title}\n\n{rendered}", self.id)
+                }
             }
         }
     }
+}
+
+pub(crate) fn expand_template_vars(
+    source: &str,
+    title: &str,
+    vault_name: &str,
+    fields: &[TemplateField],
+    values: &BTreeMap<String, String>,
+) -> String {
+    if !source.contains("{{") {
+        return source.to_owned();
+    }
+    let now = Local::now();
+    let date = now.format("%Y-%m-%d").to_string();
+    let time = now.format("%H:%M").to_string();
+    let datetime = now.format("%Y-%m-%d %H:%M").to_string();
+
+    let mut defaults: BTreeMap<&str, &str> = BTreeMap::new();
+    for field in fields {
+        defaults.insert(field.key.as_str(), field.default.as_str());
+    }
+
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 2..];
+        let Some(close) = after_open.find("}}") else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let key = after_open[..close].trim();
+        let replacement = match key {
+            "title" => Some(title),
+            "date" => Some(date.as_str()),
+            "time" => Some(time.as_str()),
+            "datetime" => Some(datetime.as_str()),
+            "vault" => Some(vault_name),
+            other => values
+                .get(other)
+                .map(String::as_str)
+                .or_else(|| defaults.get(other).copied()),
+        };
+        if let Some(value) = replacement {
+            out.push_str(value);
+        } else {
+            out.push_str(&rest[open..open + 2 + close + 2]);
+        }
+        rest = &after_open[close + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 static TEXT: LazyLock<Template> = LazyLock::new(|| {
@@ -160,6 +330,12 @@ pub(crate) struct TemplateRegistry {
 }
 
 impl TemplateRegistry {
+    pub(crate) fn from_local(mut local: Vec<Template>) -> Self {
+        local.sort_by(|a, b| a.id.as_ref().cmp(b.id.as_ref()));
+        Self { local }
+    }
+
+    #[cfg(test)]
     pub(crate) fn load(config_dir: &Path) -> (Self, Vec<String>) {
         let directory = config_dir.join("plugins");
         let mut errors = Vec::new();
@@ -202,6 +378,13 @@ impl TemplateRegistry {
         }
     }
 
+    pub(crate) fn find_local(&self, id: &str) -> Option<(TemplateKey, &Template)> {
+        self.local
+            .binary_search_by(|template| template.id.as_ref().cmp(id))
+            .ok()
+            .map(|index| (TemplateKey::Local(index), &self.local[index]))
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = (TemplateKey, &Template)> {
         [Kind::Text, Kind::Manuscript, Kind::Outline, Kind::Wiki]
             .into_iter()
@@ -220,27 +403,31 @@ impl TemplateRegistry {
         self.renderer(entry).0
     }
 
+    pub(crate) fn template_for(&self, entry: &Entry) -> Option<&Template> {
+        if entry.kind != Kind::Text {
+            return None;
+        }
+        let (id, _) = binding(&entry.text)?;
+        let index = self
+            .local
+            .binary_search_by(|template| template.id.as_ref().cmp(id))
+            .ok()?;
+        Some(&self.local[index])
+    }
+
     pub(crate) fn renderer(&self, entry: &Entry) -> (DocumentView, &RendererStyle) {
-        if entry.kind == Kind::Text
-            && let Some((id, _)) = binding(&entry.text)
-        {
-            return self
-                .local
-                .binary_search_by(|template| template.id.as_ref().cmp(id))
-                .map_or(
-                    (DocumentView::Markdown { prose: false }, &DEFAULT_STYLE),
-                    |index| {
-                        let template = &self.local[index];
-                        (template.view, &template.style)
-                    },
-                );
+        if let Some(template) = self.template_for(entry) {
+            return (template.view, &template.style);
+        }
+        if entry.kind == Kind::Text && binding(&entry.text).is_some() {
+            return (DocumentView::Markdown { prose: false }, &DEFAULT_STYLE);
         }
         let template = builtin(entry.kind);
         (template.view, &template.style)
     }
 }
 
-fn plugin_folders(directory: &Path, errors: &mut Vec<String>) -> Result<Vec<PathBuf>> {
+pub(crate) fn plugin_folders(directory: &Path, errors: &mut Vec<String>) -> Result<Vec<PathBuf>> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -250,7 +437,15 @@ fn plugin_folders(directory: &Path, errors: &mut Vec<String>) -> Result<Vec<Path
     for entry in entries {
         let result = entry.and_then(|entry| Ok((entry.path(), entry.file_type()?)));
         match result {
-            Ok((path, kind)) if kind.is_dir() => folders.push(path),
+            Ok((path, kind))
+                if kind.is_dir()
+                    && !path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with('.')) =>
+            {
+                folders.push(path)
+            }
             Ok(_) => {}
             Err(error) => errors.push(format!("Read {}: {error}", directory.display())),
         }
@@ -259,6 +454,7 @@ fn plugin_folders(directory: &Path, errors: &mut Vec<String>) -> Result<Vec<Path
     Ok(folders)
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LocalManifest {
@@ -268,6 +464,7 @@ struct LocalManifest {
     default_folder: Option<String>,
 }
 
+#[cfg(test)]
 impl LocalManifest {
     fn read(folder: &Path) -> Result<Template> {
         let manifest =
@@ -284,7 +481,7 @@ impl LocalManifest {
             manifest.id
         );
         ensure!(
-            !manifest.id.starts_with("twome."),
+            !is_reserved_id(&manifest.id),
             "Template ID {} is reserved",
             manifest.id
         );
@@ -305,25 +502,36 @@ impl LocalManifest {
             }
         };
         let starter = fs::read_to_string(folder.join("starter.md")).context("Read starter.md")?;
-        Ok(Template {
-            id: Cow::Owned(manifest.id),
-            name: Cow::Owned(name.to_owned()),
-            default_folder: Cow::Owned(default_folder.to_owned()),
-            view: DocumentView::Markdown { prose: false },
-            style: RendererStyle::default(),
-            starter: Starter::Local(starter),
-        })
+        let id = manifest.id;
+        Ok(Template::local(
+            id.clone(),
+            id,
+            name.to_owned(),
+            String::new(),
+            None,
+            default_folder.to_owned(),
+            RendererStyle::default(),
+            Vec::new(),
+            starter,
+        ))
     }
 }
 
-fn valid_id(id: &str) -> bool {
-    id.split('.').all(|segment| {
-        let mut bytes = segment.bytes();
-        bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
-            && bytes.all(|byte| {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
-            })
-    })
+pub(crate) fn is_reserved_id(id: &str) -> bool {
+    id.starts_with("twome.") || id.starts_with("stwdiu.")
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.split('.').all(|segment| {
+            let mut bytes = segment.bytes();
+            bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+                && bytes.all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'-' | b'_')
+                })
+        })
 }
 
 pub(crate) fn binding(source: &str) -> Option<(&str, usize)> {
@@ -446,5 +654,38 @@ mod tests {
                 "{errors:#?}"
             );
         }
+    }
+
+    #[test]
+    fn template_variables_expand_builtin_and_custom_fields() {
+        let fields = vec![
+            TemplateField {
+                key: "pov".into(),
+                label: "POV".into(),
+                default: "Third person".into(),
+                ..Default::default()
+            },
+            TemplateField {
+                key: "status".into(),
+                label: "Status".into(),
+                kind: TemplateFieldKind::Select,
+                options: vec!["Planned".into(), "Draft".into()],
+                default: "Planned".into(),
+                ..Default::default()
+            },
+        ];
+        let mut values = BTreeMap::new();
+        values.insert("pov".into(), "Mara".into());
+        let rendered = expand_template_vars(
+            "## {{title}} ({{vault}})\n- **POV**: {{pov}}\n- **Status**: {{status}}\n- **Unknown**: {{keep}}\n",
+            "Harbour Scene",
+            "Far Shore",
+            &fields,
+            &values,
+        );
+        assert_eq!(
+            rendered,
+            "## Harbour Scene (Far Shore)\n- **POV**: Mara\n- **Status**: Planned\n- **Unknown**: {{keep}}\n"
+        );
     }
 }

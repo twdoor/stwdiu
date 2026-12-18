@@ -297,6 +297,7 @@ fn validate(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) fn new_document(
     vault: &Vault,
     directory: &Path,
@@ -304,12 +305,23 @@ pub(crate) fn new_document(
     template: &templates::Template,
     initial: &str,
 ) -> Result<(PathBuf, String)> {
+    new_document_with_vars(vault, directory, name, template, initial, &BTreeMap::new())
+}
+
+pub(crate) fn new_document_with_vars(
+    vault: &Vault,
+    directory: &Path,
+    name: &str,
+    template: &templates::Template,
+    initial: &str,
+    vars: &BTreeMap<String, String>,
+) -> Result<(PathBuf, String)> {
     let filename = visible_path(name)?;
     ensure!(
         filename.file_name() == Some(filename.as_os_str()) && !name.contains('\\'),
         "Enter a filename without folders"
     );
-    let (path, text) = vault.prepare_document(template, directory, name, initial)?;
+    let (path, text) = vault.prepare_document_with_vars(template, directory, name, initial, vars)?;
     validate(&path)?;
     Ok((path, text))
 }

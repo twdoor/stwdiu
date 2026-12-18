@@ -1,8 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use ely_core::{
     buttons::{Button, ButtonVariant},
-    forms::TextInput,
+    forms::{Switch, TextInput},
     primitives::IconName,
     theme::{ActiveTheme, ControlSize},
 };
@@ -15,7 +18,7 @@ use super::{
 };
 use crate::{
     config::corner_radius,
-    templates::TemplateKey,
+    templates::{TemplateField, TemplateFieldKind, TemplateKey},
     vault::{Kind, Vault, wiki_root},
 };
 
@@ -27,6 +30,8 @@ pub(super) struct CreationFields {
     pub destination: Option<PathBuf>,
     pub outline: Option<PathBuf>,
     pub initial: Option<Entity<TextInput>>,
+    pub custom_inputs: BTreeMap<String, Entity<TextInput>>,
+    pub custom_values: BTreeMap<String, String>,
     pub picker: Option<Picker>,
     pub from_files: bool,
     pub focus: Option<FocusHandle>,
@@ -91,12 +96,110 @@ impl Workspace {
                     "Write here…"
                 })
         });
-        CreationFields {
+        let mut fields = CreationFields {
             destination,
             initial: Some(initial),
             focus: Some(cx.focus_handle()),
             ..Default::default()
+        };
+        if let Form::New(key) = form {
+            let defs = self.templates.get(key).fields.clone();
+            Self::init_template_fields(&mut fields, &defs, window, cx);
         }
+        fields
+    }
+
+    pub(super) fn init_template_fields(
+        fields: &mut CreationFields,
+        defs: &[TemplateField],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        fields.custom_inputs.clear();
+        fields.custom_values.clear();
+        for def in defs {
+            match def.kind {
+                TemplateFieldKind::Text | TemplateFieldKind::Multiline => {
+                    let placeholder = if def.placeholder.is_empty() {
+                        def.label.clone()
+                    } else {
+                        def.placeholder.clone()
+                    };
+                    let default = def.default.clone();
+                    let label = def.label.clone();
+                    let multiline = def.kind == TemplateFieldKind::Multiline;
+                    let input = cx.new(|cx| {
+                        let mut field = TextInput::new(window, cx)
+                            .label(label)
+                            .placeholder(placeholder);
+                        if multiline {
+                            field = field.multi_line(2, 4);
+                        }
+                        if !default.is_empty() {
+                            field.set_text(&default, cx);
+                        }
+                        field
+                    });
+                    fields.custom_inputs.insert(def.key.clone(), input);
+                }
+                TemplateFieldKind::Select => {
+                    let initial = if !def.default.is_empty() && def.options.contains(&def.default) {
+                        def.default.clone()
+                    } else {
+                        def.options.first().cloned().unwrap_or_default()
+                    };
+                    fields.custom_values.insert(def.key.clone(), initial);
+                }
+                TemplateFieldKind::Checkbox => {
+                    let checked = matches!(
+                        def.default.trim().to_ascii_lowercase().as_str(),
+                        "true" | "yes" | "1" | "on"
+                    );
+                    fields.custom_values.insert(
+                        def.key.clone(),
+                        if checked { "true" } else { "false" }.into(),
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn creation_template_vars(&self, form: Form, cx: &App) -> BTreeMap<String, String> {
+        let mut vars = BTreeMap::new();
+        let Form::New(key) = form else {
+            return vars;
+        };
+        for def in &self.templates.get(key).fields {
+            let value = match def.kind {
+                TemplateFieldKind::Text | TemplateFieldKind::Multiline => self
+                    .creation_fields
+                    .custom_inputs
+                    .get(&def.key)
+                    .map(|input| input.read(cx).text().trim().to_owned())
+                    .unwrap_or_else(|| def.default.clone()),
+                TemplateFieldKind::Select | TemplateFieldKind::Checkbox => self
+                    .creation_fields
+                    .custom_values
+                    .get(&def.key)
+                    .cloned()
+                    .unwrap_or_else(|| def.default.clone()),
+            };
+            vars.insert(def.key.clone(), value);
+        }
+        vars
+    }
+
+    fn missing_required_field(&self, form: Form, cx: &App) -> Option<String> {
+        let Form::New(key) = form else {
+            return None;
+        };
+        let vars = self.creation_template_vars(form, cx);
+        for def in &self.templates.get(key).fields {
+            if def.required && vars.get(&def.key).is_none_or(|v| v.trim().is_empty()) {
+                return Some(format!("Enter {}", def.label));
+            }
+        }
+        None
     }
 
     pub(super) fn new_vault_fields(&self, cx: &Context<Self>) -> Div {
@@ -249,6 +352,103 @@ impl Workspace {
             body =
                 body.child(self.creation_selector(Pick::Folder, folder_label(folder), compact, cx));
         }
+        if let Form::New(key) = form {
+            let defs = &self.templates.get(key).fields;
+            if !defs.is_empty() {
+                let mut custom_box = column().gap_2().pt_1();
+                for def in defs {
+                    let key_name = def.key.clone();
+                    let label = if def.required {
+                        format!("{} *", def.label)
+                    } else {
+                        def.label.clone()
+                    };
+                    match def.kind {
+                        TemplateFieldKind::Text | TemplateFieldKind::Multiline => {
+                            if let Some(input) = fields.custom_inputs.get(&def.key) {
+                                custom_box = custom_box.child(
+                                    column()
+                                        .gap_1()
+                                        .child(small_label(label, colors.fg_muted))
+                                        .child(Field::new(input)),
+                                );
+                            }
+                        }
+                        TemplateFieldKind::Select => {
+                            let current = fields
+                                .custom_values
+                                .get(&def.key)
+                                .cloned()
+                                .unwrap_or_else(|| def.default.clone());
+                            custom_box = custom_box.child(
+                                column()
+                                    .gap_1()
+                                    .child(small_label(label, colors.fg_muted))
+                                    .child(row().flex_wrap().gap_1().children(
+                                        def.options.iter().enumerate().map(|(i, option)| {
+                                            let selected = *option == current;
+                                            let field_key = key_name.clone();
+                                            let chosen = option.clone();
+                                            Button::new(
+                                                gpui::SharedString::from(format!(
+                                                    "tpl-select-{key_name}-{i}"
+                                                )),
+                                                option.clone(),
+                                            )
+                                            .size(ControlSize::Sm)
+                                            .variant(if selected {
+                                                ButtonVariant::Subtle
+                                            } else {
+                                                ButtonVariant::Ghost
+                                            })
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                view.creation_fields
+                                                    .custom_values
+                                                    .insert(field_key.clone(), chosen.clone());
+                                                cx.notify();
+                                            }))
+                                        }),
+                                    )),
+                            );
+                        }
+                        TemplateFieldKind::Checkbox => {
+                            let checked = fields
+                                .custom_values
+                                .get(&def.key)
+                                .is_some_and(|v| v == "true");
+                            let field_key = key_name.clone();
+                            let workspace = cx.weak_entity();
+                            custom_box = custom_box.child(
+                                row()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(div().flex_1().min_w_0().text_size(px(13.)).child(label))
+                                    .child(
+                                        div().flex_shrink_0().child(
+                                            Switch::new(
+                                                gpui::SharedString::from(format!(
+                                                    "tpl-check-{key_name}"
+                                                )),
+                                                checked,
+                                            )
+                                            .on_change(move |next, _, cx| {
+                                                let _ = workspace.update(cx, |view, cx| {
+                                                    view.creation_fields.custom_values.insert(
+                                                        field_key.clone(),
+                                                        if next { "true" } else { "false" }.into(),
+                                                    );
+                                                    cx.notify();
+                                                });
+                                            }),
+                                        ),
+                                    ),
+                            );
+                        }
+                    }
+                }
+                body = body.child(custom_box);
+            }
+        }
         if form == Form::new_document(Kind::Manuscript) {
             let selected = fields
                 .outline
@@ -319,11 +519,15 @@ impl Workspace {
             .zip(self.vault.as_ref())
             .filter(|_| !title.is_empty())
             .map(|(folder, vault)| vault.document_path(kind, folder, title));
+        let missing_field = self.missing_required_field(form, cx);
         let error = self
             .form_error
             .clone()
-            .or_else(|| path.as_ref()?.as_ref().err().map(ToString::to_string));
-        let disabled = title.is_empty() || path.as_ref().is_some_and(Result::is_err);
+            .or_else(|| path.as_ref()?.as_ref().err().map(ToString::to_string))
+            .or(missing_field.clone());
+        let disabled = title.is_empty()
+            || path.as_ref().is_some_and(Result::is_err)
+            || missing_field.is_some();
         row()
             .pt_2()
             .gap_2()

@@ -4,7 +4,7 @@ use std::{
 };
 
 use ely_core::theme::ActiveTheme;
-use gpui::{AnyElement, Context, Keystroke, Window, anchored, point, prelude::*, px};
+use gpui::{AnyElement, Context, Keystroke, Window, point, prelude::*, px};
 use pulldown_cmark::{Event, Tag};
 
 use super::{
@@ -181,12 +181,7 @@ impl Workspace {
                 .id("link-completion")
                 .debug_selector(|| "link-completion".into())
                 .occlude()
-                .when(self.touch_ui(), |card| {
-                    let viewport = window.viewport_size();
-                    card.max_w((viewport.width - px(16.)).max(px(40.)))
-                        .max_h((viewport.height * 0.48).max(px(48.)))
-                        .overflow_y_scroll()
-                })
+                .overflow_y_scroll()
                 .p_2()
                 .children(options.into_iter().enumerate().map(|(index, path)| {
                     row()
@@ -196,9 +191,8 @@ impl Workspace {
                         .py_1()
                         .gap_2()
                         .cursor_pointer()
-                        .when(self.touch_ui(), |item| {
-                            item.min_h(px(44.)).flex_shrink_0()
-                        })
+                        .flex_shrink_0()
+                        .when(self.touch_ui(), |item| item.min_h(px(44.)))
                         .when(index == selected, |row| row.bg(colors.selection))
                         .hover(|row| row.bg(colors.hover))
                         .child(
@@ -222,14 +216,13 @@ impl Workspace {
                         }))
                 }));
         Some(
-            anchored()
-                .position(point(position.left(), position.bottom() + px(4.)))
-                .snap_to_window()
-                .child(super::edge_surface::Cutout::floating(
-                    "link-completion-cutout",
-                    card,
-                ))
-                .into_any_element(),
+            super::edge_surface::Cutout::anchored(
+                window,
+                "link-completion-cutout",
+                point(position.left(), position.bottom() + px(4.)),
+                card,
+            )
+            .into_any_element(),
         )
     }
 }

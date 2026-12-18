@@ -235,7 +235,14 @@ impl Workspace {
                 for (key, template) in self.templates.iter() {
                     let kind = template.view.kind();
                     let detail = match key {
-                        TemplateKey::Local(_) => folder_label(template.default_folder()),
+                        TemplateKey::Local(_) => {
+                            let folder = folder_label(template.default_folder());
+                            if template.description.is_empty() {
+                                folder
+                            } else {
+                                format!("{folder} · {}", template.description)
+                            }
+                        }
                         TemplateKey::Builtin(Kind::Text) => "A standalone draft".into(),
                         TemplateKey::Builtin(Kind::Manuscript) => {
                             "A book made of linked chapters".into()
@@ -247,10 +254,14 @@ impl Workspace {
                             "An entry in your reference library".into()
                         }
                     };
+                    let glyph = crate::plugins::ui::resolve_icon(
+                        template.icon.as_deref(),
+                        kind_icon(kind),
+                    );
                     add(
                         template.name().into(),
                         detail,
-                        kind_icon(kind),
+                        glyph,
                         Target::Template(key),
                         form == Form::New(key),
                     );
@@ -381,6 +392,8 @@ impl Workspace {
                     self.creation_fields.folder_chosen = false;
                 }
                 self.form = Some((slot, Form::New(key)));
+                let defs = self.templates.get(key).fields.clone();
+                Self::init_template_fields(&mut self.creation_fields, &defs, window, cx);
                 self.form_input.update(cx, |field, cx| {
                     field.set_placeholder(format!("{} title", self.templates.get(key).name()), cx);
                 });
@@ -449,14 +462,15 @@ impl Workspace {
         let query = picker.query.clone();
         let selected = picker.selected;
         let workspace = cx.weak_entity();
-        let viewport = window.viewport_size();
         let mut body = column()
-            .w((picker.anchor.size.width - px(24.))
-                .max(px(310.))
-                .min(viewport.width - px(48.)))
+            .min_h_0()
             .gap_2()
             .debug_selector(|| "creation-picker".into())
-            .child(Field::new(&picker.query).clearable());
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(Field::new(&picker.query).clearable()),
+            );
         if choices.is_empty()
             || (pick == Pick::Outline
                 && choices.len() == 1
@@ -482,9 +496,8 @@ impl Workspace {
                     .child(message),
             );
         } else {
-            let height = px(44. * choices.len() as f32)
-                .min(px(264.))
-                .min(viewport.height * 0.52);
+            const ROW_HEIGHT: f32 = 44.;
+            let height = px(ROW_HEIGHT * choices.len().min(6) as f32);
             let list = uniform_list("creation-choices", choices.len(), move |range, _, cx| {
                 let colors = &cx.theme().colors;
                 range
@@ -501,7 +514,7 @@ impl Workspace {
                         row()
                             .id(("creation-choice", index))
                             .group("creation-choice")
-                            .h(px(44.))
+                            .h(px(ROW_HEIGHT))
                             .w_full()
                             .pl_2()
                             .pr_4()
@@ -542,13 +555,14 @@ impl Workspace {
                     })
                     .collect()
             })
-            .w_full()
-            .h(height)
+            .size_full()
             .track_scroll(&picker.scroll);
             body = body.child(
                 column()
                     .id("creation-results")
                     .relative()
+                    .h(height)
+                    .min_h_0()
                     .role(Role::ListBox)
                     .aria_label(pick.label())
                     .child(list)
@@ -567,9 +581,17 @@ impl Workspace {
             "creation-picker-cutout",
             picker.anchor.bottom_left() + point(px(0.), px(4.)),
             column()
+                .w(picker.anchor.size.width.max(px(334.)))
                 .p_3()
                 .occlude()
-                .child(FocusScope::new(&picker.focus).trap().child(body)),
+                .child(
+                    FocusScope::new(&picker.focus)
+                        .trap()
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        .child(body),
+                ),
             cx.listener(|view, _, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();

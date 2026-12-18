@@ -442,6 +442,18 @@ fn vault_home_browses_one_category_in_a_grid(cx: &mut TestAppContext) {
     let second = app.debug_bounds("home-card/Manuscripts/Second.md").unwrap();
     assert_eq!(first.top(), second.top());
     assert!(first.right() < second.left());
+    for (width, stacked) in [(480., true), (1240., false)] {
+        app.simulate_resize(size(px(width), px(810.)));
+        app.update(|window, cx| window.simulate_next_frame(cx));
+        let first = app.debug_bounds("home-card/Manuscripts/First.md").unwrap();
+        let second = app.debug_bounds("home-card/Manuscripts/Second.md").unwrap();
+        assert_eq!(
+            first.bottom() <= second.top(),
+            stacked,
+            "{first:?} {second:?}"
+        );
+        assert_eq!(first.size.width, second.size.width);
+    }
     assert!(app.debug_bounds("home-card/Wikis/World").is_none());
     let wikis = app.debug_bounds("home-category-Wikis").unwrap();
     app.simulate_click(wikis.center(), gpui::Modifiers::default());
@@ -3283,6 +3295,7 @@ fn local_template_documents_use_the_shared_editor_and_keep_their_binding(cx: &mu
     let marker = "<!-- twome: template local.character-sheet -->\n";
     let saved = fs::read_to_string(directory.path().join(path)).unwrap();
     assert!(saved.starts_with(&format!("{marker}# Mara\n\n## Overview")));
+    assert!(app.debug_bounds("template-entry-heading").is_some());
     assert!(app.debug_bounds("visual-markdown-editor").is_some());
     assert!(app.debug_bounds("markdown-heading-level-2").is_some());
     let overview = app.debug_bounds("template-section/Overview").unwrap();
@@ -3391,6 +3404,121 @@ fn local_template_documents_use_the_shared_editor_and_keep_their_binding(cx: &mu
     let saved = fs::read_to_string(moved_path).unwrap();
     assert!(saved.starts_with(marker));
     assert!(saved.contains("Added without the plugin."));
+}
+
+#[gpui::test]
+fn template_fields_edit_inline_without_raw_markdown_and_notices_auto_fade(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let plugin = config.path().join("plugins").join("character");
+    fs::create_dir_all(plugin.join("templates")).unwrap();
+    fs::write(
+        plugin.join("plugin.toml"),
+        r#"version = 2
+id = "official.char-inline"
+name = "Character Inline"
+
+[[templates]]
+id = "sheet"
+name = "character sheet"
+default_folder = "Characters"
+starter = "templates/sheet.md"
+style = "templates/sheet.style.toml"
+
+[[templates.fields]]
+key = "role"
+label = "Role"
+kind = "select"
+options = ["Protagonist", "Supporting"]
+default = "Supporting"
+
+[[templates.fields]]
+key = "goal"
+label = "Goal"
+default = ""
+"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("templates/sheet.md"),
+        "## Overview\n\n- **Role**: {{role}}\n- **Goal**: {{goal}}\n\n## Background\n\n## Notes\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("templates/sheet.style.toml"),
+        "[sections.Overview]\nlayout = \"grid\"\ncolumns = 2\n\n[sections.Notes]\nlayout = \"collapsed\"\n",
+    )
+    .unwrap();
+
+    Vault::open(directory.path()).unwrap();
+    let doc_path = Path::new("Characters/Elena.md");
+    fs::create_dir_all(directory.path().join("Characters")).unwrap();
+    fs::write(
+        directory.path().join(doc_path),
+        "<!-- twome: template official.char-inline.sheet -->\n# Elena\n\n## Overview\n\n- **Role**: Supporting\n- **Goal**:\n\n## Background\n\n## Notes\n",
+    )
+    .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, doc_path.to_owned(), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    assert!(app.debug_bounds("template-entry-heading").is_some());
+    assert!(app.debug_bounds("template-grid").is_some());
+
+    // Clicking an empty field opens an inline input while keeping the grid structured (never raw Markdown).
+    let goal = app.debug_bounds("empty-template-field/Goal").unwrap();
+    app.simulate_click(goal.center(), gpui::Modifiers::default());
+    assert!(app.debug_bounds("template-inline-field").is_some());
+    assert!(app.debug_bounds("template-grid").is_some());
+    cx.simulate_input(handle.into(), "Find the silver key");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    app.run_until_parked();
+    assert!(app.debug_bounds("template-inline-field").is_none());
+    assert!(app.debug_bounds("template-field/Goal").is_some());
+
+    // Clicking a filled field also edits inline without exploding the property card.
+    let role = app.debug_bounds("template-field/Role").unwrap();
+    app.simulate_click(role.center(), gpui::Modifiers::default());
+    assert!(app.debug_bounds("template-inline-field").is_some());
+    assert!(app.debug_bounds("template-grid").is_some());
+    cx.simulate_keystrokes(handle.into(), "ctrl-a");
+    cx.simulate_input(handle.into(), "Protagonist");
+    cx.simulate_keystrokes(handle.into(), "ctrl-s");
+    app.run_until_parked();
+
+    let saved = fs::read_to_string(directory.path().join(doc_path)).unwrap();
+    assert!(saved.contains("- **Role**: Protagonist"), "{saved}");
+    assert!(saved.contains("- **Goal**: Find the silver key"), "{saved}");
+
+    // Informational notices appear calmly in `notice` (not red `status`) and auto-fade.
+    handle
+        .update(cx, |view, _, cx| {
+            view.set_notice("Installed demo", cx);
+            assert_eq!(view.notice.as_deref(), Some("Installed demo"));
+            assert!(view.status.is_none());
+        })
+        .unwrap();
+    cx.dispatcher.advance_clock(Duration::from_secs(4));
+    app.run_until_parked();
+    handle
+        .update(cx, |view, _, _| {
+            assert!(view.notice.is_none());
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -5690,6 +5818,167 @@ fn per_vault_spellcheck_language_switches_automatically_between_vaults(cx: &mut 
 }
 
 #[gpui::test]
+fn multilingual_vault_and_global_spellcheck_accepts_secondary_language_words(
+    cx: &mut TestAppContext,
+) {
+    let config = tempfile::tempdir().unwrap();
+    let dicts = config.path().join("dictionaries");
+    fs::create_dir_all(&dicts).unwrap();
+    fs::write(dicts.join("en_US.aff"), "SET UTF-8\n").unwrap();
+    fs::write(dicts.join("en_US.dic"), "3\nquiet\nhunter\nwrite\n").unwrap();
+    fs::write(dicts.join("ro_RO.aff"), "SET UTF-8\n").unwrap();
+    fs::write(dicts.join("ro_RO.dic"), "3\nstrigoi\nbalaur\nșcoală\n").unwrap();
+    fs::write(dicts.join("de_DE.aff"), "SET UTF-8\n").unwrap();
+    fs::write(dicts.join("de_DE.dic"), "2\nwanderlust\nwald\n").unwrap();
+
+    let folklore_vault = tempfile::tempdir().unwrap();
+    let other_vault = tempfile::tempdir().unwrap();
+    Vault::open(folklore_vault.path()).unwrap();
+    Vault::open(other_vault.path()).unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(folklore_vault.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    // Initially only English is active, so Romanian folklore words are flagged.
+    handle
+        .update(cx, |view, _, cx| {
+            let checker = view.active_spellchecker().expect("English checker loaded");
+            assert_eq!(checker.language, "en_US");
+            assert_eq!(checker.languages, vec!["en_US"]);
+            assert!(checker.is_correct("quiet"));
+            assert!(!checker.is_correct("strigoi"));
+
+            // Add Romanian as an additional language for this vault only.
+            view.add_vault_spellcheck_language("ro_RO", cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            let checker = view
+                .active_spellchecker()
+                .expect("Multilingual checker loaded");
+            // Primary language remains English (used for EPUB metadata and tie-breaking).
+            assert_eq!(checker.language, "en_US");
+            assert_eq!(checker.languages, vec!["en_US", "ro_RO"]);
+            assert!(checker.is_correct("quiet"));
+            assert!(checker.is_correct("strigoi"));
+            assert!(checker.is_correct("balaur"));
+            assert!(checker.is_correct("școală"));
+            assert!(checker.is_correct("şcoală"));
+            assert!(checker.is_correct("strigoi-hunter"));
+            assert!(!checker.is_correct("wrng"));
+            assert!(!checker.is_correct("wanderlust"));
+
+            // Vault config persisted only extra_languages without overriding primary.
+            let persisted = crate::spellcheck::load_vault_spell_config(folklore_vault.path());
+            assert_eq!(persisted.language, None);
+            assert_eq!(persisted.extra_languages, vec!["ro_RO"]);
+
+            // Open Settings -> Writing so we can verify the language chip renders cleanly.
+            view.open_settings_tab(settings::Tab::Writing, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    let panel = app
+        .debug_bounds("settings-body")
+        .expect("settings body rendered");
+    let chip = app
+        .debug_bounds("vault-extra-lang-ro_RO")
+        .expect("Romanian vault extra language chip rendered");
+    let add_btn = app
+        .debug_bounds("vault-spellcheck-add-language")
+        .expect("vault add language button rendered");
+    assert!(chip.right() <= panel.right());
+    assert!(add_btn.right() <= panel.right());
+
+    // Adding an uninstalled extra language surfaces a download button without clobbering en_US or ro_RO.
+    handle
+        .update(cx, |view, window, cx| {
+            view.add_vault_spellcheck_language("fr_FR", cx);
+            let missing: Vec<&str> = view
+                .missing_spellcheck_downloads()
+                .into_iter()
+                .map(|entry| entry.code)
+                .collect();
+            assert_eq!(missing, vec!["fr_FR"]);
+            view.remove_vault_spellcheck_language("fr_FR", cx);
+
+            // Switch to the other vault: Romanian drops off automatically.
+            assert!(view.open_folder(other_vault.path(), window, cx));
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, _, cx| {
+            let checker = view
+                .active_spellchecker()
+                .expect("English checker loaded for other vault");
+            assert_eq!(checker.languages, vec!["en_US"]);
+            assert!(checker.is_correct("quiet"));
+            assert!(!checker.is_correct("strigoi"));
+
+            // Adding a global extra language applies across vaults.
+            view.add_global_spellcheck_language("de_DE", cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            let checker = view
+                .active_spellchecker()
+                .expect("English + German checker loaded");
+            assert_eq!(checker.languages, vec!["en_US", "de_DE"]);
+            assert!(checker.is_correct("wanderlust"));
+            assert!(!checker.is_correct("strigoi"));
+
+            // Switching back to the folklore vault layers vault extras on top of global extras.
+            assert!(view.open_folder(folklore_vault.path(), window, cx));
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, _, cx| {
+            let checker = view
+                .active_spellchecker()
+                .expect("English + German + Romanian checker loaded");
+            assert_eq!(checker.languages, vec!["en_US", "de_DE", "ro_RO"]);
+            assert!(checker.is_correct("quiet"));
+            assert!(checker.is_correct("wanderlust"));
+            assert!(checker.is_correct("strigoi"));
+
+            view.remove_global_spellcheck_language("de_DE", cx);
+            view.remove_vault_spellcheck_language("ro_RO", cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, _, _| {
+            let checker = view
+                .active_spellchecker()
+                .expect("English checker restored");
+            assert_eq!(checker.languages, vec!["en_US"]);
+            assert!(!crate::spellcheck::vault_spellcheck_config_path(folklore_vault.path()).exists());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn export_command_opens_print_preview_and_exports_ieee_pdf_epub_and_markdown(
     cx: &mut TestAppContext,
 ) {
@@ -5803,6 +6092,19 @@ fn export_command_opens_print_preview_and_exports_ieee_pdf_epub_and_markdown(
         })
         .unwrap();
 
+    for (width, height) in [(570., 510.), (920., 360.), (1240., 810.)] {
+        app.simulate_resize(size(px(width), px(height)));
+        let preview = app.debug_bounds("export-print-preview").unwrap();
+        let sheet = app.debug_bounds("export-paper").unwrap();
+        let counter = app.debug_bounds("export-page-counter").unwrap();
+        assert!(sheet.size.width > px(0.) && sheet.size.height > px(0.));
+        assert!(sheet.left() >= preview.left() && sheet.right() <= preview.right());
+        assert!(sheet.top() >= preview.top() && sheet.bottom() <= preview.bottom());
+        assert!(sheet.bottom() <= counter.top() && counter.bottom() <= px(height));
+        assert!((sheet.center().y - preview.center().y).abs() <= px(1.));
+        assert!((sheet.center().x - preview.center().x).abs() <= px(1.));
+    }
+
     // Verify clicking a template inside the Export page switches it without closing the page.
     app.run_until_parked();
     let tmpl_bounds = app
@@ -5812,11 +6114,47 @@ fn export_command_opens_print_preview_and_exports_ieee_pdf_epub_and_markdown(
     app.run_until_parked();
 
     handle
-        .update(cx, |view, window, cx| {
+        .update(cx, |view, _, cx| {
             assert_eq!(view.panes[0].page, Page::Export(paper.clone()));
             assert_eq!(
                 view.panes[0].export.as_ref().map(|s| s.template_id.as_str()),
                 Some("ieee")
+            );
+            // Switching to Markdown hides PDF/EPUB print style templates and font picker.
+            view.panes[0].export.as_mut().unwrap().format = crate::export::ExportFormat::Markdown;
+            cx.notify();
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("export-template-ieee").is_none());
+    assert!(app.debug_bounds("export-font-trigger").is_none());
+
+    // Installing a plugin while the Export page is open refreshes its export templates immediately.
+    let plugin_dir = config.path().join("plugins/live-chapbook");
+    fs::create_dir_all(plugin_dir.join("exports")).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        "version = 2\nid = \"local.live-chapbook\"\nname = \"Live Chapbook\"\n\n[[export_templates]]\nid = \"chapbook\"\npath = \"exports/chapbook.toml\"\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("exports/chapbook.toml"),
+        "name = \"Chapbook\"\npage_size = \"digest\"\n",
+    )
+    .unwrap();
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.panes[0].export.as_mut().unwrap().format = crate::export::ExportFormat::Pdf;
+            view.reload_plugins(cx);
+            assert!(
+                view.panes[0]
+                    .export
+                    .as_ref()
+                    .unwrap()
+                    .templates
+                    .iter()
+                    .any(|t| t.id == "plugin.local.live-chapbook.chapbook")
             );
             // Navigating Back returns to the original document.
             view.travel(0, false, window, cx);
@@ -6020,4 +6358,636 @@ fn smart_typography_converts_quotes_dashes_and_ellipses_while_preserving_code(
             assert!(text.ends_with("\n---"), "horizontal rule altered: {text:?}");
         })
         .unwrap();
+}
+
+#[gpui::test]
+fn v2_lua_plugin_supports_commands_views_panels_blocks_hooks_and_settings(cx: &mut TestAppContext) {
+    fn copy_tree(src: &Path, dst: &Path) {
+        fs::create_dir_all(dst).unwrap();
+        for entry in fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let target = dst.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+
+    // Install Story Studio as a vault-local plugin inside .twome/plugins/.
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/story-studio");
+    copy_tree(&example, &directory.path().join(".twome/plugins/story-studio"));
+
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let draft = vault.create(Kind::Text, "Harbour Fog").unwrap();
+    vault
+        .save_editor_text(
+            &draft,
+            "# Harbour Fog\n\nThe lantern glowed beside the lantern post.\n\n```timeline\nDay 1 | Dawn Arrival | Fog rolls over the jetty | Act I\n```\n"
+                .into(),
+        )
+        .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    // Verify plugin loaded from vault scope and registered its custom block, template, commands, views.
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.plugins.errors.is_empty(), "{:?}", view.plugins.errors);
+            assert!(view.plugins.plugin("community.story-studio").is_some());
+            assert!(view.templates.find_local("community.story-studio.scene-card").is_some());
+
+            // Open draft containing custom ```timeline block and verify it renders.
+            view.open_document(0, draft.clone(), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(
+        app.debug_bounds("plugin-block/timeline").is_some(),
+        "custom ```timeline block should render inside document"
+    );
+
+    // Open the Prose Inspector side panel beside the document.
+    handle
+        .update(cx, |view, window, cx| {
+            view.run_action(
+                0,
+                crate::actions::Action::PluginView(
+                    "community.story-studio:prose-inspector".into(),
+                ),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(
+        app.debug_bounds("plugin-panel/community.story-studio:prose-inspector")
+            .is_some(),
+        "plugin side panel should open beside the document"
+    );
+
+    // Execute a Lua command that creates a report document in the vault.
+    handle
+        .update(cx, |view, window, cx| {
+            view.run_action(
+                0,
+                crate::actions::Action::PluginCommand(
+                    "community.story-studio:create-summary-note".into(),
+                ),
+                window,
+                cx,
+            );
+            assert!(
+                view.vault
+                    .as_ref()
+                    .unwrap()
+                    .entries
+                    .keys()
+                    .any(|p| p.starts_with("Reports/")),
+                "vault report should be created by Lua command"
+            );
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    // Open the full-page Story Dashboard view and verify it renders.
+    handle
+        .update(cx, |view, window, cx| {
+            view.run_action(
+                0,
+                crate::actions::Action::PluginView("community.story-studio:dashboard".into()),
+                window,
+                cx,
+            );
+            assert!(matches!(
+                view.panes[0].page,
+                Page::PluginView { ref plugin_id, ref view_id }
+                    if plugin_id == "community.story-studio" && view_id == "dashboard"
+            ));
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(
+        app.debug_bounds("plugin-view/community.story-studio:dashboard")
+            .is_some(),
+        "full-page plugin view should render"
+    );
+
+    // Open Settings -> Plugins and verify plugin card & disable toggle work live.
+    handle
+        .update(cx, |view, window, cx| {
+            view.run_action(0, crate::actions::Action::Plugins, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(
+        app.debug_bounds("plugin-card/community.story-studio")
+            .is_some(),
+        "Settings -> Plugins should show installed plugin card"
+    );
+
+    // Disabling the plugin removes its template/views/commands cleanly.
+    handle
+        .update(cx, |view, _, cx| {
+            let root = view.vault.as_ref().unwrap().root.clone();
+            view.plugins
+                .set_enabled(
+                    &view.config_dir,
+                    Some(&root),
+                    "community.story-studio",
+                    false,
+                )
+                .unwrap();
+            view.templates = view.plugins.template_registry();
+            assert!(view.templates.find_local("community.story-studio.scene-card").is_none());
+            assert_eq!(view.plugins.commands().count(), 0);
+            cx.notify();
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn settings_header_tabs_and_actions_stay_inside_panel_without_overlap(cx: &mut TestAppContext) {
+    for width in [1240., 760., 744., 740., 700., 680., 640., 620., 600., 580., 540., 480.] {
+        let directory = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let plugin_dir = config.path().join("plugins/wide-plugin");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        fs::write(
+            plugin_dir.join("plugin.toml"),
+            "version = 2\nid = \"local.wide-plugin\"\nname = \"A Very Long Plugin Name For Layout Verification\"\ndescription = \"Long description text that should wrap cleanly inside the settings panel without pushing the enable toggle past the card edge.\"\n",
+        )
+        .unwrap();
+        let _vault = Vault::open(directory.path()).unwrap();
+
+        cx.update(ely_core::init_for_tests);
+        let handle = cx.open_window(size(px(width), px(810.)), |window, cx| {
+            Workspace::with_config_dir(
+                Some(directory.path().to_owned()),
+                config.path().to_owned(),
+                window,
+                cx,
+            )
+        });
+        let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+        app.run_until_parked();
+
+        handle
+            .update(cx, |view, window, cx| {
+                view.run_action(0, crate::actions::Action::Plugins, window, cx);
+            })
+            .unwrap();
+        app.run_until_parked();
+        app.update(|window, cx| window.simulate_next_frame(cx));
+
+        let panel = app
+            .debug_bounds("toolbar-form")
+            .expect("settings panel bounds");
+        let config_btn = app
+            .debug_bounds("settings-config-file")
+            .expect("config folder button bounds");
+        let close_btn = app
+            .debug_bounds("close-popup")
+            .expect("close popup button bounds");
+
+        assert!(
+            config_btn.right() <= panel.right() && close_btn.right() <= panel.right(),
+            "width={width}: right action buttons overflow settings panel: config={config_btn:?}, close={close_btn:?}, panel={panel:?}"
+        );
+        assert!(
+            config_btn.right() <= close_btn.left(),
+            "width={width}: config and close buttons overlap: config={config_btn:?}, close={close_btn:?}"
+        );
+
+        let mut prev_right = panel.left();
+        for selector in [
+            "settings-writing",
+            "settings-appearance",
+            "settings-shortcuts",
+            "settings-plugins",
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            "settings-updates",
+        ] {
+            let tab = app
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector} at width={width}"));
+            assert!(
+                tab.left() >= prev_right && tab.right() <= config_btn.left(),
+                "width={width}: tab {selector} misaligned or overlaps actions: tab={tab:?}, prev_right={prev_right:?}, config={config_btn:?}, panel={panel:?}"
+            );
+            prev_right = tab.right();
+        }
+
+        let card = app
+            .debug_bounds("plugin-card/local.wide-plugin")
+            .expect("plugin card bounds");
+        let toggle = app
+            .debug_bounds("plugin-toggle/local.wide-plugin")
+            .expect("plugin toggle bounds");
+        assert!(
+            card.right() <= panel.right() && toggle.right() <= card.right(),
+            "width={width}: plugin card or toggle overflows panel: card={card:?}, toggle={toggle:?}, panel={panel:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn responsive_panels_keep_actions_and_results_in_short_windows(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    for index in 0..28 {
+        let path = vault.create(Kind::Text, &format!("Draft {index}")).unwrap();
+        vault
+            .save_editor_text(&path, "Searchable prose.".into())
+            .unwrap();
+    }
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(960.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    for (form, panel, control) in [
+        (Form::Files, "vault-files-panel", "new-file-here"),
+        (Form::Settings, "toolbar-form", "reset-shortcuts"),
+        (Form::Commands, "command-panel", "command-shortcuts"),
+        (
+            Form::VaultSearch,
+            "vault-search-panel",
+            "vault-search-hit-0",
+        ),
+    ] {
+        handle
+            .update(cx, |view, window, cx| {
+                view.show_form(0, form, window, cx);
+                match form {
+                    Form::Files => view.file_browser.folder = "Texts".into(),
+                    Form::Settings => view.open_settings_tab(settings::Tab::Shortcuts, window, cx),
+                    Form::VaultSearch => view.form_input.update(cx, |input, cx| {
+                        input.set_text("Searchable", cx);
+                    }),
+                    _ => {}
+                }
+                if matches!(form, Form::Files | Form::Settings) {
+                    view.form_error = Some("This message wraps across several lines. ".repeat(5));
+                }
+                cx.notify();
+            })
+            .unwrap();
+        for (width, height) in [(570., 510.), (480., 380.), (960., 810.)] {
+            app.simulate_resize(size(px(width), px(height)));
+            let bounds = app.debug_bounds(panel).unwrap();
+            let action = app.debug_bounds(control).unwrap();
+            assert!(
+                bounds.top() == px(view::TOOLBAR_HEIGHT)
+                    && bounds.bottom() <= px(height)
+                    && bounds.left() >= px(0.)
+                    && bounds.right() <= px(width),
+                "{panel} at {width} x {height}: {bounds:?}"
+            );
+            assert!(
+                bounds.contains(&action.center()),
+                "{control}: {action:?} in {bounds:?}"
+            );
+            let scroll = handle
+                .update(cx, |view, _, _| match form {
+                    Form::Settings => Some(view.shortcuts.scroll.clone()),
+                    Form::Commands => Some(view.search_panel.scroll.clone()),
+                    Form::VaultSearch => Some(view.vault_search.scroll.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            if let Some(scroll) = scroll {
+                let list = scroll.bounds();
+                assert!(list.size.height > px(0.) && list.bottom() <= bounds.bottom());
+                assert!(scroll.max_offset().y > px(0.), "{form:?} should scroll");
+            }
+            if form == Form::Files {
+                let list = app.debug_bounds("vault-files-list").unwrap();
+                assert!(
+                    list.size.height >= px(34.) && list.bottom() <= action.top(),
+                    "{height}: {list:?} above {action:?} in {bounds:?}"
+                );
+                assert!(app.debug_bounds("files-parent").unwrap().bottom() <= list.top());
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn responsive_find_and_replace_stays_inside_a_split_pane(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let draft = vault.create(Kind::Text, "Draft").unwrap();
+    let notes = vault.create(Kind::Text, "Notes").unwrap();
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, draft, window, cx);
+            view.open_link(0, notes, true, window, cx);
+            view.run_action(1, crate::actions::Action::Replace, window, cx);
+            view.find_bar
+                .as_ref()
+                .unwrap()
+                .query_input
+                .update(cx, |input, cx| {
+                    input.set_text("absent", cx);
+                });
+        })
+        .unwrap();
+    for width in [900., 1300., 960.] {
+        app.simulate_resize(size(px(width), px(510.)));
+        let pane = app.debug_bounds("pane-frame-1").unwrap();
+        let bar = app.debug_bounds("find-bar").unwrap();
+        assert!(
+            bar.left() >= pane.left() && bar.right() <= pane.right(),
+            "find bar {bar:?} crossed the edge of {pane:?}"
+        );
+        let query = app.debug_bounds("find-query-input").unwrap();
+        let count = app.debug_bounds("find-count").unwrap();
+        assert!(query.size.width >= px(100.));
+        assert!(query.right() <= count.left() || query.bottom() <= count.top());
+        for id in ["find-query-input", "find-replace-input", "find-count"] {
+            let item = app.debug_bounds(id).unwrap();
+            assert!(item.left() >= bar.left() && item.right() <= bar.right());
+            assert!(item.top() >= bar.top() && item.bottom() <= bar.bottom());
+        }
+    }
+}
+
+#[gpui::test]
+fn ely_plugin_widgets_theme_dropdown_and_export_paper_size_work_end_to_end(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let draft = vault.create(Kind::Text, "Chapter One").unwrap();
+    vault
+        .save_editor_text(&draft, "Opening lines of the story.\n".into())
+        .unwrap();
+
+    // Seed an external generated theme (like Noctalia) and a plugin exercising
+    // Kanban, Whiteboard, MindMap, Pomodoro, persistent state, and a plugin theme.
+    crate::config::initialize(config.path()).unwrap();
+    fs::write(
+        config.path().join("theme.toml"),
+        "# Generated by Noctalia\n[appearance.colors]\nbackground = \"#071936\"\n",
+    )
+    .unwrap();
+
+    let plugin_dir = config.path().join("plugins/ely-suite");
+    fs::create_dir_all(plugin_dir.join("themes")).unwrap();
+    fs::write(
+        plugin_dir.join("themes/sepia.toml"),
+        "[appearance]\nmode = \"dark\"\n[appearance.colors]\nbackground = \"#1e1a16\"\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        r#"
+version = 2
+id = "local.ely-suite"
+name = "Ely Suite"
+entry = "main.lua"
+permissions = ["vault.read"]
+
+[[views]]
+id = "board"
+name = "Board"
+placement = "page"
+handler = "render_board"
+
+[[views]]
+id = "canvas"
+name = "Canvas"
+placement = "page"
+handler = "render_canvas"
+
+[[views]]
+id = "map"
+name = "Mind Map"
+placement = "page"
+handler = "render_map"
+
+[[views]]
+id = "sprint"
+name = "Sprint"
+placement = "panel"
+handler = "render_sprint"
+
+[[themes]]
+id = "sepia"
+name = "Sepia Study"
+path = "themes/sepia.toml"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("main.lua"),
+        r#"
+function render_board()
+    local cols = stwdiu.state.get("cols") or {
+        { id = "todo", title = "Todo", cards = { { id = "c1", title = "Scene 1", badge = "Draft", tone = "accent" } } },
+        { id = "done", title = "Done", cards = {} },
+    }
+    return stwdiu.ui.kanban(cols, { id = "suite-board", on_move = "move_card" })
+end
+
+function render_canvas()
+    local board = stwdiu.state.get("wb") or {
+        shapes = { { key = "n1", name = "Idea", kind = "note", text = "Core beat", x = 20, y = 20, w = 160, h = 120 } },
+        links = {},
+    }
+    return stwdiu.ui.whiteboard(board, { id = "suite-wb", on_change = "save_wb" })
+end
+
+function render_map()
+    local root = stwdiu.state.get("mm") or {
+        key = "root",
+        text = "Novel",
+        children = { { key = "t1", text = "Act I", children = {} } },
+    }
+    return stwdiu.ui.mindmap(root, { id = "suite-mm", selected = "root", on_add = "add_topic" })
+end
+
+function render_sprint()
+    return stwdiu.ui.pomodoro({ id = "suite-pomo", focus = 25, short_break = 5, long_break = 15, rounds = 4 })
+end
+
+function on_action(action, payload)
+    if action == "move_card" then
+        local info = stwdiu.json.decode(payload)
+        stwdiu.state.set("cols", {
+            { id = "todo", title = "Todo", cards = {} },
+            { id = "done", title = "Done", cards = { { id = info.card, title = "Scene 1", badge = "Done", tone = "success" } } },
+        })
+    elseif action == "save_wb" then
+        stwdiu.state.set("wb", stwdiu.json.decode(payload))
+    elseif action == "add_topic" then
+        stwdiu.state.set("mm", {
+            key = "root",
+            text = "Novel",
+            children = {
+                { key = "t1", text = "Act I", children = {} },
+                { key = "t2", text = "Act II", children = {} },
+            },
+        })
+    end
+end
+"#,
+    )
+    .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    // 1. Theme manager: legacy starts on Noctalia (theme.toml), plugin theme overrides it cleanly,
+    //    and re-selecting external restores Noctalia.
+    handle
+        .update(cx, |view, _, cx| {
+            assert!(view.plugins.errors.is_empty(), "{:?}", view.plugins.errors);
+            assert_eq!(view.active_theme_display(), "Noctalia");
+            assert_eq!(
+                view.appearance.palette_color(crate::config::Preference::Background),
+                gpui::rgb(0x071936).into()
+            );
+
+            let theme = view.plugins.theme("local.ely-suite:sepia").unwrap();
+            let toml = theme.toml_source.clone();
+            let sepia = crate::config::apply_plugin_theme(
+                &view.config_dir,
+                "local.ely-suite:sepia",
+                &toml,
+            )
+            .unwrap();
+            view.update_theme(Ok(sepia), cx);
+            assert_eq!(view.active_theme_display(), "Sepia Study");
+            assert_eq!(
+                view.appearance.palette_color(crate::config::Preference::Background),
+                gpui::rgb(0x1e1a16).into()
+            );
+
+            let back = crate::config::select_external_theme(&view.config_dir).unwrap();
+            view.update_theme(Ok(back), cx);
+            assert_eq!(view.active_theme_display(), "Noctalia");
+            assert_eq!(
+                view.appearance.palette_color(crate::config::Preference::Background),
+                gpui::rgb(0x071936).into()
+            );
+        })
+        .unwrap();
+
+    // 2. Export Paper Size override (A4 / A5 on IEEE Paper).
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, draft.clone(), window, cx);
+            view.run_action(0, crate::actions::Action::Export, window, cx);
+            let state = view.panes[0].export.as_mut().unwrap();
+            state.template_id = "ieee".into();
+            state.page_size_override = Some(crate::export::PageSize::A4);
+            state.cached_key = None;
+            let layout = state.ensure_layout(None, cx);
+            assert!((layout.page_width - 595.28).abs() < 0.1);
+            assert!((layout.page_height - 841.89).abs() < 0.1);
+
+            state.page_size_override = Some(crate::export::PageSize::A5);
+            state.cached_key = None;
+            let layout_a5 = state.ensure_layout(None, cx);
+            assert!((layout_a5.page_width - 419.53).abs() < 0.1);
+            assert!((layout_a5.page_height - 595.28).abs() < 0.1);
+        })
+        .unwrap();
+
+    // 3. Kanban Board renders natively and persists moved cards to vault plugin-data across reload.
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_plugin_view(0, "local.ely-suite:board", false, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("plugin-kanban/suite-board").is_some());
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.dispatch_plugin_action(
+                0,
+                "local.ely-suite",
+                "move_card",
+                Some(r#"{"card":"c1","column":"done","index":0}"#.into()),
+                window,
+                cx,
+            );
+            view.reload_plugins(cx);
+            let plugin = view.plugins.plugin("local.ely-suite").unwrap();
+            let cols = plugin.state.borrow();
+            let saved = cols.get("cols").expect("kanban state persisted to disk");
+            assert_eq!(saved[1]["cards"][0]["id"], "c1");
+        })
+        .unwrap();
+
+    // 4. Infinite Whiteboard, Mind Map, and Pomodoro Timer render natively without error.
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_plugin_view(0, "local.ely-suite:canvas", false, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("plugin-whiteboard/suite-wb").is_some());
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_plugin_view(0, "local.ely-suite:map", false, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("plugin-mindmap/suite-mm").is_some());
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, draft.clone(), window, cx);
+            view.open_plugin_view(0, "local.ely-suite:sprint", false, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("plugin-pomodoro/suite-pomo").is_some());
 }

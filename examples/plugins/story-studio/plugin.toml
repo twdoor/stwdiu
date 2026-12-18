@@ -1,0 +1,152 @@
+version = 2
+id = "community.story-studio"
+name = "Story Studio"
+description = "Complete writing addon: scene templates with custom fields, prose inspector side panel, story dashboard, custom timeline & progress blocks, commands, hooks, theme, and chapbook export style."
+author = "Stwdiu"
+plugin_version = "1.0.0"
+icon = "sparkles"
+entry = "main.lua"
+permissions = ["vault.read", "vault.write", "editor.write"]
+
+# Rich document template with custom creation fields & upgraded section layouts
+[[templates]]
+id = "scene-card"
+name = "scene card"
+description = "Structured scene sheet with POV, status, beats, and checklist"
+icon = "bookmark"
+default_folder = "Scenes"
+starter = "templates/scene-card.md"
+style = "templates/scene-card.style.toml"
+
+[[templates.fields]]
+key = "pov"
+label = "POV Character"
+placeholder = "e.g. Mara"
+default = ""
+
+[[templates.fields]]
+key = "setting"
+label = "Location / Setting"
+placeholder = "e.g. The Harbour at Dusk"
+default = ""
+
+[[templates.fields]]
+key = "status"
+label = "Status"
+kind = "select"
+options = ["Planned", "Drafting", "Revising", "Polished"]
+default = "Planned"
+
+[[templates.fields]]
+key = "include_checklist"
+label = "Include revision checklist"
+kind = "checkbox"
+default = "true"
+
+# Commands (Command panel + bindable keyboard shortcuts)
+[[commands]]
+id = "insert-scene-header"
+name = "Insert scene break with timestamp"
+description = "Insert a scene separator with the current date"
+icon = "pen-line"
+context = "editor"
+handler = "insert_scene_header"
+
+[[commands]]
+id = "clean-selection"
+name = "Clean selection spacing"
+description = "Collapse extra spaces and normalize line breaks in the selected text"
+icon = "wand-sparkles"
+context = "selection"
+handler = "clean_selection"
+
+[[commands]]
+id = "check-echoes"
+name = "Check repeated words in draft"
+description = "Report the most frequently repeated words in the active document"
+icon = "search"
+context = "document"
+handler = "check_echoes"
+
+[[commands]]
+id = "create-summary-note"
+name = "Generate vault word-count report"
+description = "Create a Markdown summary of document word counts in the vault"
+icon = "chart-bar"
+context = "vault"
+handler = "create_summary_note"
+
+# Full-page interactive view & document side panel
+[[views]]
+id = "dashboard"
+name = "Story Dashboard"
+description = "Vault word counts, pacing chart, and filterable scene/document browser"
+icon = "chart-bar"
+placement = "page"
+handler = "render_dashboard"
+
+[[views]]
+id = "prose-inspector"
+name = "Prose Inspector"
+description = "Live readability, pacing, repeated-word echoes, and quick checks"
+icon = "sparkles"
+placement = "panel"
+handler = "render_inspector"
+
+# Custom live Markdown fenced code blocks
+[[blocks]]
+language = "timeline"
+handler = "render_timeline_block"
+
+[[blocks]]
+language = "progress"
+handler = "render_progress_block"
+
+# Lifecycle hooks
+[hooks]
+on_save = "on_document_save"
+
+# Bundled theme preset
+[[themes]]
+id = "sepia-study"
+name = "Sepia Study"
+path = "themes/sepia-study.toml"
+
+# Bundled PDF/EPUB export template
+[[export_templates]]
+id = "chapbook"
+path = "exports/chapbook.toml"
+extra_css = "exports/chapbook.css"
+
+# User-configurable settings (editable in Settings -> Plugins)
+[[settings]]
+key = "target_scene_words"
+label = "Target words per scene"
+description = "Goal used in the Prose Inspector and Story Dashboard progress bars"
+kind = "number"
+default = 1500
+min = 100
+max = 20000
+
+[[settings]]
+key = "echo_min_length"
+label = "Minimum word length for echoes"
+description = "Ignore shorter words when counting repeated words"
+kind = "number"
+default = 5
+min = 3
+max = 12
+
+[[settings]]
+key = "check_todos_on_save"
+label = "Report TODO markers on save"
+description = "Show a quick note in the status bar when saved drafts contain TODO or FIXME"
+kind = "boolean"
+default = true
+
+[[settings]]
+key = "dashboard_sort"
+label = "Default dashboard sort"
+kind = "select"
+options = ["words", "title"]
+default = "words"

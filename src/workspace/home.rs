@@ -20,6 +20,7 @@ use crate::config::corner_radius;
 use super::{
     Form, Page, Workspace,
     cover::Cover,
+    responsive,
     tooltip::Tooltip,
     view::{button, column, display_name, icon, icon_button, kind_icon, row, small_label},
 };
@@ -184,7 +185,6 @@ impl Workspace {
             })
             .unwrap_or(0);
         let current_collection = &collections[selected];
-        let wide = pane_width >= 740.;
         let empty = collections
             .iter()
             .all(|collection| collection.paths.is_empty());
@@ -245,17 +245,19 @@ impl Workspace {
                         body.child(self.resume_card(slot, vault, &recent, pane_width, cx))
                     })
                     .child(
-                        div()
-                            .grid()
-                            .grid_cols(if pane_width < 380. { 1 } else if pane_width < 720. { 2 } else { 4 })
-                            .gap_2()
-                            .children(collections.iter().map(|collection| {
+                        responsive::grid(
+                            ("creation-tiles", slot),
+                            4,
+                            px(158.),
+                            px(8.),
+                            div().gap_y_2().children(collections.iter().map(|collection| {
                                 let label = match collection.form {
                                     Form::New(key) => self.templates.get(key).action_label("New"),
                                     _ => "New wiki".to_owned(),
                                 };
                                 self.creation_tile(slot, collection.kind, label, collection.form, cx)
                             })),
+                        ),
                     )
                     .child(
                         column()
@@ -298,14 +300,15 @@ impl Workspace {
                                 }),
                             ))
                             .child(
-                                div()
-                                    .id("browse-documents")
-                                    .grid()
-                                    .grid_cols(if wide { 3 } else if pane_width >= 510. { 2 } else { 1 })
-                                    .gap_3()
-                                    .children(current_collection.paths.iter().map(|page| {
+                                responsive::grid(
+                                    ("browse-documents", slot),
+                                    3,
+                                    px(220.),
+                                    px(12.),
+                                    div().gap_y_3().children(current_collection.paths.iter().map(|page| {
                                         self.collection_card(slot, vault, &current_collection.page(page), &catalog.wiki_entries, cx)
                                     })),
+                                ),
                             )
                             .when(current_collection.paths.is_empty(), |section| {
                                 let message = match current_collection.id {
@@ -320,12 +323,12 @@ impl Workspace {
                                 section.child(div().text_color(colors.fg_muted).child(message))
                             }),
                     )
-                    .child(self.activity_row(slot, pane_width, cx)),
+                    .child(self.activity_row(slot, cx)),
             )
             .into_any_element()
     }
 
-    fn activity_row(&self, slot: usize, pane_width: f32, cx: &Context<Self>) -> Div {
+    fn activity_row(&self, slot: usize, cx: &Context<Self>) -> Div {
         let colors = &cx.theme().colors;
         let today = Local::now().date_naive();
         let activity = self
@@ -404,13 +407,18 @@ impl Workspace {
             }));
 
         div()
-            .grid()
-            .grid_cols(if pane_width < 490. { 1 } else { 3 })
+            .flex()
+            .flex_wrap()
             .gap_3()
             .pt_4()
-            .child(activity_metric(day_label, "Writing streak", IconName::CalendarDays, cx).py_2())
-            .child(activity_metric(time, "Focused time", IconName::Clock, cx).py_2())
-            .child(goal_tile)
+            .children(
+                [
+                    activity_metric(day_label, "Writing streak", IconName::CalendarDays, cx).py_2(),
+                    activity_metric(time, "Focused time", IconName::Clock, cx).py_2(),
+                ]
+                .map(|metric| metric.flex_1().flex_basis(px(138.))),
+            )
+            .child(goal_tile.flex_1().flex_basis(px(138.)))
     }
 
     fn resume_card(
@@ -425,7 +433,6 @@ impl Workspace {
         let path = &recent[0];
         let entry = &vault.entries[path];
         let resume = path.clone();
-        let wide = pane_width >= 740.;
         let history = self.active_vault_history();
         let cover = Cover::new(&vault.root, history.and_then(|h| h.cover_color()), cx);
         let image = history.and_then(|h| h.cover_image());
@@ -453,8 +460,8 @@ impl Workspace {
         let paper = colors.sunken.blend(colors.accent.opacity(0.085));
         div()
             .flex()
+            .flex_wrap()
             .gap_3()
-            .when(!wide, |r| r.flex_col())
             .child(
                 row()
                     .id("resume-document")
@@ -466,7 +473,8 @@ impl Workspace {
                     .justify_between()
                     .relative()
                     .min_h(px(104.))
-                    .flex_1()
+                    .flex_basis(px(390.))
+                    .flex_grow(1.4)
                     .gap_3()
                     .px_5()
                     .py_3()
@@ -549,7 +557,8 @@ impl Workspace {
                     column()
                         .min_w_0()
                         .justify_center()
-                        .when(wide, |list| list.w(gpui::relative(0.42)))
+                        .flex_1()
+                        .flex_basis(px(280.))
                         .child(small_label("Recent", colors.fg_muted).px_3())
                         .children(recent.iter().skip(1).map(|path| {
                             let entry = &vault.entries[path];
@@ -655,7 +664,7 @@ impl Workspace {
                     format!("{} {label}", format_count(count as u64)),
                 )
             }
-            Page::Home | Page::Export(_) => unreachable!(),
+            Page::Home | Page::Export(_) | Page::PluginView { .. } => unreachable!(),
         };
         let id = format!("home-card/{}", crate::vault::portable_path(path));
         let target = page.clone();
@@ -683,7 +692,7 @@ impl Workspace {
                     let actions = match &context_target {
                         Page::Document(path) => view.document_context_actions(slot, path),
                         Page::Wiki(folder) => Self::wiki_context_actions(slot, folder),
-                        Page::Home | Page::Export(_) => return,
+                        Page::Home | Page::Export(_) | Page::PluginView { .. } => return,
                     };
                     view.show_context_actions(event, window, actions, cx);
                 }),

@@ -471,7 +471,14 @@ impl Workspace {
             | ReadingMode::Editing { start, .. } => Some(*start),
             ReadingMode::ReadOnly => None,
         };
-        let document = self.panes[slot].markdown.get(vault, path, text);
+        let plugin_blocks = self.plugins.registered_block_languages();
+        let document = self.panes[slot].markdown.get(
+            vault,
+            path,
+            text,
+            &self.plugins.revision,
+            &plugin_blocks,
+        );
         let (point_source, visual, active) = match mode {
             ReadingMode::ClickToEdit { start, chapter } => {
                 let source_offset = document.source_offset.clone();
@@ -646,13 +653,41 @@ impl Workspace {
             .as_ref()
             .map(|visual| visual.geometry.clone());
         let start = active.map_or(0, |(start, _)| start);
-        let blank = |span: Range<usize>| {
+        let field_source_start = source_start.unwrap_or(start);
+        let template_fields: Vec<crate::templates::TemplateField> = vault
+            .entries
+            .get(path)
+            .and_then(|entry| self.templates.template_for(entry))
+            .map(|tpl| tpl.fields.clone())
+            .unwrap_or_default();
+        let active_caret = active.map(|(_, caret)| caret);
+        let blank_line = |span: Range<usize>, placeholder: bool| {
             let raw = text[span.clone()].to_owned();
             let geometry = geometry.clone();
+            let show_prompt = placeholder
+                && raw.is_empty()
+                && active_caret != Some(start + span.start);
+            let click_at = span.start;
             div()
+                .id(("markdown-blank-line", start + span.start))
                 .debug_selector(|| "markdown-blank-line".into())
+                .relative()
                 .w_full()
-                .h(leading)
+                .min_h(leading)
+                .when(show_prompt, |line| {
+                    line.cursor_text()
+                        .text_color(colors.fg_muted.opacity(0.45))
+                        .italic()
+                        .child("Write here…")
+                        .when_some(handlers.point.clone(), |line, (_, point)| {
+                            line.on_click(move |event, window, cx| {
+                                if !event.modifiers().modified() {
+                                    cx.stop_propagation();
+                                    point(click_at, window, cx);
+                                }
+                            })
+                        })
+                })
                 .children(geometry.map(|geometry| {
                     canvas(
                         move |bounds, window, _| {
@@ -674,38 +709,89 @@ impl Workspace {
                         },
                         |_, _, _, _| {},
                     )
-                    .size_full()
+                    .absolute()
+                    .inset_0()
                 }))
         };
+        let blank = |span: Range<usize>| blank_line(span, false);
 
         let mut previous = None;
         let mut opening_seen = false;
         let mut sections = Sections::default();
         for (index, block) in document.blocks.iter().enumerate() {
-            let literal = active_block == Some(index) && block.shows_literal(text);
+            let is_field_block = matches!(
+                sections.layout(),
+                Some(SectionLayout::Fields | SectionLayout::Grid)
+            ) && template_view::is_field_list(&block.nodes);
+            let literal = active_block == Some(index) && block.shows_literal(text) && !is_field_block;
             if block.nodes.is_empty() && !literal {
                 continue;
             }
-            if let Some(level) = block.heading {
-                sections.close_from(level, cx);
-            }
-            let lines = super::live::blank_lines(
+            let mut lines = super::live::blank_lines(
                 text,
                 previous.unwrap_or(0),
                 block.span.start,
                 previous.is_some(),
                 false,
             );
-            if previous.is_some() && lines.is_empty() {
-                sections.children().push(div().h(gap).into_any_element());
+            if let Some(level) = block.heading {
+                if sections.is_open_empty_prose() && !lines.is_empty() {
+                    let first = lines.remove(0);
+                    sections
+                        .children()
+                        .push(blank_line(first, true).into_any_element());
+                }
+                sections.close_from(
+                    level,
+                    slot,
+                    self.appearance.typography.writing_size,
+                    &self.interface_font,
+                    cx,
+                );
             }
-            sections
-                .children()
-                .extend(lines.into_iter().map(|line| blank(line).into_any_element()));
+            if !sections.is_collapsed() {
+                let inside_property_card = matches!(
+                    sections.layout(),
+                    Some(SectionLayout::Fields | SectionLayout::Grid)
+                );
+                if !inside_property_card {
+                    if previous.is_some() && lines.is_empty() {
+                        sections.children().push(div().h(gap).into_any_element());
+                    }
+                    sections
+                        .children()
+                        .extend(lines.into_iter().map(|line| blank(line).into_any_element()));
+                }
+            }
+            let mut started_section = false;
             if let Some(MarkdownBlock::Heading(level, inline)) = block.nodes.first()
                 && let Some(section) = style.section(inline.text.trim())
             {
-                sections.start(inline.text.trim(), *level, section);
+                sections.start(
+                    inline.text.trim(),
+                    *level,
+                    section,
+                    &self.panes[slot].template_toggled,
+                );
+                started_section = true;
+            }
+            if !started_section {
+                sections.mark_body();
+            }
+            sections.record_tasks(&block.nodes);
+            if sections.is_collapsed() && !literal {
+                previous = Some(block.span.end);
+                continue;
+            }
+            // Structured property cards render their section title as a compact quiet label, not an oversized H2.
+            if started_section
+                && matches!(
+                    sections.layout(),
+                    Some(SectionLayout::Fields | SectionLayout::Grid)
+                )
+            {
+                previous = Some(block.span.end);
+                continue;
             }
 
             let opening = block.nodes.iter().find_map(|node| match node {
@@ -792,9 +878,43 @@ impl Workspace {
                     .text_color(colors.fg_muted)
                     .child(rule.to_owned())
                     .into_any_element()
+            } else if let [
+                MarkdownBlock::Code {
+                    language: Some(lang),
+                    text: code,
+                    ..
+                },
+            ] = block.nodes.as_slice()
+                && let Some(rendered) = self.render_plugin_block(slot, path, lang, code, cx)
+            {
+                rendered
+            } else if sections.layout() == Some(SectionLayout::Grid)
+                && let Some(grid) = template_view::field_grid(
+                    self,
+                    slot,
+                    field_source_start,
+                    &template_fields,
+                    &id,
+                    &block.nodes,
+                    &document.markdown,
+                    sections.columns(),
+                    &handlers,
+                    cx,
+                )
+            {
+                grid
             } else if sections.layout() == Some(SectionLayout::Fields)
-                && let Some(fields) =
-                    template_view::field_list(&id, &block.nodes, &document.markdown, &handlers, cx)
+                && let Some(fields) = template_view::field_list(
+                    self,
+                    slot,
+                    field_source_start,
+                    &template_fields,
+                    &id,
+                    &block.nodes,
+                    &document.markdown,
+                    &handlers,
+                    cx,
+                )
             {
                 fields
             } else if decorate
@@ -920,21 +1040,34 @@ impl Workspace {
             sections.children().push(child);
             previous = Some(block.span.end);
         }
-        let lines = super::live::blank_lines(
+        let mut lines = super::live::blank_lines(
             text,
             previous.unwrap_or(0),
             text.len(),
             previous.is_some(),
             true,
         );
-        sections
-            .children()
-            .extend(lines.into_iter().map(|line| blank(line).into_any_element()));
+        if sections.is_open_empty_prose() && !lines.is_empty() {
+            let first = lines.remove(0);
+            sections
+                .children()
+                .push(blank_line(first, true).into_any_element());
+        }
+        if !sections.is_collapsed() {
+            sections
+                .children()
+                .extend(lines.into_iter().map(|line| blank(line).into_any_element()));
+        }
         column()
             .min_w_0()
             .text_size(font_size)
             .line_height(leading)
-            .children(sections.finish(cx))
+            .children(sections.finish(
+                slot,
+                self.appearance.typography.writing_size,
+                &self.interface_font,
+                cx,
+            ))
             .into_any_element()
     }
 

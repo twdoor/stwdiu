@@ -9,7 +9,7 @@
 - [Manuscripts and outlines](#writing-a-manuscript)
 - [Export and print preview](#export-and-print-preview)
 - [Math and diagrams](#math-and-diagrams)
-- [Local template plugins](#local-template-plugins)
+- [Plugins and addons](#plugins-and-addons)
 - [Themes and Noctalia](#theme-stwdiu)
 
 ## Use Stwdiu
@@ -47,7 +47,7 @@ In text files and wiki entries, Enter inserts a newline. Press Enter twice to st
 
 Opening brackets, quotes, and Markdown marks such as `*`, `$`, and backticks insert a matching closer. Type the closer to move past it, or press Backspace between an empty pair to remove both characters. Typing an opener with text selected wraps the selection. Under **Settings → Writing** (or via the Command panel), you can independently toggle pairing, **Smart typography** (auto-converting straight quotes to curly quotes `“ ”` / `‘ ’`, `--` to `—`, and `...` to `…` outside code, math, links, comments, and `---` rules), **Typewriter scrolling** (keeping the active line vertically centered as you type), **Focus dimming** (softly fading surrounding paragraphs and inactive manuscript chapters), fading status hints, and spellcheck.
 
-**Spellcheck** underlines unrecognized words while you write using Hunspell dictionaries (from `<vault>/.twome/dictionaries/`, `<config_dir>/dictionaries/`, or system Hunspell folders) and automatically accepts wiki entry titles and aliases from the open vault. Right-click a marked word on desktop (or place the caret in it on Android to use the suggestion strip above the writing bar) to apply a suggestion, add it to the vault dictionary (`.twome/dictionary.txt`, synced with the vault), or add it to your personal dictionary (`dictionary.txt` in your config directory). Under **Settings → Writing**, set a global default language, override the language per vault (saved in `.twome/spellcheck.toml` so switching vaults switches languages automatically), download missing dictionaries directly from the language picker, or run **Toggle spellcheck** from the Command panel.
+**Spellcheck** underlines unrecognized words while you write using Hunspell dictionaries (from `<vault>/.twome/dictionaries/`, `<config_dir>/dictionaries/`, or system Hunspell folders) and automatically accepts wiki entry titles and aliases from the open vault. Right-click a marked word on desktop (or place the caret in it on Android to use the suggestion strip above the writing bar) to apply a suggestion, add it to the vault dictionary (`.twome/dictionary.txt`, synced with the vault), or add it to your personal dictionary (`dictionary.txt` in your config directory). Under **Settings → Writing**, set a global default language, add one or more additional languages to check simultaneously (either globally in `config.toml` via `spellcheck_extra_languages` or per vault in `.twome/spellcheck.toml` so multilingual projects—such as an English manuscript with Romanian folklore terms—accept words from all active dictionaries and switch automatically between vaults), download missing dictionaries directly from the language picker, or run **Toggle spellcheck** from the Command panel.
 
 **Find and replace.** Press **Ctrl+F** to find in the active document or across all chapters of an open manuscript, or **Ctrl+H** to open with replacement controls. Toggle **Match case**, **Whole word**, and **Regular expression** directly in the bar. Use **Enter** / **Shift+Enter** (or **F3** / **Shift+F3**) to step through matches, **Replace** to change the active match, **All** to replace every match in the document or manuscript, and **Esc** to close the bar. Press **Ctrl+Shift+F** to search prose across every file in the vault, then press **Enter** (or **Ctrl+Enter** to open beside) to jump straight to a matching line. On macOS, use Command in place of Ctrl.
 
@@ -77,7 +77,7 @@ You can also edit the `[keybinds]` table in [config.toml](config/config.toml). T
 
 Add lines to the existing table to keep your other shortcuts. A missing table uses the defaults. An empty table clears all app shortcuts. Stwdiu reloads changes while running and keeps the last working shortcuts if an edit is invalid. The first edit in Settings writes the complete table for older configs. Generated themes stay separate.
 
-Use the lowercase action labels from Settings. For a local template, use `new template` followed by its ID, such as `new template local.character-sheet`. Shortcuts need Ctrl, Alt, or Super (Command on macOS), or a function key from F1 through F24. Shift can be added to any of them. Escape stays available for closing panels.
+Use the lowercase action labels from Settings. For a local template, use `new template` followed by its ID, such as `new template local.character-sheet`. For plugin commands and views, use `plugin command <plugin-id>:<command-id>` or `open plugin view <plugin-id>:<view-id>` (or bind them directly inside **Settings → Shortcuts**). Shortcuts need Ctrl, Alt, or Super (Command on macOS), or a function key from F1 through F24. Shift can be added to any of them. Escape stays available for closing panels.
 
 ### Files and folders
 
@@ -164,106 +164,151 @@ flowchart LR
 ```
 ````
 
-## Local template plugins
+## Plugins and addons
 
-### Try the character sheet
+Stwdiu supports both **v1 local template plugins** (backward compatible) and **v2 Lua addons** that can combine custom templates, commands, interactive full-page views, document side panels, live Markdown fenced-block renderers, vault lifecycle hooks, theme presets, export templates, and configurable settings in a single folder.
 
-On Linux, run these commands from the repository checkout. Launching with Cargo runs the build from this checkout.
+Plugins are discovered from two places:
+
+- **Global plugins**: `<config_dir>/plugins/<folder>/` (on Linux `$XDG_CONFIG_HOME/twome/plugins`, on Windows `%APPDATA%\twome\plugins`)
+- **Vault-local plugins**: `<vault>/.twome/plugins/<folder>/` (loaded automatically when you open that vault; if a vault plugin uses the same ID as a global plugin, the vault copy takes precedence)
+
+Open **Settings → Plugins** (or search `plugins` in the Command panel) to enable/disable installed plugins, adjust plugin settings, inspect permissions or load/runtime errors, open your plugins folders, uninstall global plugins, or reload plugins live. Turn on **Official plugins** in **Settings → Plugins** (stored as `official_registry = true` under `[plugins]` in `config.toml`) to browse, install, and update official addons directly from [twdoor/stwdiu-plugins](https://github.com/twdoor/stwdiu-plugins) with SHA-256 verification and pre-install manifest validation on Linux, Windows, and Android. On Android, you can also choose **Import plugin folder** to copy a local v1 or v2 plugin folder into Stwdiu.
+
+### Try the Story Studio showcase addon
+
+Copy the [Story Studio example](examples/plugins/story-studio) into your global plugins folder (or into `<vault>/.twome/plugins/`):
 
 ```sh
 config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 mkdir -p "$config_home/twome/plugins"
-cp -r examples/plugins/character-sheet "$config_home/twome/plugins/"
+cp -r examples/plugins/story-studio "$config_home/twome/plugins/"
 cargo run --locked
 ```
 
-Open a vault and choose **New character sheet** on its overview. You can also find it in the Command panel with **Ctrl+Space**. Enter a name such as `Mara` and choose **Create**. In the **Overview** card, click **Add value** beside **Role** to edit that field in the Markdown. **Background** and **Relationships** have their own cards. The creation form lets you change the destination or append starting text.
+Story Studio adds:
 
-Each installed template has a tab under **Documents** with the number of documents that use it in the current vault. Moving a document keeps it in its template’s collection. If the template is absent, its documents appear under **Texts**.
+- A **Scene card** template with custom creation fields (`POV Character`, `Setting`, `Status` dropdown, checkbox) and upgraded section layouts (`grid`, `callout`, `checklist` with progress bar, and `collapsed`).
+- **Story Dashboard** (full-page interactive view accessible from the sidebar **Tools** group or Command panel) with vault stats, draft pacing bar chart, tabs, and live document filter.
+- **Prose Inspector** (document side panel beside your draft) with goal progress, reading time, sentence stats, and repeated-word echoes.
+- Custom live Markdown fenced blocks: ` ```timeline ` and ` ```progress `.
+- Lua commands in the Command panel (**Insert scene break with timestamp**, **Clean selection spacing**, **Check repeated words in draft**, **Generate vault word-count report**).
+- An `on_save` hook that flags `TODO`/`FIXME` lines, a bundled **Sepia Study** theme, and a **Chapbook** PDF/EPUB export template.
 
-Stwdiu reads local plugins when it starts. If you add, edit, or remove a plugin while a vault is open, click **Refresh vault from disk** to update **Create**, **Collections**, and the Command panel.
+### Write a v2 addon (`plugin.toml` + `main.lua`)
 
-### Write a template
-
-Create a folder such as `research-note` inside `twome/plugins` in your config directory. Put these two files directly inside it.
-
-```text
-research-note/
-  plugin.toml
-  starter.md
-```
-
-In `plugin.toml`, describe how the template appears in Stwdiu.
+Create a folder inside `plugins/` with a `plugin.toml` (`version = 2`) and any optional scripts, templates, themes, or export styles:
 
 ```toml
-version = 1
-id = "local.research-note"
-name = "research note"
-default_folder = "Research"
+version = 2
+id = "community.my-addon"
+name = "My Addon"
+description = "Commands, custom views, templates, and blocks"
+author = "Your Name"
+plugin_version = "1.0.0"
+icon = "sparkles"
+entry = "main.lua"
+permissions = ["vault.read", "vault.write", "editor.write"]
+
+[[templates]]
+id = "scene"
+name = "scene card"
+default_folder = "Scenes"
+starter = "templates/scene.md"
+style = "templates/scene.style.toml"
+
+[[templates.fields]]
+key = "pov"
+label = "POV Character"
+kind = "text"           # text | multiline | select | checkbox
+default = ""
+
+[[commands]]
+id = "transform"
+name = "Transform selection"
+context = "selection"   # always | vault | document | editor | selection
+handler = "transform_selection"
+
+[[views]]
+id = "board"
+name = "Story Board"
+placement = "page"      # page | panel
+handler = "render_board"
+
+[[blocks]]
+language = "timeline"   # custom fenced block: ```timeline ... ```
+handler = "render_timeline"
+
+[hooks]
+on_open = "on_open"
+on_save = "on_save"
+on_create = "on_create"
+
+[[themes]]
+id = "warm"
+name = "Warm Study"
+path = "themes/warm.toml"
+
+[[export_templates]]
+id = "chapbook"
+path = "exports/chapbook.toml"
+extra_css = "exports/chapbook.css"
+
+[[settings]]
+key = "target_words"
+label = "Target words"
+kind = "number"         # string | number | boolean | select
+default = 1500
+min = 100
+max = 20000
 ```
 
-| Field | Meaning |
+#### Sandboxed Lua API (`stwdiu`)
+
+Scripts execute in a sandboxed Lua 5.4 VM (16 MiB memory cap, execution instruction/time guard, no `os`/`io`/`package`/`debug`/`ffi`). Capabilities are explicitly declared in `permissions`:
+
+| Namespace | Key functions |
 | --- | --- |
-| `version` | Use `1` for the current template format. |
-| `id` | A unique ID that stays with the documents. Use lowercase letters, digits, hyphens, and underscores in dot-separated segments that start with a letter. Stwdiu reserves the `twome.` prefix. |
-| `name` | The label for the collection tab and the name after **New** in the menus. Use any single-line name. |
-| `default_folder` | An optional path inside the vault. Omit it for `Texts` or use `.` for the vault root. |
+| `stwdiu.plugin` | `id`, `name`, `version` |
+| `stwdiu.settings` | `get(key)`, `all()` |
+| `stwdiu.state` | `get(key, default)`, `set(key, value)`, `all()` |
+| `stwdiu.document` | `path`, `title`, `kind`, `text`, `words`, `selection`, `selection_range`, `cursor`, `template_id`, `tags`, `headings` |
+| `stwdiu.vault` | `name()`, `list(filter?)`, `read(path)`, `search(query, limit?)`, `links(path)`, `chapters(path)`, `stats()` (`vault.read`); `create(path, content, open?)`, `write(path, content)` (`vault.write`, `.md` files inside vault only) |
+| `stwdiu.editor` | `insert(text)`, `replace_selection(text)`, `set_text(text)` (`editor.write`) |
+| `stwdiu.app` | `notify(msg)`, `open(path, beside?)`, `open_view(id)`, `set_diagnostics(list)` |
+| `stwdiu.text` | `word_count(s)`, `sentence_count(s)`, `reading_minutes(s, wpm?)`, `word_frequencies(s, min_len?, limit?)`, `slugify(s)`, `trim(s)`, `split_lines(s)` |
+| `stwdiu.time` / `stwdiu.json` | `date()`, `time()`, `datetime()`, `timestamp()`, `encode(val)`, `decode(str)` |
+| `stwdiu.ui` | Declarative native UI builders: `column`, `row`, `grid`, `card`, `heading`, `text`, `muted`, `badge`, `stat`, `progress`, `kv`, `table`, `bar_chart`, `callout`, `markdown`, `code`, `divider`, `button`, `link`, `input`, `toggle`, `tabs`, `timeline`. Interactive controls invoke `on_action(action, payload)`. |
 
-Write the body of the template in `starter.md`. Stwdiu adds a level-one heading using the name entered in the creation form, so use level-two headings for sections.
+### Template variables and rich `style.toml` layouts
 
-```markdown
-## Question
+Template `starter.md` files support built-in placeholders (`{{title}}`, `{{date}}`, `{{time}}`, `{{datetime}}`, `{{vault}}`) as well as any custom field `{{key}}` defined under `[[templates.fields]]`.
 
-## Sources
-
-## Notes
-```
-
-Changing the starter only affects documents created afterward. Stwdiu records the ID in a Markdown comment on the first line. Keep the same ID when you rename the plugin or move its folder. Existing documents still open in the base editor on a device where the plugin is absent.
-
-### Style a template
-
-Put an optional `style.toml` beside `plugin.toml` and `starter.md`. This example gives the **Sources** section its own card and shows labeled bullets under **Notes** as fields.
-
-```toml
-width = 740
-drop_cap = false
-scene_break = "◇  ◇  ◇"
-
-[sections.Sources]
-layout = "card"
-
-[sections.Notes]
-layout = "fields"
-tone = "accent"
-```
+In `style.toml`, both v1 and v2 templates support:
 
 | Setting | Effect |
 | --- | --- |
 | `width` | Maximum width of the writing column in pixels. Omit it to use the app setting. |
 | `drop_cap` | Enlarge the first letter of the opening paragraph. |
 | `scene_break` | Replace Markdown horizontal rules with this single line of text. Use an empty string for ordinary rules. |
-| `layout` | Use `card` to group a heading and its contents, or `fields` to also lay out labeled bullets as field rows. The default is `card`. |
-| `tone` | Tint a card using `neutral`, `accent`, `success`, `warning`, or `danger` from the active theme. |
+| `header_badge` | Optional category pill displayed at the top of the document. |
+| `accent` | Optional `#rrggbb` tint color for the template header badge. |
+| `layout` | Section layout: `card` (default), `fields`, `grid` (multi-column tiles), `callout` (accent-bordered callout), `checklist` (live `X/Y` task progress bar), `banner`, `quote`, or `collapsed` (starts collapsed). |
+| `tone` | Tint a section using `neutral`, `accent`, `success`, `warning`, or `danger`. |
+| `icon` / `badge` / `columns` / `collapsible` | Optional section heading icon, pill badge, grid column count (`1`–`4`), and click-to-collapse toggle. |
 
-Section names match heading text exactly. Use a quoted key for a heading with spaces, such as `[sections."Further reading"]`. A section runs to the next heading at the same or a higher level. You can style a subsection separately.
+### v1 local template plugins (legacy compatibility)
 
-For field rows, use an unordered list with one bold label and a colon per item.
+Existing `version = 1` template folders (such as the [character sheet example](examples/plugins/character-sheet)) continue to work unchanged:
 
-```markdown
-## Notes
-
-- **Status**: Draft
-- **Next step**:
+```text
+research-note/
+  plugin.toml   # version = 1, id, name, optional default_folder
+  starter.md
+  style.toml    # optional
 ```
 
-Click any value or **Add value** to edit the Markdown in place. Ordinary lists and richer content render as Markdown inside the card. The same style applies to existing documents that use the template. Use **Refresh vault from disk** to see your changes. Stwdiu reports invalid styles and opens affected documents with the default layout.
-
-### If a template is missing
-
-- Launch this checkout with `cargo run --locked` while testing the local plugin support. An older installation launched from the application menu may predate it.
-- On Windows, check `%APPDATA%\twome\plugins`. On Linux, check `$XDG_CONFIG_HOME/twome/plugins` or `~/.config/twome/plugins` when `XDG_CONFIG_HOME` is unset. Each plugin needs its own folder with both files saved as UTF-8.
-- Open a vault and click **Refresh vault from disk**. Stwdiu reports manifest errors, duplicate IDs, and missing starter files at the bottom of the window.
+Stwdiu records the template ID in a Markdown comment on the first line (`<!-- twome: template <id> -->`). If a plugin is disabled or absent on another device, existing documents stay readable and editable under **Texts**.
 
 ## Theme Stwdiu
 

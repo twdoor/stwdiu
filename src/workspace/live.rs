@@ -1,4 +1,4 @@
-use std::{ops::Range, path::Path, rc::Rc};
+use std::{collections::BTreeSet, ops::Range, path::Path, rc::Rc};
 
 use ely_core::{forms::Highlight, theme::ActiveTheme};
 use ely_documents::{MarkdownBlock, MarkdownReader, Style, alert, is_toc, markdown_tree, mdast};
@@ -24,7 +24,17 @@ pub(super) struct Block {
 }
 
 impl Document {
+    #[allow(dead_code)]
     pub(super) fn read(vault: &Vault, path: &Path, source: &str) -> Self {
+        Self::read_with_blocks(vault, path, source, &BTreeSet::new())
+    }
+
+    pub(super) fn read_with_blocks(
+        vault: &Vault,
+        path: &Path,
+        source: &str,
+        plugin_blocks: &BTreeSet<String>,
+    ) -> Self {
         let (markdown, vault_offset) = vault.reading_markdown_with_offsets(path, source);
         let mut syntax = super::markdown_syntax::Syntax::read(&markdown);
         let headings: Vec<_> = std::mem::take(&mut syntax.headings)
@@ -107,7 +117,7 @@ impl Document {
                     heading,
                     anchors,
                     tasks,
-                    rendered_source: rendered_source(node),
+                    rendered_source: rendered_source(node, plugin_blocks),
                     nodes,
                 }
             })
@@ -143,13 +153,21 @@ impl Block {
     }
 }
 
-fn rendered_source(node: &mdast::Node) -> Option<usize> {
+fn rendered_source(node: &mdast::Node, plugin_blocks: &BTreeSet<String>) -> Option<usize> {
     match node {
         mdast::Node::InlineMath(_) | mdast::Node::Math(_) => Some(node.position().start),
-        mdast::Node::Code(code) if matches!(code.lang.as_deref(), Some("math" | "mermaid")) => {
+        mdast::Node::Code(code)
+            if code.lang.as_deref().is_some_and(|lang| {
+                let lower = lang.trim().to_ascii_lowercase();
+                matches!(lower.as_str(), "math" | "mermaid") || plugin_blocks.contains(&lower)
+            }) =>
+        {
             Some(code.position.start)
         }
-        _ => node.children()?.iter().find_map(rendered_source),
+        _ => node
+            .children()?
+            .iter()
+            .find_map(|child| rendered_source(child, plugin_blocks)),
     }
 }
 
