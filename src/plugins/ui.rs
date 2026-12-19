@@ -174,16 +174,6 @@ pub(crate) struct MindMapViewportSpec {
     pub(crate) zoom: f32,
 }
 
-impl Default for MindMapViewportSpec {
-    fn default() -> Self {
-        Self {
-            x: -240.0,
-            y: -180.0,
-            zoom: 1.0,
-        }
-    }
-}
-
 impl MindMapViewportSpec {
     pub(crate) fn to_ely_viewport(self) -> ElyViewport {
         ElyViewport::new(self.x, self.y, self.zoom.clamp(0.2, 4.0))
@@ -315,7 +305,7 @@ pub(crate) enum UiNode {
         id: String,
         root: MindMapTopicSpec,
         selected: Option<String>,
-        viewport: MindMapViewportSpec,
+        viewport: Option<MindMapViewportSpec>,
         on_select: Option<String>,
         on_add: Option<String>,
         on_remove: Option<String>,
@@ -862,13 +852,13 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
                 }
             };
             let viewport = if let Ok(Value::Table(vp)) = table.get::<Value>("viewport") {
-                MindMapViewportSpec {
+                Some(MindMapViewportSpec {
                     x: opt_f32(&vp, "x").unwrap_or(-240.0),
                     y: opt_f32(&vp, "y").unwrap_or(-180.0),
                     zoom: opt_f32(&vp, "zoom").unwrap_or(1.0),
-                }
+                })
             } else {
-                MindMapViewportSpec::default()
+                None
             };
             Ok(UiNode::MindMap {
                 id: opt_string(&table, "id").unwrap_or_else(|| "mindmap".into()),

@@ -93,7 +93,11 @@ impl Workspace {
             return None;
         }
         match &phone.library.current {
-            Location::Editor { path, .. } => Some(path.clone()),
+            // Plugin pages keep their own header. A reveal strip here would
+            // intercept the first Back tap after every plugin edit.
+            Location::Editor { path, .. } if self.document_plugin_view(path).is_none() => {
+                Some(path.clone())
+            }
             Location::Overview { path, .. }
                 if self
                     .vault

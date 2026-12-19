@@ -6,6 +6,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.InputDevice;
 import android.view.View;
 import android.view.Window;
@@ -62,10 +63,15 @@ public final class TwomeActivity extends GpuiInputActivity {
                 && config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
     }
 
+    private boolean hardwareOnly() {
+        // Respect Android's "Show on-screen keyboard" option for physical keyboards.
+        return Settings.Secure.getInt(getContentResolver(), "show_ime_with_hard_keyboard", 0) == 0;
+    }
+
     private void refreshHardwareKeyboard(Configuration config) {
         boolean connected = detectHardwareKeyboard(config);
         hardwareKeyboard = connected;
-        if (connected) {
+        if (connected && hardwareOnly()) {
             gpuiHideKeyboard(0);
         }
         try {
@@ -82,7 +88,7 @@ public final class TwomeActivity extends GpuiInputActivity {
     }
 
     @Override public void gpuiShowKeyboard(int keyboardType, long session) {
-        if (hasHardwareKeyboard()) {
+        if (hasHardwareKeyboard() && hardwareOnly()) {
             gpuiHideKeyboard(session);
             return;
         }

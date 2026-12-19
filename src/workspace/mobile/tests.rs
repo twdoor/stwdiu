@@ -3770,7 +3770,14 @@ fn kanban_template_uses_mobile_provider_autosave(cx: &mut TestAppContext) {
         fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
     }
     let handle = open_story(cx, files.path(), &provider);
-    let key = handle.update(cx, |view, _, _| view.templates.find_local("official.kanban.board").unwrap().0).unwrap();
+    let key = handle
+        .update(cx, |view, _, _| {
+            view.templates
+                .find_local("official.kanban.board")
+                .unwrap()
+                .0
+        })
+        .unwrap();
     submit_field(cx, handle, Form::New(key), "Outline");
     let mut app = VisualTestContext::from_window(handle.into(), cx);
     app.run_until_parked();
@@ -3784,11 +3791,207 @@ fn kanban_template_uses_mobile_provider_autosave(cx: &mut TestAppContext) {
     assert_eq!(saved.matches("<!-- twome: template").count(), 1);
     assert!(saved.contains("## To do\n- [ ] Rework scene"), "{saved}");
 
-    tap(&mut app, "kanban-card/4");
-    app.run_until_parked();
-    tap(&mut app, "kanban-move/1");
+    assert!(app.debug_bounds("mobile-reveal-bars").is_none());
+    handle
+        .update(cx, |view, _, _| assert!(!view.tools.writing))
+        .unwrap();
+    let from = app.debug_bounds("kanban-card/4").unwrap().center();
+    let lane = app.debug_bounds("kanban-list/2").unwrap();
+    let to = gpui::point(lane.left() + px(18.), lane.center().y);
+    drag_touch(cx, handle, from, to, true);
     cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
     app.run_until_parked();
     let saved = provider.read("", Path::new("Boards/Outline.md")).unwrap();
     assert!(saved.contains("## Doing\n- [ ] Rework scene"), "{saved}");
+
+    let from = app.debug_bounds("kanban-card/6").unwrap().center();
+    let board = app.debug_bounds("kanban-list/2").unwrap();
+    let from = gpui::point(from.x.min(board.left() + px(36.)), from.y);
+    for phase in [gpui::TouchPhase::Cancelled, gpui::TouchPhase::Ended] {
+        assert!(app.debug_bounds("kanban-trash").is_none());
+        dispatch_touch(cx, handle, gpui::TouchPhase::Started, from);
+        cx.dispatcher.advance_clock(
+            gpui::GestureTuning::default().long_press_duration
+                + std::time::Duration::from_millis(5),
+        );
+        app.run_until_parked();
+        let trash = app.debug_bounds("kanban-trash").unwrap().center();
+        dispatch_touch(cx, handle, gpui::TouchPhase::Moved, trash);
+        dispatch_touch(cx, handle, phase, trash);
+        cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
+        app.run_until_parked();
+        assert!(app.debug_bounds("kanban-trash").is_none());
+        let saved = provider.read("", Path::new("Boards/Outline.md")).unwrap();
+        assert_eq!(
+            saved.contains("Rework scene"),
+            phase == gpui::TouchPhase::Cancelled
+        );
+    }
+
+    // A quick swipe starting on a card scrolls instead of grabbing or editing.
+    tap(&mut app, "kanban-add/1");
+    app.run_until_parked();
+    cx.simulate_input(handle.into(), "Keep me");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    app.run_until_parked();
+    let before = app.debug_bounds("kanban-card/4").unwrap();
+    let from = before.center();
+    drag_touch(cx, handle, from, gpui::point(px(24.), from.y), false);
+    assert!(app.debug_bounds("kanban-editor").is_none());
+    assert!(app.debug_bounds("kanban-trash").is_none());
+    assert!(app.debug_bounds("kanban-list/1").unwrap().left() < px(0.));
+}
+
+#[gpui::test]
+#[ignore = "uses the sibling stwdiu-plugins checkout"]
+fn whiteboard_touch_draw_move_and_edit(cx: &mut TestAppContext) {
+    use gpui::{TouchPhase, point};
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/canvas");
+    let plugin_dir = files.path().join("config/plugins/canvas");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    for file in ["plugin.toml", "main.lua", "whiteboard.md", "mindmap.md"] {
+        fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
+    }
+    let handle = open_story(cx, files.path(), &provider);
+    let key = handle
+        .update(cx, |view, _, _| {
+            view.templates
+                .find_local("official.canvas.whiteboard")
+                .unwrap()
+                .0
+        })
+        .unwrap();
+    submit_field(cx, handle, Form::New(key), "Sketch");
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+    let tap_at = |cx: &mut TestAppContext, pos| {
+        dispatch_touch(cx, handle, TouchPhase::Started, pos);
+        dispatch_touch(cx, handle, TouchPhase::Ended, pos);
+        cx.run_until_parked();
+    };
+    let tool = app.debug_bounds("wb-tool/rect").unwrap().center();
+    tap_at(cx, tool);
+    let from = point(px(64.), px(170.));
+    let to = point(px(216.), px(260.));
+    drag_touch(cx, handle, from, to, false);
+    cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
+    app.run_until_parked();
+    let file = Path::new("Boards/Sketch.md");
+    let saved = provider.read("", file).unwrap();
+    assert!(saved.contains("rect"), "{saved}");
+    let center = point(px(140.), px(215.));
+    let moved = point(px(205.), px(302.));
+    drag_touch(cx, handle, center, moved, false);
+    cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
+    app.run_until_parked();
+    assert_ne!(saved, provider.read("", file).unwrap());
+    assert!(app.debug_bounds("wb-inline-editor").is_none());
+    tap_at(cx, moved);
+    let edit = app.debug_bounds("wb-inline-editor").unwrap();
+    assert!(edit.contains(&moved), "{edit:?}");
+    app.simulate_resize(size(px(360.), px(260.)));
+    // Repaint with the new canvas bounds after the keyboard or toolbar resizes it.
+    app.update(|window, cx| window.simulate_next_frame(cx));
+    app.run_until_parked();
+    let input = app.debug_bounds("wb-inline-editor").unwrap();
+    assert!(input.bottom() < px(260.), "{input:?}");
+    cx.simulate_input(handle.into(), "Plan");
+    tap_at(cx, from);
+    cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
+    app.run_until_parked();
+    assert!(app.debug_bounds("wb-inline-editor").is_none());
+    let saved = provider.read("", file).unwrap();
+    assert!(saved.contains("Plan"), "{saved}");
+    assert!(app.debug_bounds("mobile-reveal-bars").is_none());
+    tap_at(cx, point(px(26.), px(27.)));
+    assert!(app.debug_bounds("wb-tool/rect").is_none());
+}
+
+#[gpui::test]
+#[ignore = "uses the sibling stwdiu-plugins checkout"]
+fn sprint_panel_opens_and_closes_on_mobile(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/writing-sprints");
+    let plugin_dir = files.path().join("config/plugins/writing-sprints");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    for file in ["plugin.toml", "main.lua"] {
+        fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
+    }
+    let (handle, _) = open_local_draft(cx, files.path());
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+    tap(&mut app, "mobile-panel/official.writing-sprints:timer");
+    app.run_until_parked();
+    assert!(app.debug_bounds("plugin-countdown").is_some());
+    handle
+        .update(cx, |view, window, cx| view.mobile_back(window, cx))
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("plugin-countdown").is_none());
+    assert!(
+        app.debug_bounds("mobile-panel/official.writing-sprints:timer")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+#[ignore = "uses the sibling stwdiu-plugins checkout"]
+fn mindmap_fits_phone_and_renames_inside_topic(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/canvas");
+    let plugin_dir = files.path().join("config/plugins/canvas");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    for file in ["plugin.toml", "main.lua", "whiteboard.md", "mindmap.md"] {
+        fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
+    }
+    let handle = open_story(cx, files.path(), &provider);
+    let key = handle
+        .update(cx, |view, _, _| {
+            view.templates
+                .find_local("official.canvas.mindmap")
+                .unwrap()
+                .0
+        })
+        .unwrap();
+    submit_field(cx, handle, Form::New(key), "Ideas");
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+    handle
+        .update(cx, |view, window, cx| {
+            view.dispatch_plugin_action(
+                0,
+                "official.canvas",
+                "add",
+                Some("root".into()),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    // Repaint with the new canvas bounds after the keyboard or toolbar resizes it.
+    app.update(|window, cx| window.simulate_next_frame(cx));
+    app.run_until_parked();
+    let branch = app.debug_bounds("map-topic/topic-1").unwrap();
+    assert!(branch.right() <= px(360.));
+    assert!(app.debug_bounds("map-topic/root").unwrap().left() >= px(0.));
+    dispatch_touch(cx, handle, gpui::TouchPhase::Started, branch.center());
+    dispatch_touch(cx, handle, gpui::TouchPhase::Ended, branch.center());
+    app.run_until_parked();
+    let input = app.debug_bounds("map-inline-editor").unwrap();
+    assert!(branch.contains(&input.center()));
+    cx.simulate_keystrokes(handle.into(), "ctrl-a");
+    cx.simulate_input(handle.into(), "Scene");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
+    app.run_until_parked();
+    assert!(app.debug_bounds("map-inline-editor").is_none());
+    let saved = provider.read("", Path::new("Boards/Ideas.md")).unwrap();
+    assert!(saved.contains("Scene"), "{saved}");
 }

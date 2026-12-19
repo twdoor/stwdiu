@@ -713,6 +713,8 @@ impl Workspace {
             // Stay in the shortcuts list.
         } else if key == "escape" && !modifiers.modified() && self.form.is_some() {
             self.dismiss_popup(window, cx);
+        } else if key == "escape" && !modifiers.modified() && self.kanban_drag.take().is_some() {
+            cx.notify();
         } else if key == "escape" && !modifiers.modified() && self.close_find_bar(window, cx) {
             // Return focus to the editor after closing the find bar.
         } else if key == "escape"

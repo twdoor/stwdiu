@@ -9,7 +9,8 @@ use gpui::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, ElementId, Entity, FocusHandle, Hsla,
     IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, PathBuilder, Pixels, Point, RenderOnce, ScrollDelta, SharedString,
-    Styled, Subscription, Window, canvas, div, fill, point, prelude::*, px, size,
+    Styled, Subscription, TouchDragEvent, TouchPhase, Window, canvas, div, fill, point, prelude::*,
+    px, size,
 };
 
 use super::tooltip::Tooltip;
@@ -398,6 +399,10 @@ enum Gesture {
     },
 }
 
+struct BoardTouch {
+    edit_on_tap: Option<EditTarget>,
+}
+
 struct WhiteboardSession {
     focus: FocusHandle,
     board: WhiteboardBoardSpec,
@@ -417,6 +422,7 @@ struct WhiteboardSession {
     gesture: Gesture,
     hover_cursor: CursorStyle,
     space_pan: bool,
+    touch: Option<BoardTouch>,
     editing: Option<InlineEdit>,
     counter: usize,
 }
@@ -442,6 +448,7 @@ impl WhiteboardSession {
             gesture: Gesture::Idle,
             hover_cursor: CursorStyle::Arrow,
             space_pan: false,
+            touch: None,
             editing: None,
             counter: 0,
         }
@@ -601,6 +608,51 @@ impl WhiteboardSession {
         }
     }
 
+    // The IME can cover the lower half of a phone. Shift the whole canvas
+    // while typing, leaving the user's pan and zoom unchanged after editing.
+    fn editing_view(&self) -> Viewport {
+        let Some(edit) = &self.editing else {
+            return self.view;
+        };
+        let shape = |key: &str| self.board.shapes.iter().find(|s| s.key == key);
+        let target = match &edit.target {
+            EditTarget::Shape(key) => shape(key).map(|s| {
+                let r = self.view.rect_to_view(&shape_rect(s));
+                if edit.multiline {
+                    r
+                } else {
+                    RectF::new(r.x, r.center().1 - 14., r.w, 28.)
+                }
+            }),
+            EditTarget::Link(key) => {
+                self.board
+                    .links
+                    .iter()
+                    .find(|l| l.key == *key)
+                    .and_then(|l| {
+                        let path = route_link(
+                            &shape_rect(shape(&l.from)?),
+                            &shape_rect(shape(&l.to)?),
+                            l.elbow,
+                        );
+                        let (x, y) = self.view.to_view(polyline_midpoint(&path));
+                        Some(RectF::new(x - 60., y - 14., 120., 28.))
+                    })
+            }
+        };
+        let Some(r) = target else {
+            return self.view;
+        };
+        let shift = |start: f32, span: f32, available: Pixels| {
+            let last = (f32::from(available) - span - 12.).max(12.);
+            start.clamp(12., last) - start
+        };
+        self.view.panned((
+            shift(r.x, r.w, self.bounds.size.width),
+            shift(r.y, r.h, self.bounds.size.height),
+        ))
+    }
+
     fn begin_edit(
         &mut self,
         target: EditTarget,
@@ -638,8 +690,6 @@ impl WhiteboardSession {
             }
             if !initial.is_empty() {
                 input.set_text(&initial, cx);
-                let len = initial.len();
-                input.select(0..len, cx);
             }
             input
         });
@@ -1120,6 +1170,107 @@ impl WhiteboardSession {
         }
     }
 
+    // A stroke, handle or shape owns the contact until release. On empty
+    // space leave Select to the platform's tap and inertial pan recognizers.
+    fn handle_touch(
+        &mut self,
+        ev: &TouchDragEvent,
+        on_change: &Option<OnBoardChange>,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let position = ev.position;
+        let button = MouseButton::Left;
+        if ev.phase == TouchPhase::Started {
+            let at = self.to_canvas(position);
+            let reach = HIT_PX / self.view.zoom;
+            let local = position - self.bounds.origin;
+            let cursor = self.cursor_at(at, (local.x.into(), local.y.into()), reach);
+            if cursor == CursorStyle::Arrow || self.editing.is_some() || self.touch.is_some() {
+                return;
+            }
+            // Tapping an already selected object edits it. Wait until release
+            // so that dragging the selection never opens a keyboard.
+            let edit_on_tap = if cursor == CursorStyle::PointingHand {
+                if let Some(ix) = hit_shape(&self.board.shapes, at, reach) {
+                    let shape = &self.board.shapes[ix];
+                    (shape.kind != "path"
+                        && self.selected_shapes.len() == 1
+                        && self.selected_shapes[0] == shape.key)
+                        .then(|| EditTarget::Shape(shape.key.clone()))
+                } else {
+                    hit_link(&self.board.shapes, &self.board.links, at, reach)
+                        .filter(|key| self.selected_link.as_ref() == Some(key))
+                        .map(EditTarget::Link)
+                }
+            } else {
+                None
+            };
+            self.touch = Some(BoardTouch { edit_on_tap });
+            self.handle_mouse_down(
+                &MouseDownEvent {
+                    position,
+                    button,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                    first_mouse: false,
+                },
+                on_change,
+                window,
+                cx,
+            );
+        } else if let Some(touch) = self.touch.as_mut() {
+            let delta = position - ev.start_position;
+            if delta.x.abs().max(delta.y.abs()) > px(5.) {
+                touch.edit_on_tap = None;
+            }
+            match ev.phase {
+                TouchPhase::Cancelled => {
+                    self.touch = None;
+                    if let Gesture::Panning { start_view, .. } = self.gesture {
+                        self.view = start_view;
+                    }
+                    self.gesture = Gesture::Idle;
+                    cx.notify();
+                }
+                TouchPhase::Moved | TouchPhase::Ended => {
+                    if touch.edit_on_tap.is_none() {
+                        self.handle_mouse_move(
+                            &MouseMoveEvent {
+                                position,
+                                pressed_button: Some(button),
+                                ..Default::default()
+                            },
+                            cx,
+                        );
+                    }
+                    if ev.phase == TouchPhase::Ended {
+                        let touch = self.touch.take().unwrap();
+                        self.handle_mouse_up(
+                            &MouseUpEvent {
+                                position,
+                                button,
+                                click_count: 1,
+                                modifiers: Default::default(),
+                            },
+                            on_change,
+                            window,
+                            cx,
+                        );
+                        if let Some(target) = touch.edit_on_tap {
+                            self.begin_edit(target, false, on_change.clone(), window, cx);
+                        }
+                    }
+                }
+                TouchPhase::Started => unreachable!(),
+            }
+        } else {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
     fn handle_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -1129,6 +1280,9 @@ impl WhiteboardSession {
     ) {
         if self.editing.is_some() {
             self.commit_edit(on_change, window, cx);
+            window.focus(&self.focus, cx);
+            cx.stop_propagation();
+            return;
         }
         window.focus(&self.focus, cx);
         cx.stop_propagation();
@@ -2023,7 +2177,7 @@ impl RenderOnce for WhiteboardView {
                 .unwrap_or(s.stroke_width);
             (
                 s.focus.clone(),
-                s.view,
+                s.editing_view(),
                 s.bounds,
                 s.tool,
                 s.locked,
@@ -2049,7 +2203,7 @@ impl RenderOnce for WhiteboardView {
         let shadow = theme.elevation(Elevation::Floating);
         let compact_bar =
             f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.width) < 640.0;
-        let active_gesture = !matches!(gesture, Gesture::Idle);
+
         let cursor = match &gesture {
             Gesture::Panning { .. } => CursorStyle::ClosedHand,
             Gesture::Moving { .. } => CursorStyle::ClosedHand,
@@ -2083,6 +2237,8 @@ impl RenderOnce for WhiteboardView {
         let up_session = session.clone();
         let up_change = on_change.clone();
 
+        let touch_session = session.clone();
+        let touch_change = on_change.clone();
         let painted = canvas(
             move |new_bounds, window, cx| {
                 if measure_session.read(cx).bounds != new_bounds {
@@ -2093,25 +2249,44 @@ impl RenderOnce for WhiteboardView {
                     });
                     window.request_animation_frame();
                 }
+                window.insert_hitbox(new_bounds, gpui::HitboxBehavior::Normal)
             },
-            move |canvas_bounds, _, window, _| {
-                // Window-wide mouse tracking while a gesture is in progress so dragging
-                // over floating docks or outside the canvas never drops a move or release.
-                if active_gesture {
-                    let ms = move_session.clone();
-                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture {
-                            ms.update(cx, |s, cx| s.handle_mouse_move(ev, cx));
+            move |canvas_bounds, hitbox, window, _| {
+                window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    if ev.phase == TouchPhase::Started {
+                        if window.default_prevented() || !hitbox.is_hovered_at(ev.position, window)
+                        {
+                            return;
                         }
-                    });
-                    let us = up_session.clone();
-                    let uc = up_change.clone();
-                    window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                        if phase == DispatchPhase::Capture {
-                            us.update(cx, |s, cx| s.handle_mouse_up(ev, &uc, window, cx));
-                        }
-                    });
-                }
+                    } else if touch_session.read(cx).touch.is_none() {
+                        return;
+                    }
+                    touch_session.update(cx, |s, cx| s.handle_touch(ev, &touch_change, window, cx));
+                });
+                // A tap can deliver down and up in the same frame.
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    let s = move_session.read(cx);
+                    if phase == DispatchPhase::Capture
+                        && s.touch.is_none()
+                        && !matches!(s.gesture, Gesture::Idle)
+                    {
+                        move_session.update(cx, |s, cx| s.handle_mouse_move(ev, cx));
+                        cx.stop_propagation();
+                    }
+                });
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                    let s = up_session.read(cx);
+                    if phase == DispatchPhase::Capture
+                        && s.touch.is_none()
+                        && !matches!(s.gesture, Gesture::Idle)
+                    {
+                        up_session
+                            .update(cx, |s, cx| s.handle_mouse_up(ev, &up_change, window, cx));
+                    }
+                });
 
                 let origin = canvas_bounds.origin;
                 let vw = f32::from(canvas_bounds.size.width);
@@ -2343,16 +2518,47 @@ impl RenderOnce for WhiteboardView {
         .absolute()
         .inset_0();
 
-        // Text overlays for notes, text blocks, shape labels, and link labels.
+        // Keep the object's typography and position while editing. Only
+        // its text child changes, including for connector labels.
+        let editing = editing_meta.is_some();
+        let content = |target: EditTarget, text: &str| -> AnyElement {
+            let Some((_, input, multiline)) =
+                editing_meta.as_ref().filter(|(t, _, _)| *t == target)
+            else {
+                return text.to_owned().into_any_element();
+            };
+            let multiline = *multiline;
+            let edit_session = session.clone();
+            let edit_change = on_change.clone();
+            let back_focus = focus.clone();
+            div()
+                .id("wb-inline-editor")
+                .debug_selector(|| "wb-inline-editor".into())
+                .w_full()
+                .min_w_0()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .capture_key_down(move |ev: &KeyDownEvent, window, cx| {
+                    let k = ev.keystroke.key.as_str();
+                    let submit_multi =
+                        multiline && k == "enter" && ev.keystroke.modifiers.secondary(cx);
+                    if k == "escape" || submit_multi {
+                        cx.stop_propagation();
+                        edit_session.update(cx, |s, cx| {
+                            s.commit_edit(&edit_change, window, cx);
+                        });
+                        window.focus(&back_focus, cx);
+                    }
+                })
+                .on_key_down(super::plugin_ui::plugin_typing(input.clone()))
+                .child(input.clone())
+                .into_any_element()
+        };
         let mut overlays: Vec<AnyElement> = Vec::new();
         let base_font = 14.0 * view.zoom;
         for shape in effective_shapes.iter().filter(|s| !s.hidden) {
-            if editing_meta
-                .as_ref()
-                .is_some_and(|(t, _, _)| *t == EditTarget::Shape(shape.key.clone()))
-            {
-                continue;
-            }
+            let target = EditTarget::Shape(shape.key.clone());
+            let active = editing_meta.as_ref().is_some_and(|(t, _, _)| *t == target);
             let vr = view.rect_to_view(&shape_rect(shape));
             let faded = erasing_shapes.contains(&shape.key);
             let opacity = if faded { 0.28 } else { 1.0 };
@@ -2373,7 +2579,7 @@ impl RenderOnce for WhiteboardView {
                             .text_size(px(base_font.max(6.0)))
                             .line_height(px((base_font * 1.38).max(8.0)))
                             .text_color(colors.fg)
-                            .child(text.to_owned())
+                            .child(content(target, text))
                             .into_any_element(),
                     );
                 }
@@ -2395,12 +2601,13 @@ impl RenderOnce for WhiteboardView {
                             .text_size(px((15.0 * view.zoom).max(6.0)))
                             .line_height(px((21.0 * view.zoom).max(8.0)))
                             .text_color(color)
-                            .child(text.to_owned())
+                            .child(content(target, text))
                             .into_any_element(),
                     );
                 }
                 _ => {
-                    if let Some(label) = shape.label.as_deref().filter(|s| !s.is_empty()) {
+                    let label = shape.label.as_deref().unwrap_or_default();
+                    if active || !label.is_empty() {
                         overlays.push(
                             div()
                                 .absolute()
@@ -2418,7 +2625,7 @@ impl RenderOnce for WhiteboardView {
                                 .text_size(px(base_font.max(6.0)))
                                 .line_height(px((base_font * 1.3).max(8.0)))
                                 .text_color(colors.fg)
-                                .child(label.to_owned())
+                                .child(content(target, label))
                                 .into_any_element(),
                         );
                     }
@@ -2426,15 +2633,12 @@ impl RenderOnce for WhiteboardView {
             }
         }
         for link in &links {
-            if editing_meta
-                .as_ref()
-                .is_some_and(|(t, _, _)| *t == EditTarget::Link(link.key.clone()))
-            {
+            let target = EditTarget::Link(link.key.clone());
+            let active = editing_meta.as_ref().is_some_and(|(t, _, _)| *t == target);
+            let label = link.label.as_deref().unwrap_or_default();
+            if !active && label.is_empty() {
                 continue;
             }
-            let Some(label) = link.label.as_deref().filter(|s| !s.is_empty()) else {
-                continue;
-            };
             let (Some(from), Some(to)) = (
                 effective_shapes
                     .iter()
@@ -2464,6 +2668,10 @@ impl RenderOnce for WhiteboardView {
                         div()
                             .flex_none()
                             .whitespace_nowrap()
+                            .when(active, |d| {
+                                d.w(px((label.chars().count() as f32 * font * 0.65 + 24.)
+                                    .clamp(72., 240.)))
+                            })
                             .px(px((6.0 * view.zoom).max(3.0)))
                             .py(px((2.0 * view.zoom).max(1.0)))
                             .rounded(border_radius)
@@ -2471,73 +2679,12 @@ impl RenderOnce for WhiteboardView {
                             .shadow(shadow.clone())
                             .text_size(px(font))
                             .text_color(colors.fg)
-                            .child(label.to_owned()),
+                            .child(content(target, label)),
                     )
                     .into_any_element(),
             );
         }
 
-        // Inline editor overlay.
-        let inline_editor = editing_meta.and_then(|(target, input, multiline)| {
-            let (rect, is_note) = match &target {
-                EditTarget::Shape(key) => {
-                    let sh = effective_shapes.iter().find(|s| s.key == *key)?;
-                    (view.rect_to_view(&shape_rect(sh)), sh.kind == "note")
-                }
-                EditTarget::Link(key) => {
-                    let l = links.iter().find(|l| l.key == *key)?;
-                    let from = effective_shapes.iter().find(|s| s.key == l.from)?;
-                    let to = effective_shapes.iter().find(|s| s.key == l.to)?;
-                    let pts: Vec<(f32, f32)> =
-                        route_link(&shape_rect(from), &shape_rect(to), l.elbow)
-                            .into_iter()
-                            .map(|p| view.to_view(p))
-                            .collect();
-                    let mid = polyline_midpoint(&pts);
-                    (RectF::new(mid.0 - 80.0, mid.1 - 16.0, 160.0, 32.0), false)
-                }
-            };
-            let edit_session = session.clone();
-            let edit_change = on_change.clone();
-            let back_focus = focus.clone();
-            Some(
-                div()
-                    .id("wb-inline-editor")
-                    .debug_selector(|| "wb-inline-editor".into())
-                    .absolute()
-                    .left(px(rect.x))
-                    .top(px(rect.y))
-                    .w(px(rect.w.max(120.0)))
-                    .min_h(px(rect.h.max(32.0)))
-                    .p(px(if is_note {
-                        (10.0 * view.zoom).max(4.0)
-                    } else {
-                        6.0
-                    }))
-                    .rounded(border_radius)
-                    .bg(colors.surface.opacity(0.97))
-                    .shadow(shadow.clone())
-                    .text_size(px(base_font.max(12.0)))
-                    .text_color(colors.fg)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .capture_key_down(move |ev: &KeyDownEvent, window, cx| {
-                        let k = ev.keystroke.key.as_str();
-                        let submit_multi =
-                            multiline && k == "enter" && ev.keystroke.modifiers.secondary(cx);
-                        if k == "escape" || submit_multi {
-                            cx.stop_propagation();
-                            edit_session.update(cx, |s, cx| {
-                                s.commit_edit(&edit_change, window, cx);
-                            });
-                            window.focus(&back_focus, cx);
-                        }
-                    })
-                    .child(input)
-                    .into_any_element(),
-            )
-        });
-
-        // Floating Top-Center Tool Dock.
         let tool_btn = |t: Tool, glyph: Option<IconName>| {
             let active = tool == t;
             let s = session.clone();
@@ -2558,7 +2705,8 @@ impl RenderOnce for WhiteboardView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(28.))
+                .flex_none()
+                .size(if compact_bar { px(40.) } else { px(28.) })
                 .rounded_md()
                 .cursor_pointer()
                 .tooltip(Tooltip::text(t.tip()))
@@ -2599,7 +2747,8 @@ impl RenderOnce for WhiteboardView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(28.))
+                .flex_none()
+                .size(if compact_bar { px(40.) } else { px(28.) })
                 .rounded_md()
                 .cursor_pointer()
                 .tooltip(Tooltip::text(if locked {
@@ -2628,8 +2777,8 @@ impl RenderOnce for WhiteboardView {
                 )
         };
 
-        let dock_bottom = if compact_bar { px(48.) } else { px(12.) };
-        let style_bottom = if compact_bar { px(92.) } else { px(54.) };
+        let dock_bottom = if compact_bar { px(64.) } else { px(12.) };
+        let style_bottom = if compact_bar { px(118.) } else { px(54.) };
         let bottom_dock = div()
             .absolute()
             .bottom(dock_bottom)
@@ -2639,6 +2788,11 @@ impl RenderOnce for WhiteboardView {
             .justify_center()
             .child(
                 div()
+                    .id("wb-tools")
+                    .max_w_full()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .flex()
                     .items_center()
                     .gap_0p5()
@@ -2647,6 +2801,7 @@ impl RenderOnce for WhiteboardView {
                     .rounded(border_radius)
                     .bg(colors.surface)
                     .shadow(shadow.clone())
+                    .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(tool_btn(Tool::Select, Some(IconName::MousePointer2)))
                     .child(tool_btn(Tool::Hand, Some(IconName::Hand)))
@@ -2679,6 +2834,11 @@ impl RenderOnce for WhiteboardView {
 
         let style_bar = show_style.then(|| {
             let mut bar = div()
+                .id("wb-styles")
+                .max_w_full()
+                .min_w_0()
+                .overflow_x_scroll()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .flex()
                 .items_center()
                 .gap_1()
@@ -2687,6 +2847,7 @@ impl RenderOnce for WhiteboardView {
                 .rounded(border_radius)
                 .bg(colors.surface)
                 .shadow(shadow.clone())
+                .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
             if show_colors {
@@ -2702,7 +2863,8 @@ impl RenderOnce for WhiteboardView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(22.))
+                            .flex_none()
+                            .size(if compact_bar { px(32.) } else { px(22.) })
                             .rounded_full()
                             .cursor_pointer()
                             .tooltip(Tooltip::text(HUE_NAMES[i]))
@@ -2732,7 +2894,8 @@ impl RenderOnce for WhiteboardView {
                             .items_center()
                             .justify_center()
                             .px_1p5()
-                            .h(px(22.))
+                            .flex_none()
+                            .h(if compact_bar { px(32.) } else { px(22.) })
                             .rounded_sm()
                             .cursor_pointer()
                             .text_size(px(11.))
@@ -2807,6 +2970,7 @@ impl RenderOnce for WhiteboardView {
                     let back_focus = focus.clone();
                     bar = bar
                         .child(small_action(
+                            compact_bar,
                             "wb-duplicate",
                             "Duplicate (Ctrl+D)",
                             IconName::Copy,
@@ -2819,6 +2983,7 @@ impl RenderOnce for WhiteboardView {
                             },
                         ))
                         .child(small_action(
+                            compact_bar,
                             "wb-front",
                             "Bring to front (])",
                             IconName::ArrowUp,
@@ -2832,6 +2997,7 @@ impl RenderOnce for WhiteboardView {
                             },
                         ))
                         .child(small_action(
+                            compact_bar,
                             "wb-back",
                             "Send to back ([)",
                             IconName::ArrowDown,
@@ -2849,6 +3015,7 @@ impl RenderOnce for WhiteboardView {
                 let del_cb = on_change.clone();
                 let del_back = focus.clone();
                 bar = bar.child(small_action(
+                    compact_bar,
                     "wb-delete",
                     "Delete (Del)",
                     IconName::Trash2,
@@ -2890,8 +3057,10 @@ impl RenderOnce for WhiteboardView {
                 .rounded(border_radius)
                 .bg(colors.surface)
                 .shadow(shadow.clone())
+                .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(small_action(
+                    compact_bar,
                     "wb-undo",
                     "Undo (Ctrl+Z)",
                     IconName::Undo2,
@@ -2907,6 +3076,7 @@ impl RenderOnce for WhiteboardView {
                     },
                 ))
                 .child(small_action(
+                    compact_bar,
                     "wb-redo",
                     "Redo (Ctrl+Shift+Z)",
                     IconName::Redo2,
@@ -2945,8 +3115,10 @@ impl RenderOnce for WhiteboardView {
                 .rounded(border_radius)
                 .bg(colors.surface)
                 .shadow(shadow)
+                .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(small_action(
+                    compact_bar,
                     "wb-zoom-out",
                     "Zoom out (Ctrl+-)",
                     IconName::ZoomOut,
@@ -2982,6 +3154,7 @@ impl RenderOnce for WhiteboardView {
                         .child(pct),
                 )
                 .child(small_action(
+                    compact_bar,
                     "wb-zoom-in",
                     "Zoom in (Ctrl++)",
                     IconName::ZoomIn,
@@ -2995,6 +3168,7 @@ impl RenderOnce for WhiteboardView {
                     },
                 ))
                 .child(small_action(
+                    compact_bar,
                     "wb-zoom-fit",
                     "Fit all shapes (Shift+1)",
                     IconName::Maximize2,
@@ -3077,15 +3251,17 @@ impl RenderOnce for WhiteboardView {
             })
             .child(painted)
             .children(overlays)
-            .children(inline_editor)
-            .child(bottom_dock)
-            .children(style_bar)
-            .child(undo_pill)
-            .child(zoom_pill)
+            .when(!editing, |d| {
+                d.child(bottom_dock)
+                    .children(style_bar)
+                    .child(undo_pill)
+                    .child(zoom_pill)
+            })
     }
 }
 
 fn small_action(
+    compact: bool,
     id: &'static str,
     tip: &'static str,
     glyph: IconName,
@@ -3099,7 +3275,8 @@ fn small_action(
         .flex()
         .items_center()
         .justify_center()
-        .size(px(24.))
+        .flex_none()
+        .size(if compact { px(34.) } else { px(24.) })
         .rounded_sm()
         .cursor_pointer()
         .tooltip(Tooltip::text(tip))

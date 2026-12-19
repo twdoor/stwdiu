@@ -286,7 +286,7 @@ impl Workspace {
             .library
             .folders
             .iter()
-            .find(|f| f.root(&phone.files) == root)
+            .find(|f| !f.is_local() && f.root(&phone.files) == root)
         else {
             return;
         };
@@ -1170,6 +1170,14 @@ impl Workspace {
     }
 
     fn mobile_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kanban_drag.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.kanban_edit[self.active].is_some() {
+            self.cancel_kanban_edit(self.active, window, cx);
+            return;
+        }
         if self.phone().loading {
             if let Some(cancel) = self.phone_mut().cancel_scan.take() {
                 cancel.store(true, Ordering::Relaxed);
@@ -1203,6 +1211,11 @@ impl Workspace {
             self.sidebar.drawer = false;
             self.panes[1].picker = None;
             self.focus_pane(0, window, cx);
+            return;
+        }
+        if matches!(self.panes[0].panel, Some(super::documents::SidePanel::Plugin(..))) {
+            self.panes[0].panel = None;
+            cx.notify();
             return;
         }
         if self.panes[0].panel == Some(super::documents::SidePanel::Chapters) {

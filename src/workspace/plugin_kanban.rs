@@ -1,22 +1,21 @@
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use ely_core::{
-    buttons::ButtonVariant,
     forms::{InputEvent, TextInput},
     layout::Scrollbar,
     primitives::IconName,
     theme::{ActiveTheme, Elevation},
 };
 use gpui::{
-    AnyElement, App, Axis, Context, Div, Entity, FontWeight, Pixels, ScrollHandle, SharedString,
-    Stateful, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Axis, Bounds, Context, DispatchPhase, Div, Entity, FontWeight, LongPressEvent,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString,
+    Subscription, TouchPhase, Window, canvas, div, point, prelude::*, px, size,
 };
 use serde_json::json;
 
 use super::{
     Workspace,
-    outline_view::DragLabel,
-    view::{Field, button, column, icon, icon_button, row},
+    view::{column, icon, icon_button, row},
 };
 use crate::{
     config::corner_radius,
@@ -29,7 +28,7 @@ struct Board {
     key: String,
     plugin: String,
     action: String,
-    lists: Vec<(String, String)>,
+    lists: Vec<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -37,7 +36,7 @@ enum Target {
     NewList,
     List(String),
     NewCard(String),
-    Card(String),
+    Card(String, String),
 }
 
 pub(super) struct Edit {
@@ -45,24 +44,133 @@ pub(super) struct Edit {
     target: Target,
     title: Entity<TextInput>,
     detail: Option<Entity<TextInput>>,
-    deleting: bool,
     source: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
-#[derive(Clone)]
-struct CardDrag {
-    board: Rc<Board>,
-    source: String,
+type Rect = Bounds<Pixels>;
+
+struct Card {
+    data: KanbanCardSpec,
+    lane: String,
     index: usize,
-    id: String,
-    title: String,
+    bounds: Rect,
+    visible: Rect,
+}
+
+#[derive(Default)]
+struct Layout {
+    lanes: Vec<(String, Rect)>,
+    cards: Vec<Rc<Card>>,
+    stacks: Vec<ScrollHandle>,
+}
+
+#[derive(Clone)]
+pub(super) struct CardDrag {
+    board: Rc<Board>,
+    card: Rc<Card>,
+    start: Point<Pixels>,
+    position: Point<Pixels>,
+    touch: bool,
+    moving: bool,
+}
+
+fn trash_bounds(view: Rect) -> Rect {
+    Bounds::new(
+        point(view.right() - px(68.), view.bottom() - px(68.)),
+        size(px(56.), px(56.)),
+    )
+}
+
+struct DropTarget<'a> {
+    lane: &'a str,
+    index: usize,
+    marker: Rect,
+}
+
+impl Layout {
+    // The marker and the action always use the same insertion point. Indices
+    // are relative to the list after removing the moving card.
+    fn destination(&self, drag: &CardDrag, view: Rect) -> Option<DropTarget<'_>> {
+        let pos = drag.position;
+        if !view.contains(&pos) || trash_bounds(view).contains(&pos) {
+            return None;
+        }
+        let (lane, bounds) = self
+            .lanes
+            .iter()
+            .find(|(_, b)| pos.x >= b.left() && pos.x < b.right())?;
+        let mut y = bounds.top() + px(46.);
+        let mut index = 0;
+        for card in self
+            .cards
+            .iter()
+            .filter(|c| &c.lane == lane && c.data.id != drag.card.data.id)
+        {
+            let removed = usize::from(drag.card.lane == *lane && drag.card.index < card.index);
+            if pos.y < card.bounds.center().y {
+                index = card.index - removed;
+                y = card.bounds.top() - px(4.);
+                break;
+            }
+            index = card.index + 1 - removed;
+            y = card.bounds.bottom() + px(4.);
+        }
+        if let Some(stack) = self
+            .stacks
+            .iter()
+            .map(|s| s.bounds())
+            .find(|b| b.left() >= bounds.left() && b.right() <= bounds.right())
+        {
+            y = y.clamp(stack.top(), stack.bottom());
+        }
+        let marker = Bounds::new(
+            point(bounds.left() + px(10.), y - px(1.5)),
+            size(bounds.size.width - px(20.), px(3.)),
+        );
+        Some(DropTarget {
+            lane,
+            index,
+            marker,
+        })
+    }
+
+    fn edge_scroll(
+        &self,
+        board: &ScrollHandle,
+        pos: Point<Pixels>,
+    ) -> Option<(ScrollHandle, Point<Pixels>)> {
+        fn edge(position: Pixels, start: Pixels, end: Pixels) -> Pixels {
+            if position < start + px(32.) {
+                px(6.)
+            } else if position > end - px(32.) {
+                -px(6.)
+            } else {
+                px(0.)
+            }
+        }
+        let view = board.bounds();
+        if !view.contains(&pos) || trash_bounds(view).contains(&pos) {
+            return None;
+        }
+        let dx = edge(pos.x, view.left(), view.right());
+        if dx != px(0.) {
+            return Some((board.clone(), point(dx, px(0.))));
+        }
+        let stack = self
+            .stacks
+            .iter()
+            .find(|s| pos.x >= s.bounds().left() && pos.x < s.bounds().right())?;
+        let dy = edge(pos.y, stack.bounds().top(), stack.bounds().bottom());
+        (dy != px(0.)).then(|| (stack.clone(), point(px(0.), dy)))
+    }
 }
 
 // Keep the heading and add button in place while the cards scroll. A new
 // card is appended at the bottom, which can be outside the visible stack.
 #[derive(IntoElement)]
 struct CardStack {
+    layout: Rc<RefCell<Layout>>,
     id: SharedString,
     cards: Vec<AnyElement>,
     editing: Option<usize>,
@@ -84,6 +192,7 @@ impl RenderOnce for CardStack {
             *editing = self.editing;
             scroll.clone()
         });
+        self.layout.borrow_mut().stacks.push(scroll.clone());
         column()
             .relative()
             .min_h_0()
@@ -98,7 +207,8 @@ impl RenderOnce for CardStack {
                         let scroll = scroll.clone();
                         move |event, window, cx| {
                             let delta = event.delta.pixel_delta(window.line_height());
-                            if delta.y != Pixels::ZERO && scroll.max_offset().y > Pixels::ZERO {
+                            if delta.y.abs() > delta.x.abs() && scroll.max_offset().y > Pixels::ZERO
+                            {
                                 cx.stop_propagation();
                             }
                         }
@@ -136,36 +246,175 @@ impl Board {
     fn key(&self, part: &str) -> SharedString {
         format!("{}-{part}", self.key).into()
     }
+}
 
-    fn drop_target(
-        self: &Rc<Self>,
-        element: Stateful<Div>,
-        lane: &str,
-        position: usize,
-        cx: &Context<Workspace>,
-    ) -> Stateful<Div> {
-        let board = self.clone();
-        let lane = lane.to_owned();
-        element.on_drop(cx.listener(move |view, drag: &CardDrag, window, cx| {
-            if drag.board != board {
-                return;
+impl Workspace {
+    fn track_card(
+        &mut self,
+        board: &Board,
+        layout: &Layout,
+        phase: TouchPhase,
+        position: Point<Pixels>,
+        touch: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(drag) = self
+            .kanban_drag
+            .as_mut()
+            .filter(|d| d.board.as_ref() == board && d.touch == touch)
+        else {
+            return false;
+        };
+        let moved = (position.x - drag.start.x)
+            .abs()
+            .max((position.y - drag.start.y).abs())
+            >= px(5.);
+        drag.moving |= moved;
+        drag.position = position;
+        if phase == TouchPhase::Moved {
+            if drag.moving {
+                cx.notify();
             }
-            cx.stop_propagation();
-            // The payload uses the index in the destination after removing the moving card.
-            let index = position - usize::from(drag.source == lane && drag.index < position);
-            if drag.source != lane || drag.index != index {
-                board.send(
-                    json!({"kind":"move_card","card":drag.id,"column":lane,"index":index}),
-                    view,
+            return true;
+        }
+        let drag = self.kanban_drag.take().unwrap();
+        cx.notify();
+        if phase != TouchPhase::Ended {
+            return true;
+        }
+        let card = &drag.card.data;
+        let view = self.panes[board.slot].scroll.bounds();
+        if !drag.moving {
+            if drag.card.visible.contains(&position) {
+                self.begin_kanban_edit(
+                    drag.board,
+                    Target::Card(card.id.clone(), drag.card.lane.clone()),
+                    card.edit_text.as_deref().unwrap_or(&card.title),
+                    Some(card.detail.as_deref().unwrap_or_default()),
                     window,
                     cx,
                 );
             }
-        }))
+        } else if moved && trash_bounds(view).contains(&position) {
+            board.send(
+                json!({"kind":"delete_card","card":card.id}),
+                self,
+                window,
+                cx,
+            );
+        } else if moved
+            && let Some(DropTarget { lane, index, .. }) = layout.destination(&drag, view)
+            && (drag.card.lane != lane || drag.card.index != index)
+        {
+            board.send(
+                json!({"kind":"move_card","card":card.id,"column":lane,"index":index}),
+                self,
+                window,
+                cx,
+            );
+        }
+        true
     }
-}
 
-impl Workspace {
+    fn board_events(
+        &self,
+        board: Rc<Board>,
+        layout: Rc<RefCell<Layout>>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let workspace = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let (view, b, l) = (workspace.clone(), board.clone(), layout.clone());
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, win, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = view.update(cx, |ws, cx| {
+                        let phase = if ev.pressed_button == Some(MouseButton::Left) {
+                            TouchPhase::Moved
+                        } else {
+                            TouchPhase::Cancelled
+                        };
+                        ws.track_card(&b, &l.borrow(), phase, ev.position, false, win, cx);
+                    });
+                });
+                let (view, b, l) = (workspace.clone(), board.clone(), layout.clone());
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, win, cx| {
+                    if phase != DispatchPhase::Capture || ev.button != MouseButton::Left {
+                        return;
+                    }
+                    let _ = view.update(cx, |ws, cx| {
+                        if ws.track_card(
+                            &b,
+                            &l.borrow(),
+                            TouchPhase::Ended,
+                            ev.position,
+                            false,
+                            win,
+                            cx,
+                        ) {
+                            cx.stop_propagation();
+                        }
+                    });
+                });
+                window.on_mouse_event(move |ev: &LongPressEvent, phase, win, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = workspace.update(cx, |ws, cx| {
+                        let frame = layout.borrow();
+                        if ev.phase == TouchPhase::Started {
+                            if win.default_prevented()
+                                || ws.form.is_some()
+                                || ws.kanban_drag.is_some()
+                            {
+                                return;
+                            }
+                            let Some(card) = frame
+                                .cards
+                                .iter()
+                                .find(|c| c.visible.contains(&ev.start_position))
+                            else {
+                                return;
+                            };
+                            if ws.kanban_edit[board.slot].is_some() {
+                                ws.submit_kanban_edit(board.slot, false, win, cx);
+                                return;
+                            }
+                            ws.active = board.slot;
+                            ws.kanban_drag = Some(CardDrag {
+                                board: board.clone(),
+                                card: card.clone(),
+                                start: ev.start_position,
+                                position: ev.position,
+                                touch: true,
+                                moving: true,
+                            });
+                            cx.notify();
+                        } else if !ws.track_card(
+                            &board,
+                            &frame,
+                            ev.phase,
+                            ev.position,
+                            true,
+                            win,
+                            cx,
+                        ) {
+                            return;
+                        }
+                        win.prevent_default();
+                        cx.stop_propagation();
+                    });
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
     fn begin_kanban_edit(
         &mut self,
         board: Rc<Board>,
@@ -177,8 +426,14 @@ impl Workspace {
     ) {
         let slot = board.slot;
         self.active = slot;
-        if target == Target::NewList {
-            self.panes[slot].scroll.scroll_to_item(board.lists.len());
+        let lane = match &target {
+            Target::NewList => Some(board.lists.len()),
+            Target::List(key) | Target::NewCard(key) | Target::Card(_, key) => {
+                board.lists.iter().position(|id| id == key)
+            }
+        };
+        if let Some(index) = lane {
+            self.panes[slot].scroll.scroll_to_item(index);
         }
         let mut subscriptions = Vec::new();
         let mut field = |value: &str, hint: &'static str| {
@@ -192,7 +447,7 @@ impl Workspace {
                 window,
                 move |view, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::Submit) {
-                        view.submit_kanban_edit(slot, None, window, cx);
+                        view.submit_kanban_edit(slot, false, window, cx);
                     }
                 },
             ));
@@ -214,7 +469,6 @@ impl Workspace {
             target,
             title,
             detail,
-            deleting: false,
             source: self.build_document_snapshot(slot, None, cx).map(|d| d.text),
             _subscriptions: subscriptions,
         });
@@ -235,7 +489,7 @@ impl Workspace {
     fn submit_kanban_edit(
         &mut self,
         slot: usize,
-        destination: Option<&str>,
+        remove_list: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -249,49 +503,40 @@ impl Workspace {
             return;
         }
         let title = edit.title.read(cx).text().trim();
-        if title.is_empty() && !edit.deleting {
-            window.focus(&edit.title.read(cx).focus().clone(), cx);
+        if title.is_empty() && !remove_list {
+            self.cancel_kanban_edit(slot, window, cx);
             return;
         }
         let change = match &edit.target {
             Target::NewList => json!({"kind":"add_column","title":title}),
-            Target::List(id) if edit.deleting => json!({"kind":"delete_column","column":id}),
+            Target::List(id) if remove_list => json!({"kind":"delete_column","column":id}),
             Target::List(id) => json!({"kind":"edit_column","column":id,"title":title}),
             Target::NewCard(id) => json!({"kind":"add_card","column":id,"title":title}),
-            Target::Card(id) if edit.deleting => json!({"kind":"delete_card","card":id}),
-            Target::Card(id) => {
-                json!({"kind":"edit_card","card":id,"title":title,"column":destination,
+            Target::Card(id, _) => {
+                json!({"kind":"edit_card","card":id,"title":title,
                 "detail":edit.detail.as_ref().map(|input| input.read(cx).text().trim())})
             }
         };
         let board = edit.board.clone();
-        if let Some(id) = destination
-            && let Some(index) = board.lists.iter().position(|(key, _)| key == id)
-        {
-            self.panes[slot].scroll.scroll_to_item(index);
-        }
         window.focus(&self.focus, cx);
         board.send(change, self, window, cx);
     }
 
-    fn kanban_form(
-        &self,
-        edit: &Edit,
-        removable: bool,
-        lane: Option<&str>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn kanban_editor(&self, edit: &Edit, removable: bool, cx: &Context<Self>) -> AnyElement {
         let slot = edit.board.slot;
-        let colors = &cx.theme().colors;
-        let adding = matches!(edit.target, Target::NewCard(_) | Target::NewList);
-        let mut form = column()
+        let list = matches!(edit.target, Target::NewList | Target::List(_));
+        let input = edit.title.clone();
+        row()
             .id(edit.board.key("editor"))
-            .gap_2()
-            .p_2p5()
-            .rounded(corner_radius(cx))
-            .bg(colors.surface)
-            .shadow(cx.theme().elevation(Elevation::Floating))
             .debug_selector(|| "kanban-editor".into())
+            .when(list, |r| r.px_2().py_1().font_weight(FontWeight::SEMIBOLD))
+            .when(!list, |r| {
+                r.p_2p5()
+                    .rounded(corner_radius(cx))
+                    .bg(cx.theme().colors.surface)
+            })
+            .when(edit.detail.is_some(), |r| r.pl(px(38.)))
+            .text_size(px(14.))
             .capture_key_down(
                 cx.listener(move |view, ev: &gpui::KeyDownEvent, window, cx| {
                     if ev.keystroke.key == "escape" {
@@ -299,113 +544,54 @@ impl Workspace {
                         view.cancel_kanban_edit(slot, window, cx);
                     }
                 }),
-            );
-        if edit.deleting {
-            form = form.child("Delete this item?");
-        } else {
-            form = form.child(Field::new(&edit.title).compact()).children(
-                edit.detail
+            )
+            .on_mouse_down_out(cx.listener(move |view, _, window, cx| {
+                if view.kanban_edit[slot]
                     .as_ref()
-                    .map(|input| Field::new(input).compact()),
-            );
-        }
-        let label = if edit.deleting {
-            "Delete"
-        } else if adding {
-            "Add"
-        } else {
-            "Save"
-        };
-        let mut moves = Vec::new();
-        if !edit.deleting
-            && let Some(lane) = lane
-            && let Some(index) = edit.board.lists.iter().position(|(id, _)| id == lane)
-        {
-            for (target, icon) in [
-                (index.wrapping_sub(1), IconName::ArrowLeft),
-                (index + 1, IconName::ArrowRight),
-            ] {
-                if let Some((id, title)) = edit.board.lists.get(target) {
-                    let id = id.clone();
-                    moves.push(
-                        div()
-                            .debug_selector(move || format!("kanban-move/{target}"))
-                            .child(icon_button(
-                                edit.board.key(&format!("move-{target}")),
-                                format!("Save and move to {title}"),
-                                icon,
-                                cx,
-                                move |view, window, cx| {
-                                    view.submit_kanban_edit(slot, Some(&id), window, cx)
-                                },
-                            )),
-                    );
+                    .is_some_and(|e| e.title == input)
+                {
+                    view.submit_kanban_edit(slot, false, window, cx);
                 }
-            }
-        }
-        form.child(
-            row()
-                .gap_1()
-                .child(
-                    button(
-                        edit.board.key("save"),
-                        label,
-                        if edit.deleting {
-                            IconName::Trash2
-                        } else {
-                            IconName::Check
-                        },
-                        cx,
-                        move |view, window, cx| view.submit_kanban_edit(slot, None, window, cx),
-                    )
-                    .variant(ButtonVariant::Primary),
-                )
-                .child(icon_button(
-                    edit.board.key("cancel"),
-                    "Cancel",
-                    IconName::X,
-                    cx,
-                    move |view, window, cx| view.cancel_kanban_edit(slot, window, cx),
-                ))
-                .children(moves)
-                .when(removable && !edit.deleting, |r| {
-                    r.child(div().flex_1()).child(
+            }))
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
                         div()
-                            .debug_selector(|| "kanban-remove".into())
-                            .child(icon_button(
-                                edit.board.key("remove"),
-                                "Delete",
-                                IconName::Trash2,
-                                cx,
-                                move |view, window, cx| {
-                                    if let Some(edit) = &mut view.kanban_edit[slot] {
-                                        edit.deleting = true;
-                                        window.focus(&view.focus, cx);
-                                        cx.notify();
-                                    }
-                                },
-                            )),
+                            .on_key_down(super::plugin_ui::plugin_typing(edit.title.clone()))
+                            .child(edit.title.clone()),
                     )
-                }),
-        )
-        .into_any_element()
+                    .when_some(edit.detail.clone(), |d, input| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(cx.theme().colors.fg_muted)
+                                .on_key_down(super::plugin_ui::plugin_typing(input.clone()))
+                                .child(input),
+                        )
+                    }),
+            )
+            .when(removable, |r| {
+                r.child(icon_button(
+                    edit.board.key("remove"),
+                    "Delete empty list",
+                    IconName::Trash2,
+                    cx,
+                    move |view, window, cx| view.submit_kanban_edit(slot, true, window, cx),
+                ))
+            })
+            .into_any_element()
     }
 
-    fn kanban_card(
-        &self,
+    fn card_face(
         board: &Rc<Board>,
-        lane: &KanbanColumnSpec,
-        index: usize,
         card: &KanbanCardSpec,
+        preview: bool,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> gpui::Stateful<Div> {
         let slot = board.slot;
-        if let Some(edit) = &self.kanban_edit[slot]
-            && &edit.board == board
-            && edit.target == Target::Card(card.id.clone())
-        {
-            return self.kanban_form(edit, true, Some(&lane.id), cx);
-        }
         let colors = &cx.theme().colors;
         let tint = match card.tone {
             UiTone::Danger => colors.danger,
@@ -414,21 +600,11 @@ impl Workspace {
             UiTone::Neutral | UiTone::Muted => colors.fg_muted,
             UiTone::Accent => colors.accent,
         };
-        let text = card.edit_text.clone().unwrap_or_else(|| card.title.clone());
-        let detail = card.detail.clone().unwrap_or_default();
-        let click_board = board.clone();
         let id = card.id.clone();
         let check_board = board.clone();
         let check_id = id.clone();
         let check_selector = id.clone();
         let selector = id.clone();
-        let drag = CardDrag {
-            board: board.clone(),
-            source: lane.id.clone(),
-            index,
-            id: id.clone(),
-            title: card.title.clone(),
-        };
         let content = column()
             .flex_1()
             .min_w_0()
@@ -465,36 +641,33 @@ impl Workspace {
                         .child(note),
                 )
             });
-        let item = row()
-            .id(board.key(&format!("card-{id}")))
+        row()
+            .id(board.key(&format!("card-{id}-{preview}")))
             .items_start()
             .gap_2()
             .p_2p5()
-            .debug_selector(move || format!("kanban-card/{selector}"))
+            .debug_selector(move || {
+                if preview {
+                    "kanban-preview".into()
+                } else {
+                    format!("kanban-card/{selector}")
+                }
+            })
             .rounded(corner_radius(cx))
             .bg(colors.surface)
             .cursor_pointer()
             .hover(|s| s.bg(colors.surface.blend(colors.hover)))
-            .drag_over::<CardDrag>(|s, _, _, cx| {
-                s.border_t_2().border_color(cx.theme().colors.accent)
-            })
-            .on_drag(drag, |drag, _, _, cx| {
-                cx.new(|_| DragLabel(drag.title.clone()))
-            })
-            .on_click(cx.listener(move |view, _, window, cx| {
-                view.begin_kanban_edit(
-                    click_board.clone(),
-                    Target::Card(id.clone()),
-                    &text,
-                    Some(&detail),
-                    window,
-                    cx,
-                )
-            }))
             .child(
                 div()
                     .id("check")
-                    .debug_selector(move || format!("kanban-check/{check_selector}"))
+                    .debug_selector(move || {
+                        if preview {
+                            "preview-check".into()
+                        } else {
+                            format!("kanban-check/{check_selector}")
+                        }
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .p_0p5()
                     .cursor_pointer()
                     .on_click(cx.listener(move |view, _, window, cx| {
@@ -526,6 +699,7 @@ impl Workspace {
                 r.child(
                     div()
                         .id("open")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .cursor_pointer()
                         .on_click(cx.listener(move |view, _, window, cx| {
                             cx.stop_propagation();
@@ -537,9 +711,70 @@ impl Workspace {
                         }))
                         .child(icon(IconName::FileText, colors.accent)),
                 )
-            });
-        board
-            .drop_target(item, &lane.id, index, cx)
+            })
+    }
+
+    fn kanban_card(
+        &self,
+        board: &Rc<Board>,
+        lane: &KanbanColumnSpec,
+        index: usize,
+        card: &KanbanCardSpec,
+        layout: &Rc<RefCell<Layout>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if let Some(edit) = &self.kanban_edit[board.slot]
+            && &edit.board == board
+            && edit.target == Target::Card(card.id.clone(), lane.id.clone())
+        {
+            return self.kanban_editor(edit, false, cx);
+        }
+        let data = card.clone();
+        let lane = lane.id.clone();
+        let frame = layout.clone();
+        let cards = layout.clone();
+        let id = card.id.clone();
+        let b = board.clone();
+        let dragging = self
+            .kanban_drag
+            .as_ref()
+            .is_some_and(|d| &d.board == board && d.card.data.id == id && d.moving);
+        Self::card_face(board, card, false, cx)
+            .relative()
+            .when(dragging, |r| r.opacity(0.28))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let visible = bounds.intersect(&window.content_mask().bounds);
+                        frame.borrow_mut().cards.push(Rc::new(Card {
+                            data,
+                            lane,
+                            index,
+                            bounds,
+                            visible,
+                        }));
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |ws, ev: &gpui::MouseDownEvent, _, _| {
+                    if let Some(card) = cards.borrow().cards.iter().find(|c| c.data.id == id) {
+                        ws.active = b.slot;
+                        ws.kanban_drag = Some(CardDrag {
+                            board: b.clone(),
+                            card: card.clone(),
+                            start: ev.position,
+                            position: ev.position,
+                            touch: false,
+                            moving: false,
+                        });
+                    }
+                }),
+            )
             .into_any_element()
     }
 
@@ -547,6 +782,7 @@ impl Workspace {
         &self,
         board: &Rc<Board>,
         lane: &KanbanColumnSpec,
+        layout: &Rc<RefCell<Layout>>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let colors = &cx.theme().colors;
@@ -555,7 +791,7 @@ impl Workspace {
             .filter(|e| &e.board == board);
         let header = if let Some(edit) = edit.filter(|e| e.target == Target::List(lane.id.clone()))
         {
-            self.kanban_form(edit, lane.cards.is_empty(), None, cx)
+            self.kanban_editor(edit, lane.cards.is_empty(), cx)
         } else {
             let board = board.clone();
             let id = lane.id.clone();
@@ -601,7 +837,7 @@ impl Workspace {
         };
         let footer =
             if let Some(edit) = edit.filter(|e| e.target == Target::NewCard(lane.id.clone())) {
-                self.kanban_form(edit, false, None, cx)
+                self.kanban_editor(edit, false, cx)
             } else {
                 let board = board.clone();
                 let id = lane.id.clone();
@@ -630,7 +866,10 @@ impl Workspace {
                     .into_any_element()
             };
         let selector = lane.id.clone();
-        let list = column()
+        let lane_key = lane.id.clone();
+        let frame = layout.clone();
+        column()
+            .relative()
             .id(board.key(&format!("list-{}", lane.id)))
             .debug_selector(move || format!("kanban-list/{selector}"))
             .w(px(256.))
@@ -641,27 +880,33 @@ impl Workspace {
             .p_2p5()
             .rounded(corner_radius(cx) * 1.5)
             .bg(colors.fg.opacity(0.045))
-            .drag_over::<CardDrag>(|s, _, _, cx| s.bg(cx.theme().colors.accent.opacity(0.12)))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, _, _| frame.borrow_mut().lanes.push((lane_key, bounds)),
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(div().flex_none().child(header))
             .when(!lane.cards.is_empty(), |c| {
                 c.child(CardStack {
+                    layout: layout.clone(),
                     id: board.key(&format!("stack-{}", lane.id)),
                     cards: lane
                         .cards
                         .iter()
                         .enumerate()
-                        .map(|(i, card)| self.kanban_card(board, lane, i, card, cx))
+                        .map(|(i, card)| self.kanban_card(board, lane, i, card, layout, cx))
                         .collect(),
                     editing: edit.and_then(|e| {
                         lane.cards.iter().position(
-                            |card| matches!(&e.target, Target::Card(id) if *id == card.id),
+                            |card| matches!(&e.target, Target::Card(id, _) if *id == card.id),
                         )
                     }),
                 })
             })
-            .child(div().flex_none().child(footer));
-        board
-            .drop_target(list, &lane.id, lane.cards.len(), cx)
+            .child(div().flex_none().child(footer))
             .into_any_element()
     }
 
@@ -687,10 +932,7 @@ impl Workspace {
             key: format!("{prefix}-{id}"),
             plugin: plugin.into(),
             action: on_change.clone(),
-            lists: columns
-                .iter()
-                .map(|lane| (lane.id.clone(), lane.title.clone()))
-                .collect(),
+            lists: columns.iter().map(|lane| lane.id.clone()).collect(),
         });
         let colors = &cx.theme().colors;
         let add = if let Some(edit) = self.kanban_edit[slot]
@@ -700,7 +942,7 @@ impl Workspace {
             div()
                 .w(px(252.))
                 .flex_none()
-                .child(self.kanban_form(edit, false, None, cx))
+                .child(self.kanban_editor(edit, false, cx))
                 .into_any_element()
         } else {
             let board = board.clone();
@@ -723,6 +965,11 @@ impl Workspace {
         };
         let selector = id.clone();
         let scroll = &self.panes[slot].scroll;
+        let layout = Rc::new(RefCell::new(Layout::default()));
+        let dragging = self
+            .kanban_drag
+            .as_ref()
+            .filter(|d| d.board == board && d.moving);
         column()
             .relative()
             .min_h_0()
@@ -753,7 +1000,7 @@ impl Workspace {
                     .children(
                         columns
                             .iter()
-                            .map(|lane| self.kanban_list(&board, lane, cx)),
+                            .map(|lane| self.kanban_list(&board, lane, &layout, cx)),
                     )
                     .child(add),
             )
@@ -762,6 +1009,84 @@ impl Workspace {
                 scroll,
                 Axis::Horizontal,
             ))
+            .child(self.board_events(board.clone(), layout.clone(), cx))
+            .when_some(dragging, |panel, drag| {
+                let view = scroll.bounds();
+                let rect = drag.card.bounds;
+                let origin = rect.origin + (drag.position - drag.start) - view.origin;
+                let trash = trash_bounds(view);
+                let hot = trash.contains(&drag.position);
+                let scroll = scroll.clone();
+                let pos = drag.position;
+                let workspace = cx.weak_entity();
+                let marker_drag = drag.clone();
+                let accent = colors.accent;
+                panel
+                    .overflow_hidden()
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |_, _, window, _| {
+                                let frame = layout.borrow();
+                                if let Some(target) = frame.destination(&marker_drag, view) {
+                                    window.paint_quad(gpui::fill(target.marker, accent));
+                                }
+                                let Some((scroll, delta)) = frame.edge_scroll(&scroll, pos) else {
+                                    return;
+                                };
+                                window.on_next_frame(move |_, cx| {
+                                    let _ = workspace.update(cx, |ws, cx| {
+                                        if ws
+                                            .kanban_drag
+                                            .as_ref()
+                                            .is_some_and(|d| d.moving && d.position == pos)
+                                        {
+                                            let mut offset = scroll.offset();
+                                            let max = scroll.max_offset();
+                                            offset.x = (offset.x + delta.x).clamp(-max.x, px(0.));
+                                            offset.y = (offset.y + delta.y).clamp(-max.y, px(0.));
+                                            if offset != scroll.offset() {
+                                                scroll.set_offset(offset);
+                                                cx.notify();
+                                            }
+                                        }
+                                    });
+                                });
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(
+                        Self::card_face(&board, &drag.card.data, true, cx)
+                            .absolute()
+                            .left(origin.x)
+                            .top(origin.y)
+                            .flex_none()
+                            .w(rect.size.width)
+                            .h(rect.size.height)
+                            .text_size(px(13.))
+                            .shadow(cx.theme().elevation(Elevation::Floating)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(trash.left() - view.left())
+                            .top(trash.top() - view.top())
+                            .debug_selector(|| "kanban-trash".into())
+                            .size(trash.size.width)
+                            .rounded(corner_radius(cx) * 1.5)
+                            .bg(if hot { colors.danger } else { colors.surface })
+                            .shadow(cx.theme().elevation(Elevation::Floating))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(
+                                IconName::Trash2,
+                                if hot { colors.surface } else { colors.danger },
+                            )),
+                    )
+            })
             .into_any_element()
     }
 }

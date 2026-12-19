@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use ely_canvas::MindMap as ElyMindMap;
 use ely_core::{
     buttons::{Button, ButtonVariant},
     forms::{InputEvent, Switch, TextInput},
@@ -41,6 +40,27 @@ pub(super) enum PluginHookEvent {
     OnCreate,
 }
 
+// gpui-mobile delivers hardware typing as key events. Plugin inputs live
+// outside the draft/form focus paths handled by mobile_key.
+pub(super) fn plugin_typing(
+    input: gpui::Entity<TextInput>,
+) -> impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) {
+    move |event, window, cx| {
+        let key = &event.keystroke;
+        if cfg!(target_os = "android")
+            && !key.modifiers.control
+            && !key.modifiers.platform
+            && !key.modifiers.alt
+            && let Some(text) = key.key_char.as_deref()
+            && !text.chars().any(char::is_control)
+            && input.read(cx).focus().is_focused(window)
+        {
+            input.update(cx, |input, cx| input.insert(text, cx));
+            cx.stop_propagation();
+        }
+    }
+}
+
 impl Workspace {
     pub(super) fn reload_plugins(&mut self, cx: &mut Context<Self>) {
         let vault_root = self.vault.as_ref().map(|v| v.root.as_path());
@@ -49,6 +69,7 @@ impl Workspace {
         self.template_error = self.plugins.error_summary();
         self.plugin_block_cache.borrow_mut().clear();
         self.plugin_diagnostics.clear();
+        self.kanban_drag = None;
         self.kanban_edit = [None, None];
         for pane in &mut self.panes {
             pane.markdown = Default::default();
@@ -1644,7 +1665,7 @@ impl Workspace {
                 let act = action.clone();
                 let pay = payload.clone();
                 let mut btn = Button::new(SharedString::from(id_prefix.to_owned()), label.clone())
-                    .size(ControlSize::Sm)
+                    .size(if self.mobile.is_some() { ControlSize::Lg } else { ControlSize::Sm })
                     .variant(variant)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.dispatch_plugin_action(slot, &pid, &act, pay.clone(), window, cx);
@@ -1711,6 +1732,7 @@ impl Workspace {
                         .min_w_0()
                         .gap_1()
                         .when_some(label.clone(), |c, l| c.child(small_label(l, colors.fg_muted)))
+                        .on_key_down(plugin_typing(entity.clone()))
                         .child(Field::new(entity).compact().clearable())
                         .into_any_element()
                 } else {
@@ -1946,120 +1968,8 @@ impl Workspace {
                 wrapper.child(wb).into_any_element()
             }
 
-            UiNode::MindMap {
-                id,
-                root,
-                selected,
-                viewport,
-                on_select,
-                on_add,
-                on_remove,
-                on_rename,
-                on_viewport,
-                height,
-            } => {
-                let mut mm = ElyMindMap::new(
-                    SharedString::from(format!("{id_prefix}-mm-{id}")),
-                    root.to_ely_topic(),
-                    viewport.to_ely_viewport(),
-                )
-                .selected(selected.clone());
-
-                if let Some(action) = on_select.clone() {
-                    let ws = cx.weak_entity();
-                    let pid = plugin_id.to_owned();
-                    mm = mm.on_select(move |key, window, cx| {
-                        let payload = key.map(|k| k.to_string()).unwrap_or_default();
-                        let _ = ws.update(cx, |view, cx| {
-                            view.dispatch_plugin_action(
-                                slot,
-                                &pid,
-                                &action,
-                                Some(payload),
-                                window,
-                                cx,
-                            );
-                        });
-                    });
-                }
-                if let Some(action) = on_add.clone() {
-                    let ws = cx.weak_entity();
-                    let pid = plugin_id.to_owned();
-                    mm = mm.on_add(move |parent, window, cx| {
-                        let payload = parent.to_string();
-                        let _ = ws.update(cx, |view, cx| {
-                            view.dispatch_plugin_action(
-                                slot,
-                                &pid,
-                                &action,
-                                Some(payload),
-                                window,
-                                cx,
-                            );
-                        });
-                    });
-                }
-                if let Some(action) = on_remove.clone() {
-                    let ws = cx.weak_entity();
-                    let pid = plugin_id.to_owned();
-                    mm = mm.on_remove(move |key, window, cx| {
-                        let payload = key.to_string();
-                        let _ = ws.update(cx, |view, cx| {
-                            view.dispatch_plugin_action(
-                                slot,
-                                &pid,
-                                &action,
-                                Some(payload),
-                                window,
-                                cx,
-                            );
-                        });
-                    });
-                }
-                if let Some(action) = on_rename.clone() {
-                    let ws = cx.weak_entity();
-                    let pid = plugin_id.to_owned();
-                    mm = mm.on_rename(move |key, text, window, cx| {
-                        let payload = serde_json::json!({
-                            "key": key.as_ref(),
-                            "text": text.as_ref(),
-                        })
-                        .to_string();
-                        let _ = ws.update(cx, |view, cx| {
-                            view.dispatch_plugin_action(
-                                slot,
-                                &pid,
-                                &action,
-                                Some(payload),
-                                window,
-                                cx,
-                            );
-                        });
-                    });
-                }
-                if let Some(action) = on_viewport.clone() {
-                    let ws = cx.weak_entity();
-                    let pid = plugin_id.to_owned();
-                    mm = mm.on_viewport(move |vp, window, cx| {
-                        let payload = serde_json::json!({
-                            "x": vp.x,
-                            "y": vp.y,
-                            "zoom": vp.zoom,
-                        })
-                        .to_string();
-                        let _ = ws.update(cx, |view, cx| {
-                            view.dispatch_plugin_action(
-                                slot,
-                                &pid,
-                                &action,
-                                Some(payload),
-                                window,
-                                cx,
-                            );
-                        });
-                    });
-                }
-
+            UiNode::MindMap { id, height, .. } => {
+                let mm = self.mindmap_view(slot, plugin_id, id_prefix, node, cx);
                 let mut wrapper = div()
                     .debug_selector({
                         let m = id.clone();
@@ -2082,6 +1992,7 @@ impl Workspace {
                 duration: *duration,
                 label: label.clone(),
                 running: *running,
+                compact: self.mobile.is_some(),
             }.into_any_element(),
         }
     }
@@ -2096,6 +2007,7 @@ struct Countdown {
     duration: u32,
     label: String,
     running: bool,
+    compact: bool,
 }
 
 impl RenderOnce for Countdown {
@@ -2114,7 +2026,7 @@ impl RenderOnce for Countdown {
         }
         let seconds = self.seconds.unsigned_abs();
         let sign = if self.seconds < 0 { "+" } else { "" };
-        let face = column()
+        let face = if self.compact { row().gap_3() } else { column() }
             .items_center()
             .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD)
                 .child(format!("{sign}{:02}:{:02}", seconds / 60, seconds % 60)))
@@ -2123,8 +2035,12 @@ impl RenderOnce for Countdown {
         row()
             .debug_selector(|| "plugin-countdown".into())
             .justify_center()
-            .child(ely_core::motion::ProgressRing::new(self.id, progress)
-                .size(gpui::rems(9.)).inside(face))
+            .child(if self.compact {
+                face.into_any_element()
+            } else {
+                ely_core::motion::ProgressRing::new(self.id, progress)
+                    .size(gpui::rems(9.)).inside(face).into_any_element()
+            })
     }
 }
 

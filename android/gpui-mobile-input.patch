@@ -29,3 +29,39 @@
                      key_char: None,
                      modifiers: Modifiers::default(),
                  },
+--- a/src/android/window.rs
++++ b/src/android/window.rs
+@@ -1717,5 +1717,8 @@
+                         keystroke,
+                         is_held: false,
+-                        prefer_character_input: key_event.unicode_char != 0,
++                        // Physical Enter can report U+000A. Let GPUI handle
++                        // control keys through the same bindings as the IME.
++                        prefer_character_input: char::from_u32(key_event.unicode_char)
++                            .is_some_and(|c| !c.is_control()),
+                     })
+                 } else if key_event.action == AKEY_EVENT_ACTION_UP {
+--- a/src/android/java/dev/gpui/mobile/GpuiInputActivity.java
++++ b/src/android/java/dev/gpui/mobile/GpuiInputActivity.java
+@@ -157,4 +157,7 @@
+         private void endEdit() {
+-            if (--depth != 0) return;
++            if (--depth == 0) flushEdit();
++        }
++
++        private void flushEdit() {
+             Editable text = getText();
+             boolean composing = BaseInputConnection.getComposingSpanStart(text) >= 0;
+@@ -215,4 +218,12 @@
+                 @Override public boolean commitText(CharSequence text, int cursor) {
+                     if (connectionSession != session) return false;
++                    // IMEs can batch the last word and Return. Deliver the word first
++                    // so the editor receives Return as a key, even within a batch.
++                    if ("\n".contentEquals(text)) {
++                        finishComposingText();
++                        if (depth > 0) flushEdit();
++                        nativeIme(session, 1, "\n", 0, 0);
++                        return true;
++                    }
+                     depth++;
+                     try { return super.commitText(text, cursor); }

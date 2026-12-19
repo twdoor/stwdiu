@@ -7052,13 +7052,20 @@ fn kanban_template_native_edit_and_drag(cx: &mut TestAppContext) {
     app.run_until_parked();
     assert!(fs::read_to_string(&file).unwrap().contains("- [ ] Chapter one"));
 
-    let from = app.debug_bounds("kanban-card/4").unwrap().center();
+    let original = app.debug_bounds("kanban-card/4").unwrap();
+    // An off-center grab must not center the preview on the cursor.
+    let from = gpui::point(original.right() - px(19.), original.top() + px(12.));
     let to = app.debug_bounds("kanban-add/2").unwrap().center();
     app.simulate_mouse_down(from, gpui::MouseButton::Left, modifiers);
     app.simulate_mouse_move(gpui::point(from.x + px(15.), from.y), Some(gpui::MouseButton::Left), modifiers);
     app.run_until_parked();
     app.simulate_mouse_move(to, Some(gpui::MouseButton::Left), modifiers);
     app.run_until_parked();
+    let preview = app.debug_bounds("kanban-preview").unwrap();
+    assert_eq!(preview.size, original.size);
+    let error = preview.origin - (original.origin + (to - from));
+    assert!(error.x.abs() <= px(0.5) && error.y.abs() <= px(0.5));
+    assert!(app.debug_bounds("kanban-trash").is_some());
     app.simulate_mouse_up(to, gpui::MouseButton::Left, modifiers);
     app.run_until_parked();
     let saved = fs::read_to_string(&file).unwrap();
@@ -7088,7 +7095,7 @@ fn kanban_template_native_edit_and_drag(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn kanban_scroll_isolation_and_escape_cancels_delete(cx: &mut TestAppContext) {
+fn kanban_scroll_isolation_and_escape_cancels_inline_edit(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     crate::config::initialize(config.path()).unwrap();
@@ -7180,13 +7187,9 @@ function on_action() end
     app.run_until_parked();
     assert!(board_scroll.offset().x < px(0.));
 
-    // Clicking Delete then pressing Escape cancels delete confirmation cleanly.
     let modifiers = gpui::Modifiers::default();
     let card_pos = app.debug_bounds("kanban-card/c5").unwrap().center();
     app.simulate_click(card_pos, modifiers);
-    app.run_until_parked();
-    let remove = app.debug_bounds("kanban-remove").unwrap().center();
-    app.simulate_click(remove, modifiers);
     app.run_until_parked();
     assert!(app.debug_bounds("kanban-editor").is_some());
     cx.simulate_keystrokes(handle.into(), "escape");

@@ -811,6 +811,38 @@ impl Workspace {
         let controls = row()
             .flex_shrink_0()
             .gap_1()
+            .when(!compact, |bar| {
+                let mut panels = self.plugins.panel_views().peekable();
+                if panels.peek().is_none() {
+                    return bar;
+                }
+                bar.child(
+                    row()
+                        .id("mobile-plugin-panels")
+                        .max_w(px(44.))
+                        .overflow_x_scroll()
+                        .children(panels.map(|panel| {
+                            let id = panel.full_id.clone();
+                            let selector = format!("mobile-panel/{id}");
+                            let glyph = crate::plugins::ui::resolve_icon(
+                                panel.icon.as_deref(),
+                                IconName::Puzzle,
+                            );
+                            div().flex_none().debug_selector(move || selector).child(
+                                icon_button(
+                                    gpui::SharedString::from(format!("mobile-{id}")),
+                                    panel.name.clone(),
+                                    glyph,
+                                    cx,
+                                    move |view, window, cx| {
+                                        view.open_plugin_view(0, &id, false, window, cx)
+                                    },
+                                )
+                                .size(ControlSize::Lg),
+                            )
+                        })),
+                )
+            })
             .child(Self::mobile_search_button(cx))
             .when(self.vault.is_some(), |bar| {
                 bar.child(
@@ -889,6 +921,21 @@ impl Workspace {
         let chapter_bar = (!focused || !phone.edit_tools)
             .then(|| self.chapter_navigation(in_split, cx))
             .flatten();
+        if let Some(SidePanel::Plugin(plugin, panel)) = &self.panes[0].panel {
+            let height = (phone.viewport.height * 0.48).min(px(328.));
+            return root
+                .child(header)
+                .child(
+                    column()
+                        .h(height)
+                        .min_h_0()
+                        .child(self.render_plugin_side_panel(0, plugin, panel, cx)),
+                )
+                .child(mobile_sheet(document_body, cx))
+                .children(chapter_bar)
+                .children(spellcheck_bar)
+                .children(tools);
+        }
         if in_split {
             return root
                 .child(header)

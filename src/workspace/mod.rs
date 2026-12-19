@@ -26,6 +26,7 @@ mod outline_view;
 mod pairs;
 mod platform;
 mod plugin_kanban;
+mod plugin_mindmap;
 mod plugin_ui;
 mod plugin_whiteboard;
 mod references;
@@ -340,6 +341,7 @@ pub struct Workspace {
     plugins: crate::plugins::PluginRegistry,
     templates: TemplateRegistry,
     template_error: Option<String>,
+    kanban_drag: Option<plugin_kanban::CardDrag>,
     kanban_edit: [Option<plugin_kanban::Edit>; 2],
     plugin_inputs: BTreeMap<String, Entity<TextInput>>,
     plugin_input_subs: BTreeMap<String, Subscription>,
@@ -703,6 +705,7 @@ impl Workspace {
             plugins,
             templates,
             template_error,
+            kanban_drag: None,
             kanban_edit: [None, None],
             plugin_inputs: BTreeMap::new(),
             plugin_input_subs: BTreeMap::new(),
@@ -1826,6 +1829,7 @@ impl Workspace {
         let pane = &mut self.panes[slot];
         let changed_page = pane.page != page;
         if changed_page {
+            self.kanban_drag = None;
             self.kanban_edit[slot] = None;
             pane.markdown = Default::default();
             pane.export = None;
