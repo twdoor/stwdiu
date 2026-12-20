@@ -554,6 +554,15 @@ impl Workspace {
         });
         let handlers = references::ReferenceHandlers {
             follow,
+            hold: (self.mobile.is_some() && slot == 0).then(|| {
+                let workspace = cx.weak_entity();
+                let from = path.to_owned();
+                Rc::new(move |url: &str, window: &mut Window, cx: &mut App| {
+                    let _ = workspace.update(cx, |view, cx| {
+                        view.hold_link(&from, url, false, window, cx);
+                    });
+                }) as _
+            }),
             point: point_source,
             visual,
             spellcheck,
@@ -832,7 +841,9 @@ impl Workspace {
                 for link in crate::vault::written_links(&raw)
                     .into_iter()
                     .filter(|link| {
-                        !link.wiki && !link.label_span.is_empty() && external_link(&link.target)
+                        !link.wiki
+                            && !link.label_span.is_empty()
+                            && (external_link(&link.target) || link.target.starts_with('#'))
                     })
                 {
                     styles.push((link.label_span.clone(), ely_documents::Style::Link));

@@ -1,16 +1,21 @@
 use std::{
+    cell::Cell,
     ops::Range,
     path::{Path, PathBuf},
 };
 
-use ely_core::theme::ActiveTheme;
-use gpui::{AnyElement, Context, Keystroke, Window, point, prelude::*, px};
+use ely_core::{forms::TextInput, theme::ActiveTheme};
+use gpui::{
+    Anchor, AnyElement, App, Context, Entity, Keystroke, Pixels, Point, ScrollHandle, WeakEntity,
+    Window, anchored, point, prelude::*, px,
+};
 use pulldown_cmark::{Event, Tag};
 
 use super::{
     Form, Workspace,
-    editor::Editor,
+    plugin_links::PluginLinks,
     view::{preview_card, row},
+    visual_text::VisualText,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -69,15 +74,101 @@ impl<'a> Draft<'a> {
     }
 }
 
+// Board fields are short-lived and can live in a child view. Keep only the
+// focused field here, without keeping the board or its edit session alive.
+pub(super) struct PluginInput {
+    slot: usize,
+    input: WeakEntity<TextInput>,
+    completion: Cell<Selection>,
+    menu: ScrollHandle,
+    showing: Cell<bool>,
+}
+
+struct FocusedField<'a> {
+    path: &'a Path,
+    input: Entity<TextInput>,
+    completion: &'a Cell<Selection>,
+    visual: Option<&'a VisualText>,
+}
+
+impl PluginLinks {
+    pub(super) fn watch(&self, input: &Entity<TextInput>, window: &mut Window, cx: &mut App) {
+        let workspace = self.workspace.clone();
+        let slot = self.slot;
+        // The field can be focused in its creation frame, before Focus events
+        // are subscribed. Observe edits (including IME composition) and caret
+        // moves directly, ignoring notifications from the blinking caret.
+        let mut previous = None;
+        window
+            .observe(input, cx, move |input, window, cx| {
+                let field = input.read(cx);
+                let current = field
+                    .focus()
+                    .is_focused(window)
+                    .then(|| (field.edits(), field.selection()));
+                if previous == current {
+                    return;
+                }
+                previous = current;
+                let _ = workspace.update(cx, |ws, cx| {
+                    if previous.is_some() {
+                        ws.active = slot;
+                        ws.plugin_link_input = Some(PluginInput {
+                            slot,
+                            input: input.downgrade(),
+                            completion: Cell::default(),
+                            menu: ScrollHandle::new(),
+                            showing: Cell::new(false),
+                        });
+                        ws.index_mobile_links(&input, cx);
+                    } else if ws
+                        .plugin_link_input
+                        .as_ref()
+                        .is_some_and(|p| p.input == input.downgrade())
+                    {
+                        ws.plugin_link_input = None;
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+}
+
 impl Workspace {
-    fn focused_link_editor(&self, window: &Window, cx: &Context<Self>) -> Option<(usize, &Editor)> {
+    pub(super) fn over_link_menu(&self, position: Point<Pixels>) -> bool {
+        self.plugin_link_input
+            .as_ref()
+            .is_some_and(|p| p.showing.get() && p.menu.bounds().contains(&position))
+    }
+
+    fn focused_link_editor(&self, window: &Window, cx: &Context<Self>) -> Option<FocusedField<'_>> {
         if self.form.is_some() || self.context_menu.is_some() {
             return None;
         }
-        let editor = self.panes[self.active].editor()?;
-        let field = editor.input.read(cx);
-        (field.focus().is_focused(window) && field.selection().is_empty())
-            .then_some((self.active, editor))
+        let pane = &self.panes[self.active];
+        let focused = |input: &Entity<TextInput>| {
+            let field = input.read(cx);
+            field.focus().is_focused(window) && field.selection().is_empty()
+        };
+        if let Some(active) = &self.plugin_link_input
+            && active.slot == self.active
+            && let Some(input) = active.input.upgrade().filter(&focused)
+        {
+            return Some(FocusedField {
+                path: pane.document()?,
+                input,
+                completion: &active.completion,
+                visual: None,
+            });
+        }
+        let editor = pane.editor()?;
+        focused(&editor.input).then(|| FocusedField {
+            path: &editor.path,
+            input: editor.input.clone(),
+            completion: &editor.completion,
+            visual: Some(&editor.visual),
+        })
     }
 
     fn completion_options(&self, slot: usize, query: &str) -> Vec<PathBuf> {
@@ -98,7 +189,7 @@ impl Workspace {
         {
             return false;
         }
-        let Some((slot, editor)) = self.focused_link_editor(window, cx) else {
+        let Some(editor) = self.focused_link_editor(window, cx) else {
             return false;
         };
         let state = editor.completion.get();
@@ -108,7 +199,7 @@ impl Workspace {
         else {
             return false;
         };
-        let options = self.completion_options(slot, draft.query);
+        let options = self.completion_options(self.active, draft.query);
         if options.is_empty() {
             return false;
         }
@@ -126,6 +217,11 @@ impl Workspace {
                     (index + 1).min(options.len() - 1)
                 };
                 editor.completion.set(Selection { index, ..state });
+                if let Some(plugin) = &self.plugin_link_input
+                    && plugin.showing.get()
+                {
+                    plugin.menu.scroll_to_item(index);
+                }
             }
         }
         cx.notify();
@@ -133,7 +229,7 @@ impl Workspace {
     }
 
     fn complete_link(&mut self, to: &Path, window: &Window, cx: &mut Context<Self>) {
-        let Some((_, editor)) = self.focused_link_editor(window, cx) else {
+        let Some(editor) = self.focused_link_editor(window, cx) else {
             return;
         };
         let field = editor.input.read(cx);
@@ -144,7 +240,7 @@ impl Workspace {
             self.vault
                 .as_ref()
                 .unwrap()
-                .wikilink_with_label(&editor.path, to, draft.label);
+                .wikilink_with_label(editor.path, to, draft.label);
         let span = draft.span;
         let input = editor.input.clone();
         match replacement {
@@ -161,18 +257,21 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let (slot, editor) = self.focused_link_editor(window, cx)?;
+        if let Some(plugin) = &self.plugin_link_input {
+            plugin.showing.set(false);
+        }
+        let editor = self.focused_link_editor(window, cx)?;
         let state = editor.completion.get();
         let field = editor.input.read(cx);
         let draft = Draft::at(field.text(), field.cursor())?;
         if state.dismissed == Some(draft.span.start) {
             return None;
         }
-        let options = self.completion_options(slot, draft.query);
+        let options = self.completion_options(self.active, draft.query);
         let selected = options.len().checked_sub(1)?.min(state.index);
         let position = editor
             .visual
-            .caret(draft.span.start)
+            .and_then(|visual| visual.caret(draft.span.start))
             .or_else(|| field.caret_bounds())?;
         let vault = self.vault.as_ref()?;
         let colors = &cx.theme().colors;
@@ -215,6 +314,41 @@ impl Workspace {
                             view.complete_link(&path, window, cx)
                         }))
                 }));
+        if editor.visual.is_none()
+            && let Some(plugin) = &self.plugin_link_input
+        {
+            // Inline editors can sit immediately above the on-screen keyboard.
+            // Keep the text visible and scroll the results on the roomier side.
+            let margin = window.insets().effective().map(|edge| *edge + px(8.));
+            let size = window.viewport_size();
+            let above = position.top() - margin.top - px(4.);
+            let below = size.height - margin.bottom - position.bottom() - px(4.);
+            let (anchor, y) = if above > below {
+                (Anchor::BottomLeft, position.top() - px(4.))
+            } else {
+                (Anchor::TopLeft, position.bottom() + px(4.))
+            };
+            let width = px(255.).min((size.width - margin.left - margin.right).max(px(0.)));
+            let x = position
+                .left()
+                .min(size.width - margin.right - width)
+                .max(margin.left);
+            plugin.showing.set(true);
+            let card = card
+                .w(width)
+                .max_h(above.max(below).max(px(0.)))
+                .track_scroll(&plugin.menu);
+            return Some(
+                anchored()
+                    .anchor(anchor)
+                    .position(point(x, y))
+                    .child(super::edge_surface::Cutout::floating(
+                        "link-completion-cutout",
+                        card,
+                    ))
+                    .into_any_element(),
+            );
+        }
         Some(
             super::edge_surface::Cutout::anchored(
                 window,

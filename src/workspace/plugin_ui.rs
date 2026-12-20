@@ -65,6 +65,7 @@ impl Workspace {
     pub(super) fn reload_plugins(&mut self, cx: &mut Context<Self>) {
         let vault_root = self.vault.as_ref().map(|v| v.root.as_path());
         self.plugins = PluginRegistry::load(&self.config_dir, vault_root);
+        self.plugin_browser.collapse();
         self.templates = self.plugins.template_registry();
         self.template_error = self.plugins.error_summary();
         self.plugin_block_cache.borrow_mut().clear();
@@ -101,6 +102,7 @@ impl Workspace {
         match config::write_official_plugin_registry(&self.config_dir, enabled) {
             Ok(()) => {
                 self.official_plugins_enabled = enabled;
+                self.plugin_browser = Default::default();
                 self.form_error = None;
                 if enabled {
                     self.refresh_plugin_catalog(cx);
@@ -214,9 +216,6 @@ impl Workspace {
         };
         match catalog::uninstall_global_plugin(&self.config_dir, &folder) {
             Ok(()) => {
-                self.plugin_settings_expanded.remove(plugin_id);
-                self.plugin_setting_inputs
-                    .retain(|(pid, _), _| pid != plugin_id);
                 self.reload_plugins(cx);
                 self.set_notice(format!("Uninstalled {name}"), cx);
                 cx.notify();
@@ -1933,6 +1932,7 @@ impl Workspace {
                 let mut wb = WhiteboardView::new(
                     SharedString::from(format!("{id_prefix}-wb-{id}")),
                     board.clone(),
+                    super::plugin_links::PluginLinks::new(slot, cx),
                 );
                 if let Some(action) = on_change.clone() {
                     let ws = cx.weak_entity();

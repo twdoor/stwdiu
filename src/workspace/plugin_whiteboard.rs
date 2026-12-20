@@ -13,7 +13,10 @@ use gpui::{
     px, size,
 };
 
-use super::tooltip::Tooltip;
+use super::{
+    plugin_links::{LinkMode, PluginLinks},
+    tooltip::Tooltip,
+};
 use crate::{
     config::corner_radius,
     plugins::ui::{WhiteboardBoardSpec, WhiteboardLinkSpec, WhiteboardShapeSpec},
@@ -404,6 +407,7 @@ struct BoardTouch {
 }
 
 struct WhiteboardSession {
+    links: PluginLinks,
     focus: FocusHandle,
     board: WhiteboardBoardSpec,
     last_prop: WhiteboardBoardSpec,
@@ -428,8 +432,9 @@ struct WhiteboardSession {
 }
 
 impl WhiteboardSession {
-    fn new(board: WhiteboardBoardSpec, cx: &mut gpui::Context<Self>) -> Self {
+    fn new(board: WhiteboardBoardSpec, links: PluginLinks, cx: &mut gpui::Context<Self>) -> Self {
         Self {
+            links,
             focus: cx.focus_handle().tab_stop(true),
             last_prop: board.clone(),
             board,
@@ -683,16 +688,9 @@ impl WhiteboardSession {
                 (link.label.clone().unwrap_or_default(), false, "Link label")
             }
         };
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new(window, cx).placeholder(placeholder);
-            if multiline {
-                input = input.multi_line(1, 20);
-            }
-            if !initial.is_empty() {
-                input.set_text(&initial, cx);
-            }
-            input
-        });
+        let input = self
+            .links
+            .input(&initial, placeholder, multiline, window, cx);
         let cb_sub = on_change.clone();
         let sub = cx.subscribe_in(
             &input,
@@ -2101,15 +2099,21 @@ impl WhiteboardSession {
 
 #[derive(IntoElement)]
 pub(super) struct WhiteboardView {
+    links: PluginLinks,
     id: ElementId,
     board: WhiteboardBoardSpec,
     on_change: Option<OnBoardChange>,
 }
 
 impl WhiteboardView {
-    pub(super) fn new(id: impl Into<ElementId>, board: WhiteboardBoardSpec) -> Self {
+    pub(super) fn new(
+        id: impl Into<ElementId>,
+        board: WhiteboardBoardSpec,
+        links: PluginLinks,
+    ) -> Self {
         Self {
             id: id.into(),
+            links,
             board,
             on_change: None,
         }
@@ -2130,7 +2134,7 @@ impl RenderOnce for WhiteboardView {
         let on_change = self.on_change;
         let initial_board = self.board;
         let session = window.use_keyed_state(id.clone(), cx, |_, cx| {
-            WhiteboardSession::new(initial_board.clone(), cx)
+            WhiteboardSession::new(initial_board.clone(), self.links.clone(), cx)
         });
         session.update(cx, |s, _| {
             s.sync_external(&initial_board);
@@ -2525,7 +2529,20 @@ impl RenderOnce for WhiteboardView {
             let Some((_, input, multiline)) =
                 editing_meta.as_ref().filter(|(t, _, _)| *t == target)
             else {
-                return text.to_owned().into_any_element();
+                let id = match &target {
+                    EditTarget::Shape(key) => format!("shape/{key}"),
+                    EditTarget::Link(key) => format!("connector/{key}"),
+                };
+                return self.links.label(
+                    id,
+                    text,
+                    if tool == Tool::Select && !space_pan {
+                        LinkMode::Canvas
+                    } else {
+                        LinkMode::Display
+                    },
+                    cx,
+                );
             };
             let multiline = *multiline;
             let edit_session = session.clone();

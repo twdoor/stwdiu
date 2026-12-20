@@ -6998,7 +6998,10 @@ fn kanban_template_native_edit_and_drag(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     crate::config::initialize(config.path()).unwrap();
-    Vault::open(directory.path()).unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let docks = vault.create(Kind::Text, "North Docks").unwrap();
+    vault.create(Kind::Text, "South Gate").unwrap();
+    drop(vault);
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/kanban");
     let plugin_dir = config.path().join("plugins/kanban");
     fs::create_dir_all(&plugin_dir).unwrap();
@@ -7092,6 +7095,47 @@ fn kanban_template_native_edit_and_drag(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(handle.into(), "enter");
     app.run_until_parked();
     assert!(fs::read_to_string(&file).unwrap().contains("## In progress\n- [x] Chapter one"));
+
+    // Desktop boards don't have a document editor. Complete into the actual
+    // title field, then open the second of two links by its displayed text.
+    let card = app.debug_bounds("kanban-card/6").unwrap().center();
+    app.simulate_click(card, modifiers);
+    app.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "ctrl-a");
+    cx.simulate_input(handle.into(), "[[South Gate|A]]  [[North");
+    app.run_until_parked();
+    assert!(app.debug_bounds("link-completion-option-0").is_some());
+    cx.simulate_keystrokes(handle.into(), "escape");
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-editor").is_some());
+    assert!(app.debug_bounds("link-completion").is_none());
+    cx.simulate_input(handle.into(), " D");
+    app.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "enter");
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-editor").is_some());
+    assert!(app.debug_bounds("link-completion").is_none());
+    cx.simulate_keystrokes(handle.into(), "enter");
+    app.run_until_parked();
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("[[South Gate|A]]") && saved.contains("North Docks]]"), "{saved}");
+    let title = app.debug_bounds("plugin-links/card-title").unwrap();
+    let linked = gpui::point(title.left() + px(36.), title.center().y);
+    app.simulate_mouse_down(linked, gpui::MouseButton::Left, modifiers);
+    let offset = linked + gpui::point(px(12.), px(0.));
+    app.simulate_mouse_move(offset, Some(gpui::MouseButton::Left), modifiers);
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-preview").is_some());
+    app.simulate_mouse_up(linked, gpui::MouseButton::Left, modifiers);
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-editor").is_none());
+    assert!(app.debug_bounds("kanban-card/6").is_some());
+    app.simulate_click(linked, modifiers);
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-editor").is_none());
+    handle.update(cx, |view, _, _| {
+        assert_eq!(view.panes[0].document(), Some(docks.as_path()));
+    }).unwrap();
 }
 
 #[gpui::test]

@@ -240,6 +240,7 @@ pub(super) fn preview_excerpt(
         vec![excerpt],
         references::ReferenceHandlers {
             follow: Rc::new(|_, _, _| {}),
+            hold: None,
             hover: Rc::new(|_, _, _| {}),
             point: None,
             visual: None,
@@ -1279,19 +1280,20 @@ impl Workspace {
             }))
     }
 
-    fn hover_preview(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn hover_preview(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         if self.form.is_some() {
             return None;
         }
-        let (slot, hover) = self.visible_slots().find_map(|slot| {
-            self.panes[slot]
-                .link_hover
-                .as_ref()
-                .map(|hover| (slot, hover))
-        })?;
+        let (slot, target, location) = if let Some(phone) = &self.mobile {
+            let (path, position) = phone.wiki_preview.as_ref()?;
+            (0, HoverTarget::Document(path.clone()), *position)
+        } else {
+            self.visible_slots().find_map(|slot| {
+                let hover = self.panes[slot].link_hover.as_ref()?;
+                Some((slot, hover.target.clone(), hover.location))
+            })?
+        };
         let vault = self.vault.as_ref()?;
-        let target = hover.target.clone();
-        let location = hover.location;
         let colors = &cx.theme().colors;
         let (title, excerpt) = match &target {
             HoverTarget::Document(path) => {
@@ -1309,6 +1311,12 @@ impl Workspace {
             HoverTarget::External(url) => (url.clone(), None),
         };
         let viewport = window.viewport_size();
+        let excerpt_height = if self.mobile.is_some() {
+            let insets = window.insets().effective();
+            (viewport.height - insets.top - insets.bottom - px(72.)).min(px(160.))
+        } else {
+            viewport.height - px(64.)
+        };
         let card = preview_card(cx)
             .id(("wiki-preview", slot))
             .debug_selector(|| "wiki-preview-card".into())
@@ -1326,6 +1334,10 @@ impl Workspace {
                 }
             }))
             .on_click(cx.listener(move |view, _, window, cx| {
+                if let Some(phone) = &mut view.mobile {
+                    phone.wiki_preview = None;
+                    cx.stop_propagation();
+                }
                 view.clear_hover(slot);
                 match &target {
                     HoverTarget::Document(path) => view.open_link(
@@ -1335,7 +1347,7 @@ impl Workspace {
                         window,
                         cx,
                     ),
-                    HoverTarget::External(url) => cx.open_url(url),
+                    HoverTarget::External(url) => view.open_external_url(url, cx),
                 }
                 cx.notify();
             }))
@@ -1350,7 +1362,7 @@ impl Workspace {
                     div()
                         .id("wiki-preview-body")
                         .debug_selector(|| "wiki-preview-excerpt".into())
-                        .max_h((viewport.height - px(64.)).max(px(1.)))
+                        .max_h(excerpt_height.max(px(1.)))
                         .overflow_y_scroll()
                         .child(preview_excerpt(
                             ("wiki-preview-markdown", slot),
@@ -1359,6 +1371,20 @@ impl Workspace {
                         )),
                 )
             });
+        if self.mobile.is_some() {
+            return Some(Cutout::popup(
+                window,
+                "mobile-wiki-preview",
+                location + point(px(-127.), px(20.)),
+                card,
+                cx.listener(|view, _, window, cx| {
+                    view.phone_mut().wiki_preview = None;
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            ));
+        }
         Some(
             anchored()
                 .position(location + point(px(4.), px(5.)))

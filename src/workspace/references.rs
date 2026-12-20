@@ -53,6 +53,7 @@ pub(super) struct FindHighlights {
 #[derive(Clone)]
 pub(super) struct ReferenceHandlers {
     pub(super) follow: FollowLink,
+    pub(super) hold: Option<FollowLink>,
     pub(super) hover: HoverReference,
     pub(super) point: Option<(Rc<str>, PointSource)>,
     pub(super) visual: Option<VisualSelection>,
@@ -824,6 +825,24 @@ pub(super) fn formatted_fragment(
             }
         })
         .relative()
+        .when_some(
+            handlers.hold.clone().filter(|_| !inline.links.is_empty()),
+            |block, hold| {
+                let layout = layout.clone();
+                let links = inline.links.clone();
+                block.child(super::mobile::link_hold(move |position, window, cx| {
+                    let Ok(index) = layout.index_for_position(position) else {
+                        return false;
+                    };
+                    let Some((_, url)) = links.iter().find(|(range, _)| range.contains(&index))
+                    else {
+                        return false;
+                    };
+                    hold(url, window, cx);
+                    true
+                }))
+            },
+        )
         .text_color(match role {
             InlineRole::DropCap(_) => colors.accent,
             InlineRole::Heading(6) => color,

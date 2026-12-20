@@ -301,8 +301,9 @@ impl Workspace {
         }
     }
 
-    // A standalone text can be restored without scanning the vault. Load
-    // suggestions on the first link draft without taking focus from the IME.
+    // A restored text can be shown before its vault is scanned. Plain words
+    // can be wiki aliases, so load references in the background once there
+    // is a body to display, without taking focus from the keyboard.
     pub(in crate::workspace) fn index_mobile_links(
         &mut self,
         input: &gpui::Entity<ely_core::forms::TextInput>,
@@ -311,15 +312,22 @@ impl Workspace {
         let Some(phone) = self.mobile.as_ref() else {
             return;
         };
-        let field = input.read(cx);
         if phone.indexed
             || phone.loading
             || phone.completion_scan.is_some()
-            || !field.text()[..field.cursor()]
-                .rsplit('\n')
-                .next()
-                .is_some_and(|line| line.contains("[["))
+            || phone.sync_error.is_some()
         {
+            return;
+        }
+        let text = input.read(cx).text();
+        if self.panes[0]
+            .editor()
+            .is_some_and(|editor| editor.input == *input)
+        {
+            if text[self.mobile_body_start(cx)..].trim().is_empty() {
+                return;
+            }
+        } else if !text.contains("[[") && !text.contains("](") {
             return;
         }
         let Some(work) = phone.working.clone() else {

@@ -12,7 +12,10 @@ use gpui::{
 };
 use serde_json::json;
 
-use super::Workspace;
+use super::{
+    Workspace,
+    plugin_links::{LinkMode, PluginLinks},
+};
 use crate::{config::corner_radius, plugins::ui::UiNode};
 
 struct Node {
@@ -101,6 +104,7 @@ type SendAction = Rc<dyn Fn(&Option<String>, String, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub(super) struct MindMapView {
+    links: PluginLinks,
     id: SharedString,
     root: Topic,
     selected: Option<String>,
@@ -140,6 +144,7 @@ impl Workspace {
         let workspace = cx.weak_entity();
         let plugin = plugin.to_owned();
         MindMapView {
+            links: PluginLinks::new(slot, cx),
             id: format!("{prefix}-mm-{id}").into(),
             root: root.to_ely_topic(),
             selected: selected.clone(),
@@ -230,11 +235,7 @@ impl RenderOnce for MindMapView {
                 }
                 let key = nodes[i].key.clone();
                 let text = nodes[i].text.clone();
-                let input = cx.new(|cx| {
-                    let mut input = TextInput::new(window, cx);
-                    input.set_text(text.as_ref(), cx);
-                    input
-                });
+                let input = map.links.input(&text, "", false, window, cx);
                 let finish = map.clone();
                 let back = focus.clone();
                 let sub = state.update(cx, |_, cx| {
@@ -338,7 +339,12 @@ impl RenderOnce for MindMapView {
                                 rename(i, window, cx);
                             }
                         })
-                        .child(div().min_w_0().truncate().child(node.text.clone())),
+                        .child(div().min_w_0().truncate().child(map.links.label(
+                            "topic",
+                            &node.text,
+                            LinkMode::Canvas,
+                            cx,
+                        ))),
                 )
             };
         }
@@ -358,13 +364,20 @@ impl RenderOnce for MindMapView {
         let back = focus.clone();
         let home = focus.clone();
         let cancel = state.clone();
+        let owner = map.links.workspace.clone();
         div()
             .id(map.id.clone())
             .role(Role::Tree)
             .aria_label(map.root.text.clone())
             .size_full()
             .track_focus(&focus)
-            .on_mouse_down_out(move |_, window, cx| {
+            .on_mouse_down_out(move |ev, window, cx| {
+                if owner
+                    .upgrade()
+                    .is_some_and(|ws| ws.read(cx).over_link_menu(ev.position))
+                {
+                    return;
+                }
                 if let Some(edit) = state.read(cx).editing.as_ref()
                     && edit.input.read(cx).focus().is_focused(window)
                 {

@@ -1051,7 +1051,17 @@ impl Workspace {
                                     cx,
                                 )
                                 .flex_1()
-                                .min_w_0(),
+                                .min_w_0()
+                                .when_some(
+                                    target
+                                        .as_ref()
+                                        .filter(|_| self.mobile.is_some() && slot == 0),
+                                    |field, path| {
+                                        field
+                                            .relative()
+                                            .child(self.wiki_hold_layer(path.clone(), cx))
+                                    },
+                                ),
                             )
                             .children(target.map(|target| {
                                 icon_button(

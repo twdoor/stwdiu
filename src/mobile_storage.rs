@@ -79,8 +79,8 @@ pub trait VaultProvider: Send + Sync + 'static {
     fn has_hardware_keyboard(&self) -> bool {
         false
     }
-    fn open_release(&self, _url: &str) -> Result<()> {
-        anyhow::bail!("Cannot open the release page")
+    fn open_external_url(&self, _url: &str) -> Result<()> {
+        anyhow::bail!("Cannot open this link")
     }
     /// HTTPS GET returning UTF-8/raw response bytes (used for GitHub Releases & checksums).
     fn http_get(&self, _url: &str, _max_bytes: usize) -> Result<Vec<u8>> {
@@ -395,8 +395,12 @@ impl WorkingFile {
         // An older compiled export looks like plain prose until its numbered
         // snapshots and chapter originals have been indexed.
         let possible_export = self.path.parent().and_then(Path::file_name) == self.path.file_stem();
+        // Template views can show links even inside fenced drawing data.
+        let linked_template = crate::templates::binding(&current.text).is_some()
+            && (current.text.contains("[[") || current.text.contains("]("));
         if matches!(scan, Scan::Links)
-            || (matches!(scan, Scan::Auto) && (current.kind != Kind::Text || possible_export))
+            || (matches!(scan, Scan::Auto)
+                && (current.kind != Kind::Text || possible_export || linked_template))
         {
             documents = Documents::scan(provider, &self.tree, Some(&self.path), cancel)?;
             ensure!(

@@ -433,6 +433,7 @@ impl Workspace {
             )
         })
         .children(self.link_completion_view(window, cx))
+        .children(self.hover_preview(window, cx))
         .children(self.context_menu_view(window, cx))
         .children(self.image_preview.clone())
         .children(self.creation_picker_view(window, cx))

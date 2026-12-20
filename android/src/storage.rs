@@ -134,8 +134,8 @@ fn activity_request(args: Value, update: bool) -> Result<Value> {
 }
 
 impl VaultProvider for AndroidFolders {
-    fn open_release(&self, url: &str) -> Result<()> {
-        update_request(json!({"op":"release","url":url}))?;
+    fn open_external_url(&self, url: &str) -> Result<()> {
+        update_request(json!({"op":"openUrl","url":url}))?;
         Ok(())
     }
 

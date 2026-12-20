@@ -115,6 +115,7 @@ fn mobile_never_replaces_an_unreadable_draft(cx: &mut TestAppContext) {
 
 #[derive(Default)]
 struct FakeProvider {
+    opened_urls: std::sync::Mutex<Vec<String>>,
     update_available: AtomicBool,
     allow_install: AtomicBool,
     valid_download: AtomicBool,
@@ -134,6 +135,11 @@ struct FakeProvider {
 }
 
 impl VaultProvider for FakeProvider {
+    fn open_external_url(&self, url: &str) -> Result<()> {
+        self.opened_urls.lock().unwrap().push(url.to_owned());
+        Ok(())
+    }
+
     fn http_get(&self, url: &str, _: usize) -> Result<Vec<u8>> {
         if let Some(bytes) = self.remote_files.lock().unwrap().get(url).cloned() {
             return Ok(bytes);
@@ -919,14 +925,25 @@ fn outline_edits_preserve_links_and_conflicts_block_navigation(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn wiki_links_load_on_demand_and_body_edits_preserve_metadata(cx: &mut TestAppContext) {
+fn restored_wiki_references_load_in_background_and_body_edits_preserve_metadata(
+    cx: &mut TestAppContext,
+) {
     cx.update(ely_core::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), TWO);
     let handle = open_story(cx, files.path(), &provider);
     handle
         .update(cx, |view, window, cx| {
-            assert_eq!(view.vault.as_ref().unwrap().entries.len(), 1);
+            assert!(view.phone().indexed);
+            assert!(!view.phone().links_open);
+            assert_eq!(
+                view.vault
+                    .as_ref()
+                    .unwrap()
+                    .editor_references(Path::new(TWO), "The Keeper arrives.")[0]
+                    .target,
+                Path::new(PERSON)
+            );
             view.go_mobile(Destination::Links, window, cx);
         })
         .unwrap();
@@ -2905,6 +2922,180 @@ fn dispatch_touch(
     .unwrap();
 }
 
+fn touch_at(
+    cx: &mut TestAppContext,
+    handle: gpui::WindowHandle<Workspace>,
+    position: gpui::Point<gpui::Pixels>,
+    hold: bool,
+) {
+    dispatch_touch(cx, handle, gpui::TouchPhase::Started, position);
+    if hold {
+        cx.dispatcher.advance_clock(
+            gpui::GestureTuning::default().long_press_duration
+                + std::time::Duration::from_millis(5),
+        );
+        cx.run_until_parked();
+    }
+    dispatch_touch(cx, handle, gpui::TouchPhase::Ended, position);
+    cx.run_until_parked();
+}
+
+fn text_point(
+    cx: &mut TestAppContext,
+    handle: gpui::WindowHandle<Workspace>,
+    word: &str,
+) -> gpui::Point<gpui::Pixels> {
+    handle
+        .update(cx, |view, _, cx| {
+            let editor = view.panes[0].editor().unwrap();
+            let text = editor.input.read(cx).text();
+            let at = text.find(word).unwrap() + word.len() / 2;
+            editor.visual.caret(at).unwrap().center()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn holding_a_wiki_reference_previews_until_tapped_or_dismissed(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story(files.path(), ONE);
+    provider.docs.lock().unwrap().insert(
+        ONE.into(),
+        "# First\n\nMeet The Keeper.\n\nFind [[Harbour|the port]].\n\nAsk [our guide](../Wiki/People/Mira.md).".into(),
+    );
+    let handle = open_story(cx, files.path(), &provider);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    let initial = handle
+        .update(cx, |view, _, cx| {
+            view.panes[0].editor().unwrap().input.read(cx).selection()
+        })
+        .unwrap();
+    for (word, path) in [("Keeper", PERSON), ("port", PORT), ("guide", PERSON)] {
+        let at = text_point(cx, handle, word);
+        touch_at(cx, handle, at, true);
+        cx.dispatcher
+            .advance_clock(std::time::Duration::from_secs(1));
+        app.run_until_parked();
+        handle
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.panes[0].document(), Some(Path::new(ONE)));
+                assert_eq!(
+                    view.phone().wiki_preview.as_ref().map(|(p, _)| p.as_path()),
+                    Some(Path::new(path)),
+                    "{word}"
+                );
+                assert_eq!(
+                    view.panes[0].editor().unwrap().input.read(cx).selection(),
+                    initial
+                );
+                assert!(!view.phone().edit_tools);
+            })
+            .unwrap();
+        let preview = app.debug_bounds("wiki-preview-excerpt").unwrap();
+        match word {
+            "Keeper" => {
+                handle
+                    .update(cx, |view, window, cx| view.mobile_back(window, cx))
+                    .unwrap();
+                app.run_until_parked();
+            }
+            "port" => touch_at(cx, handle, gpui::point(px(10.), px(16.)), false),
+            _ => touch_at(cx, handle, preview.center(), false),
+        }
+        assert!(app.debug_bounds("wiki-preview-card").is_none());
+    }
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.panes[0].document(), Some(Path::new(PERSON)));
+            assert!(matches!(
+                view.phone().library.current,
+                Location::Overview { .. }
+            ));
+        })
+        .unwrap();
+    let fact = app.debug_bounds("wiki-editable-WikiFact(Some(0))").unwrap();
+    touch_at(cx, handle, fact.center(), true);
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(
+                view.phone().wiki_preview.as_ref().unwrap().0,
+                Path::new(PORT)
+            );
+            assert!(view.form.is_none());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn holding_a_wiki_link_in_outline_source_shows_the_preview(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story(files.path(), PLAN);
+    provider.docs.lock().unwrap().insert(
+        PLAN.into(),
+        "# Plan\n\n- Sail to [[Harbour]]\n".into(),
+    );
+    let handle = open_story(cx, files.path(), &provider);
+    handle
+        .update(cx, |view, window, cx| {
+            view.go_mobile(Destination::Edit, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let at = handle
+        .update(cx, |view, _, cx| {
+            let field = view.panes[0].editor().unwrap().input.read(cx);
+            let start = field.text().find("Harbour").unwrap();
+            field.bounds_for_range(start..start + "Harbour".len())[0].center()
+        })
+        .unwrap();
+    touch_at(cx, handle, at, true);
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.panes[0].document(), Some(Path::new(PLAN)));
+            assert_eq!(view.phone().wiki_preview.as_ref().unwrap().0, Path::new(PORT));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn holding_regular_links_opens_them_but_code_still_selects(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story(files.path(), ONE);
+    provider.docs.lock().unwrap().insert(
+        ONE.into(),
+        "# First\n\nSee [website](https://example.com).\n\nRead `[[Mira]]`.\n\nGo to [chapter](Second.md).".into(),
+    );
+    let handle = open_story(cx, files.path(), &provider);
+    let site = text_point(cx, handle, "website");
+    touch_at(cx, handle, site, false);
+    assert!(provider.opened_urls.lock().unwrap().is_empty());
+    let site = text_point(cx, handle, "website");
+    touch_at(cx, handle, site, true);
+    assert_eq!(
+        *provider.opened_urls.lock().unwrap(),
+        ["https://example.com"]
+    );
+    let code = text_point(cx, handle, "Mira");
+    touch_at(cx, handle, code, true);
+    handle
+        .update(cx, |view, _, cx| {
+            let field = view.panes[0].editor().unwrap().input.read(cx);
+            assert_eq!(&field.text()[field.selection()], "Mira");
+            assert!(view.phone().wiki_preview.is_none());
+        })
+        .unwrap();
+    let chapter = text_point(cx, handle, "chapter");
+    touch_at(cx, handle, chapter, true);
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.panes[0].document(), Some(Path::new(TWO)));
+        })
+        .unwrap();
+}
+
 fn drag_touch(
     cx: &mut TestAppContext,
     handle: gpui::WindowHandle<Workspace>,
@@ -3564,6 +3755,60 @@ fn responsive_mobile_settings_reflow_and_scroll_after_rotation(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn mobile_plugin_browser_scrolls_and_searches_a_large_catalog(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    let handle = open_story(cx, files.path(), &provider);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.plugin_catalog = Some(crate::workspace::plugin_settings::sample_catalog());
+            view.official_plugins_enabled = true;
+            view.open_settings_tab(crate::workspace::settings::Tab::Plugins, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    for (width, height) in [(320., 540.), (720., 320.), (360., 480.)] {
+        app.simulate_resize(size(px(width), px(height)));
+        app.update(|window, cx| window.simulate_next_frame(cx));
+        app.run_until_parked();
+        let body = app.debug_bounds("settings-body").unwrap();
+        let list = app.debug_bounds("plugins-settings").unwrap();
+        let install = app.debug_bounds("catalog-install/demo.tool-00").unwrap();
+        assert!(
+            list.size.height >= px(105.) && body.bottom() <= px(height),
+            "{body:?} {list:?}"
+        );
+        assert!(install.right() <= list.right() && list.contains(&install.center()));
+        assert!(app.debug_bounds("catalog-plugin/demo.tool-99").is_none());
+    }
+    let search = app.debug_bounds("plugin-search").unwrap();
+    let list = app.debug_bounds("plugins-settings").unwrap();
+    let from = gpui::point(list.center().x, list.bottom() - px(16.));
+    let to = gpui::point(list.center().x, list.top() + px(16.));
+    drag_touch(cx, handle, from, to, false);
+    assert!(app.debug_bounds("catalog-plugin/demo.tool-00").is_none());
+    assert_eq!(search, app.debug_bounds("plugin-search").unwrap());
+    // Stop the fling before tapping the search field.
+    touch_at(cx, handle, list.center(), false);
+    touch_at(cx, handle, search.center(), false);
+    cx.simulate_input(handle.into(), "tool-99");
+    app.run_until_parked();
+    handle
+        .update(cx, |view, window, cx| {
+            let input = view.form_input.read(cx);
+            assert!(input.focus().is_focused(window));
+            assert_eq!(input.text(), "tool-99");
+        })
+        .unwrap();
+    let last = app.debug_bounds("plugin-details/demo.tool-99").unwrap();
+    assert!(list.contains(&last.center()));
+    touch_at(cx, handle, last.center(), false);
+    assert!(app.debug_bounds("plugin-expanded/demo.tool-99").is_some());
+}
+
+#[gpui::test]
 fn mobile_official_plugin_registry_toggles_fetches_installs_updates_and_uninstalls(
     cx: &mut TestAppContext,
 ) {
@@ -3651,7 +3896,7 @@ end
         entry
     };
 
-    let entry_v1 = set_remote_version(&provider, "1.0.0");
+    set_remote_version(&provider, "1.0.0");
 
     let handle = open_story(cx, files.path(), &provider);
     let mut app = VisualTestContext::from_window(handle.into(), cx);
@@ -3674,11 +3919,13 @@ end
     assert!(app.debug_bounds("official-plugins-toggle").is_some());
 
     // Turn on the official plugin registry: persists to config.toml and fetches the catalog.
-    handle
-        .update(cx, |view, _, cx| {
-            view.set_official_plugins_enabled(true, cx);
-        })
-        .unwrap();
+    let toggle = app.debug_bounds("official-plugins-toggle").unwrap();
+    touch_at(
+        cx,
+        handle,
+        gpui::point(toggle.left() + px(12.), toggle.center().y),
+        false,
+    );
     app.run_until_parked();
 
     handle
@@ -3687,9 +3934,7 @@ end
             assert!(crate::config::official_plugin_registry(&view.config_dir));
             assert!(view.plugin_catalog_error.is_none());
             assert_eq!(
-                view.plugin_catalog
-                    .as_ref()
-                    .map(|c| c.plugins.len()),
+                view.plugin_catalog.as_ref().map(|c| c.plugins.len()),
                 Some(1)
             );
         })
@@ -3702,12 +3947,22 @@ end
     assert!(card.right() <= body.right(), "{card:?} in {body:?}");
 
     // Install v1.0.0 via Android VaultProvider::download_file + SHA-256 verification.
-    handle
-        .update(cx, |view, _, cx| {
-            view.install_catalog_plugin(entry_v1.clone(), cx);
-        })
+    let install = app
+        .debug_bounds("catalog-install/official.mobile-demo")
         .unwrap();
-    app.run_until_parked();
+    touch_at(cx, handle, install.center(), false);
+    assert!(
+        app.debug_bounds("catalog-plugin/official.mobile-demo")
+            .is_none()
+    );
+    assert!(
+        app.debug_bounds("plugin-toggle/official.mobile-demo")
+            .is_some()
+    );
+    assert!(
+        app.debug_bounds("catalog-install/official.mobile-demo")
+            .is_none()
+    );
 
     handle
         .update(cx, |view, _, _| {
@@ -3722,31 +3977,54 @@ end
         .unwrap();
 
     // Publish v1.1.0 in remote catalog, refresh, and update cleanly.
-    let entry_v1_1 = set_remote_version(&provider, "1.1.0");
+    set_remote_version(&provider, "1.1.0");
     handle
         .update(cx, |view, _, cx| {
             view.refresh_plugin_catalog(cx);
         })
         .unwrap();
     app.run_until_parked();
-    handle
-        .update(cx, |view, _, cx| {
-            view.install_catalog_plugin(entry_v1_1.clone(), cx);
-        })
+    let update = app
+        .debug_bounds("catalog-install/official.mobile-demo")
         .unwrap();
-    app.run_until_parked();
+    let toggle = app
+        .debug_bounds("plugin-toggle/official.mobile-demo")
+        .unwrap();
+    assert!(update.right() <= toggle.left() && toggle.right() <= body.right());
+    touch_at(cx, handle, update.center(), false);
+    assert!(
+        app.debug_bounds("catalog-install/official.mobile-demo")
+            .is_none()
+    );
+    assert!(
+        app.debug_bounds("plugin-uninstall/official.mobile-demo")
+            .is_none()
+    );
+    let details = app
+        .debug_bounds("plugin-details/official.mobile-demo")
+        .unwrap();
+    touch_at(cx, handle, details.center(), false);
+    let uninstall = app
+        .debug_bounds("plugin-uninstall/official.mobile-demo")
+        .unwrap();
 
     handle
-        .update(cx, |view, _, cx| {
+        .update(cx, |view, _, _| {
             assert!(view.plugins.errors.is_empty());
             let updated = view
                 .plugins
                 .plugin("official.mobile-demo")
                 .expect("updated plugin loaded");
             assert_eq!(updated.plugin_version.as_deref(), Some("1.1.0"));
-
-            // Uninstall cleanly and disable the registry toggle.
-            view.uninstall_global_plugin("official.mobile-demo", cx);
+        })
+        .unwrap();
+    touch_at(cx, handle, uninstall.center(), false);
+    assert!(
+        app.debug_bounds("catalog-install/official.mobile-demo")
+            .is_some()
+    );
+    handle
+        .update(cx, |view, _, cx| {
             assert!(view.plugins.plugin("official.mobile-demo").is_none());
 
             view.set_official_plugins_enabled(false, cx);
@@ -3844,6 +4122,66 @@ fn kanban_template_uses_mobile_provider_autosave(cx: &mut TestAppContext) {
 
 #[gpui::test]
 #[ignore = "uses the sibling stwdiu-plugins checkout"]
+fn kanban_template_tap_completion_and_follow(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let path = "Boards/Outline.md";
+    let provider = story(files.path(), path);
+    provider.docs.lock().unwrap().insert(
+        path.into(),
+        "<!-- twome: template official.kanban.board -->\n# Outline\n\n## To do\n".into(),
+    );
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/kanban");
+    let plugin_dir = files.path().join("config/plugins/kanban");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    for file in ["plugin.toml", "main.lua", "board.md"] {
+        fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
+    }
+    let handle = open_story(cx, files.path(), &provider);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+    // Completing a link with a tap must not submit the field behind the menu.
+    tap(&mut app, "kanban-add/1");
+    app.run_until_parked();
+    cx.simulate_input(handle.into(), "[[Harb");
+    app.run_until_parked();
+    let tap_at = |cx: &mut TestAppContext, pos| {
+        dispatch_touch(cx, handle, gpui::TouchPhase::Started, pos);
+        dispatch_touch(cx, handle, gpui::TouchPhase::Ended, pos);
+        cx.run_until_parked();
+    };
+    tap_at(
+        cx,
+        app.debug_bounds("link-completion-option-0")
+            .unwrap()
+            .center(),
+    );
+    assert!(app.debug_bounds("kanban-editor").is_some());
+    assert!(app.debug_bounds("link-completion").is_none());
+    cx.simulate_keystrokes(handle.into(), "enter");
+    cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
+    app.run_until_parked();
+    let saved = provider.read("", Path::new("Boards/Outline.md")).unwrap();
+    assert!(saved.contains("Harbour]]"), "{saved}");
+    let link = app.debug_bounds("plugin-links/card-title").unwrap();
+    let at = gpui::point(link.left() + px(10.), link.center().y);
+    touch_at(cx, handle, at, true);
+    assert!(app.debug_bounds("wiki-preview-card").is_some());
+    assert!(app.debug_bounds("kanban-trash").is_none());
+    handle
+        .update(cx, |view, window, cx| view.mobile_back(window, cx))
+        .unwrap();
+    app.run_until_parked();
+    tap_at(cx, gpui::point(link.left() + px(10.), link.center().y));
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.panes[0].document(), Some(Path::new(PORT)));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+#[ignore = "uses the sibling stwdiu-plugins checkout"]
 fn whiteboard_touch_draw_move_and_edit(cx: &mut TestAppContext) {
     use gpui::{TouchPhase, point};
     cx.update(ely_core::init_for_tests);
@@ -3898,13 +4236,41 @@ fn whiteboard_touch_draw_move_and_edit(cx: &mut TestAppContext) {
     app.run_until_parked();
     let input = app.debug_bounds("wb-inline-editor").unwrap();
     assert!(input.bottom() < px(260.), "{input:?}");
-    cx.simulate_input(handle.into(), "Plan");
+    cx.simulate_input(handle.into(), "[[");
+    app.run_until_parked();
+    let menu = app.debug_bounds("link-completion").unwrap();
+    assert!(
+        menu.bottom() <= input.top() || menu.top() >= input.bottom(),
+        "{menu:?} {input:?}"
+    );
+    cx.simulate_input(handle.into(), "Pla");
+    app.run_until_parked();
+    tap_at(
+        cx,
+        app.debug_bounds("link-completion-option-0")
+            .unwrap()
+            .center(),
+    );
+    assert!(app.debug_bounds("wb-inline-editor").is_some());
+    assert!(app.debug_bounds("link-completion").is_none());
     tap_at(cx, from);
     cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
     app.run_until_parked();
     assert!(app.debug_bounds("wb-inline-editor").is_none());
     let saved = provider.read("", file).unwrap();
-    assert!(saved.contains("Plan"), "{saved}");
+    assert!(saved.contains("Plan]]"), "{saved}");
+    app.simulate_resize(size(px(360.), px(640.)));
+    app.update(|window, cx| window.simulate_next_frame(cx));
+    app.run_until_parked();
+    tap_at(cx, moved);
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.panes[0].document(), Some(Path::new(PLAN)));
+        })
+        .unwrap();
+    tap_at(cx, point(px(26.), px(27.)));
+    app.run_until_parked();
+    assert!(app.debug_bounds("wb-tool/rect").is_some());
     assert!(app.debug_bounds("mobile-reveal-bars").is_none());
     tap_at(cx, point(px(26.), px(27.)));
     assert!(app.debug_bounds("wb-tool/rect").is_none());
@@ -3987,11 +4353,32 @@ fn mindmap_fits_phone_and_renames_inside_topic(cx: &mut TestAppContext) {
     let input = app.debug_bounds("map-inline-editor").unwrap();
     assert!(branch.contains(&input.center()));
     cx.simulate_keystrokes(handle.into(), "ctrl-a");
-    cx.simulate_input(handle.into(), "Scene");
+    cx.simulate_input(handle.into(), "[[Mir");
+    app.run_until_parked();
+    tap(&mut app, "link-completion-option-0");
+    app.run_until_parked();
+    assert!(app.debug_bounds("map-inline-editor").is_some());
+    assert!(app.debug_bounds("link-completion").is_none());
     cx.simulate_keystrokes(handle.into(), "enter");
     cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
     app.run_until_parked();
     assert!(app.debug_bounds("map-inline-editor").is_none());
     let saved = provider.read("", Path::new("Boards/Ideas.md")).unwrap();
-    assert!(saved.contains("Scene"), "{saved}");
+    assert!(saved.contains("Mira]]"), "{saved}");
+    let pos = app.debug_bounds("plugin-links/topic").unwrap().center();
+    touch_at(cx, handle, pos, true);
+    assert!(app.debug_bounds("wiki-preview-card").is_some());
+    assert!(app.debug_bounds("map-inline-editor").is_none());
+    handle
+        .update(cx, |view, window, cx| view.mobile_back(window, cx))
+        .unwrap();
+    app.run_until_parked();
+    dispatch_touch(cx, handle, gpui::TouchPhase::Started, pos);
+    dispatch_touch(cx, handle, gpui::TouchPhase::Ended, pos);
+    app.run_until_parked();
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.panes[0].document(), Some(Path::new(PERSON)));
+        })
+        .unwrap();
 }

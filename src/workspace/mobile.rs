@@ -1,5 +1,7 @@
 pub(super) mod drag;
 mod library;
+mod links;
+pub(super) use links::link_hold;
 mod media;
 pub(super) use media::Media;
 mod edits;
@@ -94,6 +96,7 @@ pub(super) struct Mobile {
     index_check: Option<Arc<AtomicBool>>,
     cancel_scan: Option<Arc<AtomicBool>>,
     pub(super) links_open: bool,
+    pub(super) wiki_preview: Option<(PathBuf, gpui::Point<Pixels>)>,
     pub(super) export_open: bool,
     edit_tools: bool,
     pub(super) library_scroll: ScrollHandle,
@@ -155,6 +158,7 @@ impl Workspace {
             index_check: None,
             cancel_scan: None,
             links_open: false,
+            wiki_preview: None,
             export_open: false,
             edit_tools: false,
             library_scroll: ScrollHandle::new(),
@@ -305,6 +309,7 @@ impl Workspace {
     }
 
     fn remember_mobile(&mut self, location: Location, cx: &mut Context<Self>) {
+        self.phone_mut().wiki_preview = None;
         if matches!(
             location,
             Location::Library | Location::Home { .. } | Location::Folder { .. }
@@ -753,6 +758,8 @@ impl Workspace {
                     view.sync_mobile(cx);
                 } else if let Some(check) = check {
                     view.check_mobile_index(id, check, true, cx);
+                } else if let Some(editor) = view.panes[0].editor() {
+                    view.index_mobile_links(&editor.input.clone(), cx);
                 }
             },
         );
@@ -1170,6 +1177,10 @@ impl Workspace {
     }
 
     fn mobile_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.phone_mut().wiki_preview.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.kanban_drag.take().is_some() {
             cx.notify();
             return;

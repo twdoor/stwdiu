@@ -259,7 +259,7 @@ impl Workspace {
                 "Open original",
                 IconName::ArrowUpRight,
                 move |view, window, cx| {
-                    cx.open_url(&address);
+                    view.open_external_url(&address, cx);
                     view.focus_pane(slot, window, cx);
                 },
             ));

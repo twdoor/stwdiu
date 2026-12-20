@@ -293,13 +293,7 @@ impl Workspace {
                                     .size(ControlSize::Sm)
                                     .variant(ButtonVariant::Ghost)
                                     .on_click(cx.listener(move |view, _, _, cx| {
-                                        if let Some(phone) = &view.mobile {
-                                            if let Err(error) = phone.provider.open_release(&url) {
-                                                view.set_status(error, cx);
-                                            }
-                                        } else {
-                                            cx.open_url(&url);
-                                        }
+                                        view.open_external_url(&url, cx);
                                     })),
                             ),
                     )

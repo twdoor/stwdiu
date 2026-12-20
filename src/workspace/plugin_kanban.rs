@@ -15,6 +15,7 @@ use serde_json::json;
 
 use super::{
     Workspace,
+    plugin_links::{LinkMode, PluginLinks},
     view::{column, icon, icon_button, row},
 };
 use crate::{
@@ -24,6 +25,7 @@ use crate::{
 
 #[derive(PartialEq)]
 struct Board {
+    links: PluginLinks,
     slot: usize,
     key: String,
     plugin: String,
@@ -286,17 +288,10 @@ impl Workspace {
         let card = &drag.card.data;
         let view = self.panes[board.slot].scroll.bounds();
         if !drag.moving {
-            if drag.card.visible.contains(&position) {
-                self.begin_kanban_edit(
-                    drag.board,
-                    Target::Card(card.id.clone(), drag.card.lane.clone()),
-                    card.edit_text.as_deref().unwrap_or(&card.title),
-                    Some(card.detail.as_deref().unwrap_or_default()),
-                    window,
-                    cx,
-                );
-            }
-        } else if moved && trash_bounds(view).contains(&position) {
+            // Let the link (or the rest of the card) receive the click.
+            return false;
+        }
+        if moved && trash_bounds(view).contains(&position) {
             board.send(
                 json!({"kind":"delete_card","card":card.id}),
                 self,
@@ -368,6 +363,11 @@ impl Workspace {
                         let frame = layout.borrow();
                         if ev.phase == TouchPhase::Started {
                             if win.default_prevented()
+                                || ws
+                                    .mobile
+                                    .as_ref()
+                                    .is_some_and(|phone| phone.wiki_preview.is_some())
+                                || ws.over_link_menu(ev.start_position)
                                 || ws.form.is_some()
                                 || ws.kanban_drag.is_some()
                             {
@@ -437,11 +437,7 @@ impl Workspace {
         }
         let mut subscriptions = Vec::new();
         let mut field = |value: &str, hint: &'static str| {
-            let input = cx.new(|cx| {
-                let mut input = TextInput::new(window, cx).placeholder(hint);
-                input.set_text(value, cx);
-                input
-            });
+            let input = board.links.input(value, hint, false, window, cx);
             subscriptions.push(cx.subscribe_in(
                 &input,
                 window,
@@ -545,14 +541,17 @@ impl Workspace {
                     }
                 }),
             )
-            .on_mouse_down_out(cx.listener(move |view, _, window, cx| {
-                if view.kanban_edit[slot]
-                    .as_ref()
-                    .is_some_and(|e| e.title == input)
-                {
-                    view.submit_kanban_edit(slot, false, window, cx);
-                }
-            }))
+            .on_mouse_down_out(
+                cx.listener(move |view, ev: &gpui::MouseDownEvent, window, cx| {
+                    if !view.over_link_menu(ev.position)
+                        && view.kanban_edit[slot]
+                            .as_ref()
+                            .is_some_and(|e| e.title == input)
+                    {
+                        view.submit_kanban_edit(slot, false, window, cx);
+                    }
+                }),
+            )
             .child(
                 column()
                     .flex_1()
@@ -605,6 +604,11 @@ impl Workspace {
         let check_id = id.clone();
         let check_selector = id.clone();
         let selector = id.clone();
+        let mode = if preview {
+            LinkMode::Display
+        } else {
+            LinkMode::Card
+        };
         let content = column()
             .flex_1()
             .min_w_0()
@@ -631,14 +635,14 @@ impl Workspace {
                     .when(card.checked, |s| {
                         s.line_through().text_color(colors.fg_muted)
                     })
-                    .child(card.title.clone()),
+                    .child(board.links.label("card-title", &card.title, mode, cx)),
             )
             .when_some(card.detail.clone(), |c, note| {
                 c.child(
                     div()
                         .text_size(px(12.))
                         .text_color(colors.fg_muted)
-                        .child(note),
+                        .child(board.links.label("card-detail", &note, mode, cx)),
                 )
             });
         row()
@@ -735,6 +739,9 @@ impl Workspace {
         let cards = layout.clone();
         let id = card.id.clone();
         let b = board.clone();
+        let edit_board = board.clone();
+        let edit_lane = lane.clone();
+        let edit_card = data.clone();
         let dragging = self
             .kanban_drag
             .as_ref()
@@ -775,6 +782,16 @@ impl Workspace {
                     }
                 }),
             )
+            .on_click(cx.listener(move |ws, _, window, cx| {
+                ws.begin_kanban_edit(
+                    edit_board.clone(),
+                    Target::Card(edit_card.id.clone(), edit_lane.clone()),
+                    edit_card.edit_text.as_deref().unwrap_or(&edit_card.title),
+                    Some(edit_card.detail.as_deref().unwrap_or_default()),
+                    window,
+                    cx,
+                );
+            }))
             .into_any_element()
     }
 
@@ -793,6 +810,7 @@ impl Workspace {
         {
             self.kanban_editor(edit, lane.cards.is_empty(), cx)
         } else {
+            let links = board.links.clone();
             let board = board.clone();
             let id = lane.id.clone();
             let title = lane.title.clone();
@@ -825,7 +843,7 @@ impl Workspace {
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(14.))
-                        .child(lane.title.clone()),
+                        .child(links.label("list-title", &lane.title, LinkMode::Card, cx)),
                 )
                 .child(
                     div()
@@ -928,6 +946,7 @@ impl Workspace {
             unreachable!()
         };
         let board = Rc::new(Board {
+            links: PluginLinks::new(slot, cx),
             slot,
             key: format!("{prefix}-{id}"),
             plugin: plugin.into(),

@@ -2,12 +2,14 @@ package org.twdoor.twome;
 
 import android.app.Activity;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
@@ -54,8 +56,18 @@ final class AppUpdater {
                                 Uri.parse("package:" + activity.getPackageName())));
                     }
                     break;
-                case "release":
-                    activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(args.getString("url"))));
+                case "openUrl":
+                    Uri uri = Uri.parse(args.getString("url"));
+                    boolean mail = "mailto".equals(uri.getScheme());
+                    if (!mail && !"https".equals(uri.getScheme()) && !"http".equals(uri.getScheme())) {
+                        throw new IOException("Unsupported link type.");
+                    }
+                    try {
+                        activity.startActivity(new Intent(mail ? Intent.ACTION_SENDTO : Intent.ACTION_VIEW, uri));
+                    } catch (ActivityNotFoundException missing) {
+                        String message = mail ? "No email app is available." : "No browser is available.";
+                        activity.runOnUiThread(() -> Toast.makeText(activity, message, Toast.LENGTH_SHORT).show());
+                    }
                     value = true;
                     break;
                 case "installApk":

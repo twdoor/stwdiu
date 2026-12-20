@@ -59,6 +59,8 @@ Right-click a file, folder, wiki sidebar item, collection card, outline section,
 
 Use **Ctrl+N** to start a new text, **Ctrl+O** for a vault folder path, **Ctrl+S** to save, and **Ctrl+K** to insert a local link while editing. Select a word or phrase before inserting a link to keep it as the label. Search by title or path, move through the results with **↑/↓**, and press **Enter** to link the highlighted document. On macOS, use Command for those shortcuts. Mouse-wheel steps ease through the writing pane, and trackpad gestures use their native pixel deltas.
 
+On Android, press and hold a link to open it. Wiki links and recognized names or aliases show a preview first. Tap the preview to open the entry. Tap outside it or press Back to dismiss it. A quick tap in the editor places the caret.
+
 ### Keyboard shortcuts
 
 Open **Settings** with the toolbar gear or **Ctrl+,**, then choose **Shortcuts**. The command panel also has a **Shortcuts** button. Search by action or key. Click **+** to add another shortcut, or click an existing shortcut to replace or remove it. Press the keys together and choose **Save**. If another action uses that shortcut, Stwdiu names it before you choose **Reassign**. **Esc** cancels recording. **Reset all** restores the built-in shortcuts after confirmation.
@@ -173,7 +175,11 @@ Plugins are discovered from two places:
 - **Global plugins**: `<config_dir>/plugins/<folder>/` (on Linux `$XDG_CONFIG_HOME/twome/plugins`, on Windows `%APPDATA%\twome\plugins`)
 - **Vault-local plugins**: `<vault>/.twome/plugins/<folder>/` (loaded automatically when you open that vault; if a vault plugin uses the same ID as a global plugin, the vault copy takes precedence)
 
-Open **Settings → Plugins** (or search `plugins` in the Command panel) to enable/disable installed plugins, adjust plugin settings, inspect permissions or load/runtime errors, open your plugins folders, uninstall global plugins, or reload plugins live. Turn on **Official plugins** in **Settings → Plugins** (stored as `official_registry = true` under `[plugins]` in `config.toml`) to browse, install, and update official addons directly from [twdoor/stwdiu-plugins](https://github.com/twdoor/stwdiu-plugins) with SHA-256 verification and pre-install manifest validation on Linux, Windows, and Android. On Android, you can also choose **Import plugin folder** to copy a local v1 or v2 plugin folder into Stwdiu.
+Open **Settings → Plugins** or search for `plugins` in the Command panel. Each plugin appears once. Search by name, ID, author, or description. Use the switch on an installed plugin to enable or disable it. Select its name to inspect permissions and errors, change its settings, or uninstall a global plugin.
+
+Turn on **Official catalog** to browse [official plugins](https://github.com/twdoor/stwdiu-plugins). Use **All**, **Installed**, or **Updates** to narrow the results. Install and update directly from each row. Stwdiu checks SHA-256 hashes and validates the manifest before installation on Linux, Windows, and Android. The catalog preference is stored as `official_registry` under `[plugins]` in `config.toml`.
+
+Use the **…** menu to reload plugins, open plugin folders on desktop, import a local plugin folder on Android, or turn off the official catalog.
 
 ### Try the Story Studio showcase addon
 
@@ -273,7 +279,7 @@ Scripts execute in a sandboxed Lua 5.4 VM (16 MiB memory cap, execution instruct
 | `stwdiu.settings` | `get(key)`, `all()` |
 | `stwdiu.state` | `get(key, default)`, `set(key, value)`, `all()` |
 | `stwdiu.document` | `path`, `title`, `kind`, `text`, `words`, `selection`, `selection_range`, `cursor`, `template_id`, `tags`, `headings` |
-| `stwdiu.vault` | `name()`, `list(filter?)`, `read(path)`, `search(query, limit?)`, `links(path)`, `chapters(path)`, `stats()` (`vault.read`); `create(path, content, open?)`, `write(path, content)` (`vault.write`, `.md` files inside vault only) |
+| `stwdiu.vault` | `name()`, `list(filter?)`, `read(path)`, `wikilink(path)`, `search(query, limit?)`, `links(path)`, `chapters(path)`, `stats()` (`vault.read`); `create(path, content, open?)`, `write(path, content)` (`vault.write`, `.md` files inside vault only) |
 | `stwdiu.editor` | `insert(text)`, `replace_selection(text)`, `set_text(text)` (`editor.write`) |
 | `stwdiu.app` | `notify(msg)`, `open(path, beside?)`, `open_view(id)`, `set_diagnostics(list)` |
 | `stwdiu.text` | `word_count(s)`, `sentence_count(s)`, `reading_minutes(s, wpm?)`, `word_frequencies(s, min_len?, limit?)`, `slugify(s)`, `trim(s)`, `split_lines(s)` |
@@ -301,13 +307,15 @@ handler = "render_board"
 
 Read `stwdiu.document.text` and use `stwdiu.editor.set_text(text)` with `editor.write` to save. The host manages the template marker outside this text. Check `stwdiu.document.template_id` before applying an edit. Use `stwdiu.vault.stats().plain_words` to count draft words excluding template files.
 
+In a template view, pass inline links through unchanged in Kanban titles and notes, whiteboard text and labels, and mind map topics. Stwdiu formats and opens each link and suggests vault documents when the user types `[[`. The plugin receives the original Markdown when the user finishes editing. Use `stwdiu.vault.wikilink(path)` with a vault-relative path to build a reference from the current document. It handles ambiguous titles and returns `nil` if either document is unavailable.
+
 `stwdiu.ui.kanban(columns, { id = stwdiu.document.path, on_change = "change" })` fills the available pane. Each list has a unique `id`, a `title` and a `cards` array. Cards have board-wide unique IDs and titles. Optional fields are `checked`, `detail`, `badge`, `tone`, a vault-relative `path` and `edit_text` for the unformatted title. Decode the payload in `on_action` with `stwdiu.json.decode`.
 
 | Event kind | Payload fields |
 | --- | --- |
 | `add_column`, `edit_column`, `delete_column` | `column` for an existing list and `title` when adding or renaming |
 | `add_card` | `column`, `title` |
-| `edit_card` | `card`, `title`, `detail` and an optional destination `column` to append to |
+| `edit_card` | `card`, `title`, `detail` |
 | `toggle_card`, `delete_card` | `card` |
 | `move_card` | `card`, destination `column`, zero-based `index` after removing the source card |
 

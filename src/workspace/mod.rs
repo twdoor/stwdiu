@@ -26,7 +26,9 @@ mod outline_view;
 mod pairs;
 mod platform;
 mod plugin_kanban;
+mod plugin_links;
 mod plugin_mindmap;
+mod plugin_settings;
 mod plugin_ui;
 mod plugin_whiteboard;
 mod references;
@@ -343,13 +345,13 @@ pub struct Workspace {
     template_error: Option<String>,
     kanban_drag: Option<plugin_kanban::CardDrag>,
     kanban_edit: [Option<plugin_kanban::Edit>; 2],
+    plugin_link_input: Option<link_completion::PluginInput>,
     plugin_inputs: BTreeMap<String, Entity<TextInput>>,
     plugin_input_subs: BTreeMap<String, Subscription>,
     plugin_block_cache:
         std::cell::RefCell<BTreeMap<(String, String), (Rc<()>, Result<crate::plugins::ui::UiNode, String>)>>,
     plugin_diagnostics: Vec<crate::plugins::runtime::PluginDiagnostic>,
-    plugin_settings_expanded: HashSet<String>,
-    plugin_setting_inputs: BTreeMap<(String, String), Entity<TextInput>>,
+    plugin_browser: plugin_settings::Browser,
     official_plugins_enabled: bool,
     plugin_catalog: Option<crate::plugins::catalog::PluginCatalog>,
     plugin_catalog_loading: bool,
@@ -707,12 +709,12 @@ impl Workspace {
             template_error,
             kanban_drag: None,
             kanban_edit: [None, None],
+            plugin_link_input: None,
             plugin_inputs: BTreeMap::new(),
             plugin_input_subs: BTreeMap::new(),
             plugin_block_cache: Default::default(),
             plugin_diagnostics: Vec::new(),
-            plugin_settings_expanded: HashSet::new(),
-            plugin_setting_inputs: BTreeMap::new(),
+            plugin_browser: Default::default(),
             official_plugins_enabled,
             plugin_catalog: None,
             plugin_catalog_loading: false,
@@ -1697,6 +1699,9 @@ impl Workspace {
     }
 
     fn show_link_hover(&mut self, slot: usize, hover: LinkHover, cx: &mut Context<Self>) {
+        if self.mobile.is_some() {
+            return;
+        }
         let pane = &mut self.panes[slot];
         pane.hover_close = None;
         if pane.link_hover.as_ref().is_none_or(|current| {
@@ -2236,6 +2241,10 @@ impl Workspace {
                     && *event == InputEvent::Changed
                 {
                     view.vault_search.reset();
+                } else if view.settings_tab == settings::Tab::Plugins
+                    && *event == InputEvent::Changed
+                {
+                    view.plugin_browser.reset_results();
                 } else if view.settings_tab == settings::Tab::Shortcuts
                     && *event == InputEvent::Changed
                 {
@@ -2260,10 +2269,6 @@ impl Workspace {
                 | Form::Files
                 | Form::AssignOutlineRow(_)
         );
-        if form == Form::Settings && self.settings_tab == settings::Tab::Plugins {
-            self.prepare_plugin_setting_inputs(window, cx);
-            self.ensure_plugin_catalog_loaded(cx);
-        }
         let handle = if focus {
             self.focus.clone()
         } else {
@@ -2908,7 +2913,8 @@ impl Workspace {
             .filter(|(path, entry)| {
                 let allowed = match form {
                     Form::RelinkChapter(_) => entry.kind == Kind::Text,
-                    Form::InsertLink => editor.is_some_and(|editor| editor.path != **path),
+                    Form::InsertLink => editor.map(|e| e.path.as_path()).or(current)
+                        .is_some_and(|source| source != *path),
                     Form::Attach(_) => current.is_some_and(|parent| {
                         parent != *path
                             && match vault.entries[parent].kind {
@@ -3096,6 +3102,16 @@ impl Workspace {
         );
     }
 
+    fn open_external_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Some(phone) = &self.mobile {
+            if let Err(error) = phone.provider.open_external_url(url) {
+                self.set_status(error, cx);
+            }
+        } else {
+            cx.open_url(url);
+        }
+    }
+
     fn follow(
         &mut self,
         slot: usize,
@@ -3104,21 +3120,46 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.follow_target(slot, from, url, false, window, cx);
+    }
+
+    fn link_path(&self, from: &Path, url: &str, wiki: bool) -> Option<PathBuf> {
+        if wiki {
+            self.vault.as_ref()?.resolve(from, url, true)
+        } else {
+            internal_path(url).or_else(|| self.vault.as_ref()?.resolve(from, url, false))
+        }
+    }
+
+    fn follow_target(
+        &mut self,
+        slot: usize,
+        from: &Path,
+        url: &str,
+        wiki: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(fragment) = url.strip_prefix('#') {
             self.jump_to_markdown_anchor(slot, from.to_owned(), fragment, cx);
             return;
         }
-        let path = internal_path(url).or_else(|| self.vault.as_ref()?.resolve(from, url, false));
-        if let Some(path) = path {
-            self.open_link(slot, path.clone(), window.modifiers().secondary(cx), window, cx);
+        if let Some(path) = self.link_path(from, url, wiki) {
+            self.open_link(
+                slot,
+                path.clone(),
+                window.modifiers().secondary(cx),
+                window,
+                cx,
+            );
             let destination = self.active;
             if let Some((_, fragment)) = url.split_once('#')
                 && self.panes[destination].document() == Some(path.as_path())
             {
                 self.jump_to_markdown_anchor(destination, path, fragment, cx);
             }
-        } else if external_link(url) {
-            cx.open_url(url);
+        } else if !wiki && external_link(url) {
+            self.open_external_url(url, cx);
         } else {
             self.set_status(anyhow::anyhow!("Link could not be opened: {url}"), cx);
         }

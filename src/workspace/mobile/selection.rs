@@ -157,7 +157,9 @@ impl Workspace {
                     }
                     let _ = workspace.update(cx, |view, cx| {
                         if event.phase == TouchPhase::Started {
-                            if !viewport.contains(&event.start_position) {
+                            if view.phone().wiki_preview.is_some()
+                                || !viewport.contains(&event.start_position)
+                            {
                                 return;
                             }
                             let Some(at) = view.selection_offset(event.start_position, cx) else {
@@ -165,6 +167,36 @@ impl Workspace {
                             };
                             let editor = view.panes[0].editor().unwrap();
                             let field = editor.input.read(cx);
+                            // Source-only views use TextInput's own layout.
+                            if !live {
+                                let text = field.text();
+                                let hit = |range| {
+                                    field
+                                        .bounds_for_range(range)
+                                        .iter()
+                                        .any(|rect| rect.contains(&event.start_position))
+                                };
+                                let url = view
+                                    .vault
+                                    .as_ref()
+                                    .unwrap()
+                                    .editor_references(&editor.path, text)
+                                    .iter()
+                                    .find(|mention| hit(mention.span.clone()))
+                                    .map(|mention| mention.url())
+                                    .or_else(|| {
+                                        crate::vault::written_links(text)
+                                            .into_iter()
+                                            .find(|link| !link.wiki && hit(link.label_span.clone()))
+                                            .map(|link| link.target)
+                                    });
+                                if let Some(url) = url {
+                                    view.hold_link(&editor.path.clone(), &url, false, window, cx);
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                    return;
+                                }
+                            }
                             let word = click_selection(field.text(), at, 2);
                             let original = field.selection();
                             window.focus(&field.focus().clone(), cx);

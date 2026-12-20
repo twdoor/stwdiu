@@ -166,6 +166,9 @@ impl Workspace {
             .child(icon(kind_icon(entry.kind), colors.accent))
             .child(div().flex_1().truncate().child(entry.title.clone()))
             .child(icon(IconName::ChevronRight, colors.fg_muted))
+            .when(entry.kind == Kind::Wiki, |row| {
+                row.relative().child(self.wiki_hold_layer(path.clone(), cx))
+            })
             .on_click(
                 cx.listener(move |view, _, window, cx| {
                     view.follow_mobile(path.clone(), window, cx)

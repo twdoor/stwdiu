@@ -422,6 +422,22 @@ impl PluginRuntime {
                     })?,
                 )?;
 
+                let from = input.document.map(|doc| Path::new(&doc.path));
+                vault_tbl.set(
+                    "wikilink",
+                    scope.create_function(move |_, path: String| {
+                        if !can_read_vault {
+                            return Err(mlua::Error::RuntimeError(
+                                "Permission 'vault.read' is required to link vault documents".into(),
+                            ));
+                        }
+                        let (Some(vault), Some(from)) = (vault_ref, from) else {
+                            return Ok(None);
+                        };
+                        Ok(vault.wikilink(from, Path::new(&path)).ok())
+                    })?,
+                )?;
+
                 vault_tbl.set(
                     "read",
                     scope.create_function(move |lua, path: String| {
