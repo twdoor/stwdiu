@@ -257,6 +257,8 @@ struct Pane {
     manuscript_panel: manuscript_panel::ManuscriptPanel,
     links_reveal: edge_surface::Reveal,
     panel: Option<documents::SidePanel>,
+    last_right_panel: Option<documents::SidePanel>,
+    doc_plugin_history: plugin_ui::DocPluginHistory,
     scroll: ScrollHandle,
     markdown_anchor: Option<(PathBuf, String)>,
     markdown: visual_text::DocumentCache,
@@ -288,6 +290,15 @@ impl Pane {
 
     fn writing_input(&self) -> Option<&Entity<TextInput>> {
         self.editor().map(|editor| &editor.input)
+    }
+
+    fn set_panel(&mut self, panel: Option<documents::SidePanel>) {
+        if let Some(next) = &panel
+            && next.is_right_panel()
+        {
+            self.last_right_panel = Some(next.clone());
+        }
+        self.panel = panel;
     }
 
     fn close_editor(&mut self) {
@@ -349,9 +360,24 @@ pub struct Workspace {
     plugin_inputs: BTreeMap<String, Entity<TextInput>>,
     plugin_input_meta: BTreeMap<String, std::rc::Rc<std::cell::RefCell<(usize, String, String, String)>>>,
     plugin_input_subs: BTreeMap<String, Subscription>,
-    plugin_block_cache:
-        std::cell::RefCell<BTreeMap<(String, String), (Rc<()>, Result<crate::plugins::ui::UiNode, String>)>>,
-    plugin_diagnostics: Vec<crate::plugins::runtime::PluginDiagnostic>,
+    plugin_block_cache: std::cell::RefCell<
+        BTreeMap<
+            (PathBuf, usize, String, String),
+            (
+                Rc<()>,
+                Option<Rc<()>>,
+                Option<u64>,
+                Result<crate::plugins::ui::UiNode, String>,
+            ),
+        >,
+    >,
+    plugin_view_cache: std::cell::RefCell<
+        BTreeMap<plugin_ui::PluginViewCacheKey, plugin_ui::CachedPluginView>,
+    >,
+    plugin_kanban_scrolls: std::cell::RefCell<BTreeMap<String, ScrollHandle>>,
+    plugin_diagnostics: std::cell::RefCell<
+        BTreeMap<(String, Option<PathBuf>), Vec<crate::plugins::runtime::PluginDiagnostic>>,
+    >,
     plugin_browser: plugin_settings::Browser,
     official_plugins_enabled: bool,
     plugin_catalog: Option<crate::plugins::catalog::PluginCatalog>,
@@ -716,7 +742,9 @@ impl Workspace {
             plugin_input_meta: BTreeMap::new(),
             plugin_input_subs: BTreeMap::new(),
             plugin_block_cache: Default::default(),
-            plugin_diagnostics: Vec::new(),
+            plugin_view_cache: Default::default(),
+            plugin_kanban_scrolls: Default::default(),
+            plugin_diagnostics: Default::default(),
             plugin_browser: Default::default(),
             official_plugins_enabled,
             plugin_catalog: None,
@@ -1437,6 +1465,10 @@ impl Workspace {
         self.sidebar.reset();
         self.kanban_drag = None;
         self.kanban_edit = [None, None];
+        self.plugin_link_input = None;
+        self.plugin_view_cache.borrow_mut().clear();
+        self.plugin_kanban_scrolls.borrow_mut().clear();
+        self.plugin_diagnostics.borrow_mut().clear();
         self.active = 0;
         self.split = false;
         self.split_fraction = 0.5;
@@ -1651,6 +1683,7 @@ impl Workspace {
         self.split_resize = None;
         self.kanban_drag = None;
         self.kanban_edit = [None, None];
+        self.plugin_link_input = None;
         self.clear_plugin_inputs();
         self.panes.swap(0, 1);
         self.wiki_search.swap(0, 1);
@@ -1673,6 +1706,7 @@ impl Workspace {
         self.clear_hover(1);
         self.kanban_drag = None;
         self.kanban_edit = [None, None];
+        self.plugin_link_input = None;
         self.clear_plugin_inputs();
         if slot == 0 {
             self.panes.swap(0, 1);
@@ -1852,14 +1886,26 @@ impl Workspace {
             }
             _ => (None, None),
         };
+        let old_doc = self.panes[slot].document().map(Path::to_owned);
+        let other_doc = self.panes[1 - slot].document().map(Path::to_owned);
         let pane = &mut self.panes[slot];
         let changed_page = pane.page != page;
         if changed_page {
             self.kanban_drag = None;
             self.kanban_edit[slot] = None;
+            self.plugin_link_input = None;
             pane.markdown = Default::default();
             pane.export = None;
             pane.template_toggled.clear();
+            pane.doc_plugin_history = Default::default();
+            pane.last_right_panel = None;
+            if let Some(old) = old_doc
+                && other_doc.as_deref() != Some(old.as_path())
+            {
+                self.plugin_diagnostics
+                    .borrow_mut()
+                    .retain(|(_, doc), _| doc.as_deref() != Some(old.as_path()));
+            }
         }
         pane.page = page;
         if changed_page && let Some(bar) = &mut self.find_bar && bar.slot == slot {

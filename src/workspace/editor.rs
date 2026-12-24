@@ -29,7 +29,7 @@ pub(super) struct Editor {
     pub(super) pairs: RefCell<Pairs>,
     baseline: String,
     pub(super) wiki_saved_source: Option<String>,
-    edit_count: u64,
+    pub(super) edit_count: u64,
     pub(super) _subscription: Subscription,
 }
 

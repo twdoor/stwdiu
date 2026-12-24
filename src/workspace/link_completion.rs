@@ -153,10 +153,11 @@ impl Workspace {
         };
         if let Some(active) = &self.plugin_link_input
             && active.slot == self.active
+            && self.vault.is_some()
             && let Some(input) = active.input.upgrade().filter(&focused)
         {
             return Some(FocusedField {
-                path: pane.document()?,
+                path: pane.document().unwrap_or(Path::new("")),
                 input,
                 completion: &active.completion,
                 visual: None,

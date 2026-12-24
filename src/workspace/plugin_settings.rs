@@ -2,14 +2,14 @@ use std::collections::BTreeMap;
 
 use ely_core::{
     buttons::{Button, ButtonVariant},
-    forms::{Switch, TextInput},
+    forms::{InputEvent, Switch, TextInput},
     layout::Scrollbar,
     primitives::IconName,
     theme::{ActiveTheme, ControlSize},
 };
 use gpui::{
     Axis, ClickEvent, Context, Div, Entity, FontWeight, ListAlignment, ListOffset, ListState, Role,
-    Window, div, list, prelude::*, px,
+    Subscription, Window, div, list, prelude::*, px,
 };
 
 use super::{
@@ -45,6 +45,7 @@ pub(super) struct Browser {
     list: ListState,
     expanded: Option<String>,
     inputs: BTreeMap<String, Entity<TextInput>>,
+    input_subs: Vec<Subscription>,
 }
 
 impl Default for Browser {
@@ -54,6 +55,7 @@ impl Default for Browser {
             list: ListState::new(0, ListAlignment::Top, px(MAX_HEIGHT)),
             expanded: None,
             inputs: BTreeMap::new(),
+            input_subs: Vec::new(),
         }
     }
 }
@@ -62,6 +64,7 @@ impl Browser {
     pub(super) fn collapse(&mut self) {
         if self.expanded.take().is_some() {
             self.inputs.clear();
+            self.input_subs.clear();
             self.list.remeasure();
         }
     }
@@ -569,6 +572,52 @@ impl Workspace {
         } else {
             format!("catalog-plugin/{id}")
         };
+        let pill = |text: String, warn: bool| {
+            let fg = if warn { colors.warning } else { colors.fg_muted };
+            let bg = if warn {
+                colors.warning.opacity(0.14)
+            } else {
+                colors.hover
+            };
+            div()
+                .flex_none()
+                .px_1p5()
+                .py_0p5()
+                .rounded(px(4.))
+                .bg(bg)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .child(text)
+        };
+        let mut badges: Vec<Div> = Vec::new();
+        if let Some(local) = p.local {
+            badges.push(pill(
+                if local.source == PluginSource::Vault {
+                    "Vault".to_owned()
+                } else {
+                    "Global".to_owned()
+                },
+                false,
+            ));
+            if !enabled {
+                badges.push(pill("Paused".to_owned(), true));
+            }
+        } else if let Some(entry) = p.official {
+            if let Some(min_ver) = entry.min_app_version.as_deref()
+                && !catalog::app_satisfies_min_version(env!("CARGO_PKG_VERSION"), min_ver)
+            {
+                badges.push(pill(format!("Requires v{min_ver}"), true));
+            } else if entry
+                .permissions
+                .iter()
+                .any(|perm| perm == "vault.write" || perm == "editor.write")
+            {
+                badges.push(pill("Write access".to_owned(), true));
+            } else if !entry.permissions.is_empty() {
+                badges.push(pill("Read only".to_owned(), false));
+            }
+        }
         let summary = row()
             .id(format!("plugin-info-{id}"))
             .debug_selector({
@@ -597,11 +646,19 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(14.))
-                            .child(p.name.to_owned()),
+                        row()
+                            .min_w_0()
+                            .gap_1p5()
+                            .items_center()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(14.))
+                                    .child(p.name.to_owned()),
+                            )
+                            .children(badges),
                     )
                     .child(
                         div()
@@ -674,21 +731,32 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let id = entry.id.clone();
+        let compatible = entry
+            .min_app_version
+            .as_deref()
+            .is_none_or(|min| catalog::app_satisfies_min_version(env!("CARGO_PKG_VERSION"), min));
         let busy = self.plugin_installing.as_deref() == Some(&id);
+        let button_label = if !compatible {
+            "Incompatible"
+        } else if busy {
+            "Working…"
+        } else {
+            label
+        };
         let button_id = format!("catalog-install-{id}");
         let plugin_id = id.clone();
         div()
             .flex_none()
             .debug_selector(move || format!("catalog-install/{id}"))
             .child(
-                Button::new(button_id, if busy { "Working…" } else { label })
+                Button::new(button_id, button_label)
                     .size(if self.touch_ui() {
                         ControlSize::Md
                     } else {
                         ControlSize::Sm
                     })
                     .variant(ButtonVariant::Subtle)
-                    .disabled(self.plugin_installing.is_some())
+                    .disabled(!compatible || self.plugin_installing.is_some())
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if let Some(entry) = view
                             .plugin_catalog
@@ -709,14 +777,8 @@ impl Workspace {
         {
             return self.set_status(error, cx);
         }
-        self.templates = self.plugins.template_registry();
-        self.plugin_block_cache.borrow_mut().clear();
-        for pane in &mut self.panes {
-            pane.markdown = Default::default();
-        }
-        self.refresh_export_templates();
+        self.reconcile_plugin_ui(cx);
         self.publish_mobile_metadata(cx);
-        cx.notify();
     }
 
     fn toggle_plugin_details(
@@ -736,6 +798,7 @@ impl Workspace {
         self.form_error = None;
         if !closing {
             browser.expanded = Some(id.to_owned());
+            let mut pending_inputs = Vec::new();
             if let Some(plugin) = self.plugins.plugin(id) {
                 let effective = self.plugins.effective_settings(plugin);
                 for schema in &plugin.settings_schema {
@@ -752,7 +815,8 @@ impl Workspace {
                             input.set_text(&value, cx);
                             input
                         });
-                        browser.inputs.insert(schema.key.clone(), input);
+                        browser.inputs.insert(schema.key.clone(), input.clone());
+                        pending_inputs.push((schema.key.clone(), schema.kind.clone(), input));
                     }
                 }
             }
@@ -763,13 +827,35 @@ impl Workspace {
                     offset_in_item: px(0.),
                 });
             }
+            for (key, kind, input) in pending_inputs {
+                let pid = id.to_owned();
+                let ent = input.clone();
+                let sub = cx.subscribe_in(
+                    &input,
+                    window,
+                    move |view, _, event: &InputEvent, _, cx| {
+                        if matches!(event, InputEvent::Submit) {
+                            match parse_option(&kind, ent.read(cx).text()) {
+                                Ok(value) => view.save_plugin_option(&pid, &key, value, cx),
+                                Err(error) => view.set_status(error, cx),
+                            }
+                        }
+                    },
+                );
+                self.plugin_browser.input_subs.push(sub);
+            }
         }
         cx.notify();
     }
 
     fn plugin_details(&self, p: &Info<'_>, error: Option<String>, cx: &Context<Self>) -> Div {
         let colors = &cx.theme().colors;
-        let (version, source, capabilities, permissions) = if let Some(plugin) = p.local {
+        let (version, source, capabilities, permission_labels): (
+            Option<&str>,
+            &str,
+            Vec<String>,
+            Vec<String>,
+        ) = if let Some(plugin) = p.local {
             let source = if plugin.source == PluginSource::Vault {
                 "Vault"
             } else {
@@ -782,9 +868,8 @@ impl Workspace {
                 plugin
                     .permissions
                     .iter()
-                    .map(|v| v.label())
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                    .map(|v| v.label().to_owned())
+                    .collect(),
             )
         } else {
             let entry = p.official.unwrap();
@@ -792,9 +877,16 @@ impl Workspace {
                 entry.plugin_version.as_deref(),
                 "Official catalog",
                 entry.capabilities.clone(),
-                entry.permissions.join(", "),
+                entry.permissions.clone(),
             )
         };
+        let incompatible_min = p.official.and_then(|entry| {
+            let min = entry.min_app_version.as_deref()?;
+            (!catalog::app_satisfies_min_version(env!("CARGO_PKG_VERSION"), min)).then_some(min)
+        });
+        let shadows_global = p
+            .local
+            .is_some_and(|plugin| plugin.source == PluginSource::Vault && plugin.shadows_global.is_some());
         let mut meta = vec![source.to_owned()];
         if let Some(version) = version {
             meta.push(format!("v{version}"));
@@ -828,11 +920,47 @@ impl Workspace {
                     .text_size(px(12.))
                     .gap_1()
                     .child(meta.join(" · "))
+                    .when(shadows_global, |col| {
+                        col.child(
+                            div()
+                                .text_color(colors.warning)
+                                .child("Overrides global copy"),
+                        )
+                    })
+                    .when_some(incompatible_min, |col, min| {
+                        col.child(
+                            div()
+                                .text_color(colors.warning)
+                                .child(format!("Requires Stwdiu v{min} or newer")),
+                        )
+                    })
                     .when(!capabilities.is_empty(), |col| {
                         col.child(capabilities.join(" · "))
                     })
-                    .when(!permissions.is_empty(), |col| {
-                        col.child(format!("Access · {permissions}"))
+                    .when(!permission_labels.is_empty(), |col| {
+                        col.child(
+                            row().flex_wrap().gap_1().child("Access · ").children(
+                                permission_labels.iter().map(|perm| {
+                                    let is_write =
+                                        perm == "vault.write" || perm == "editor.write";
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(4.))
+                                        .bg(if is_write {
+                                            colors.warning.opacity(0.14)
+                                        } else {
+                                            colors.hover
+                                        })
+                                        .text_color(if is_write {
+                                            colors.warning
+                                        } else {
+                                            colors.fg_muted
+                                        })
+                                        .child(perm.clone())
+                                }),
+                            ),
+                        )
                     }),
             )
             .when_some(error, |d, err| {
@@ -879,14 +1007,29 @@ impl Workspace {
                 for theme in &plugin.themes {
                     let id = theme.full_id.clone();
                     let toml = theme.toml_source.clone();
+                    let theme_name = theme.name.clone();
+                    let is_active =
+                        self.appearance.theme.as_deref() == Some(format!("plugin:{id}").as_str());
                     actions = actions.child(
                         Button::new(
                             format!("plugin-theme-{id}"),
-                            format!("Apply {}", theme.name),
+                            if is_active {
+                                format!("{} (Active)", theme.name)
+                            } else {
+                                format!("Apply {}", theme.name)
+                            },
                         )
-                        .icon(IconName::Palette)
+                        .icon(if is_active {
+                            IconName::Check
+                        } else {
+                            IconName::Palette
+                        })
                         .size(ControlSize::Sm)
-                        .variant(ButtonVariant::Subtle)
+                        .variant(if is_active {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Subtle
+                        })
                         .on_click(cx.listener(
                             move |view, _, _, cx| match config::apply_plugin_theme(
                                 &view.config_dir,
@@ -896,7 +1039,7 @@ impl Workspace {
                                 Ok(appearance) => {
                                     view.form_error = None;
                                     view.update_theme(Ok(appearance), cx);
-                                    cx.notify();
+                                    view.set_notice(format!("Applied theme {theme_name}"), cx);
                                 }
                                 Err(error) => view.set_status(error, cx),
                             },

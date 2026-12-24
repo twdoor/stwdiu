@@ -989,11 +989,24 @@ pub fn apply_plugin_theme(
         .get("appearance")
         .and_then(Value::as_table)
         .context("Plugin theme must define an [appearance] table")?;
+    let dark_scheme: toml_edit::DocumentMut = DEFAULT.parse()?;
+    let light_scheme: toml_edit::DocumentMut = LEGACY_DEFAULT.parse()?;
     update_config(directory, |document| {
         document["appearance"]["theme"] = toml_edit::value(format!("plugin:{theme_id}"));
-        if let Some(mode) = appearance.get("mode").and_then(Value::as_str) {
+        let mode_str = appearance.get("mode").and_then(Value::as_str);
+        if let Some(mode) = mode_str {
             document["appearance"]["mode"] = toml_edit::value(mode);
         }
+        let is_dark = match mode_str.or_else(|| {
+            document["appearance"]
+                .get("mode")
+                .and_then(toml_edit::Item::as_str)
+        }) {
+            Some("light") => false,
+            _ => true,
+        };
+        let base_scheme = if is_dark { &dark_scheme } else { &light_scheme };
+        document["appearance"]["colors"] = base_scheme["appearance"]["colors"].clone();
         if let Some(colors) = appearance.get("colors").and_then(Value::as_table) {
             for (key, value) in colors {
                 if let Some(hex) = value.as_str() {
@@ -1199,5 +1212,49 @@ mod tests {
 
         write_official_plugin_registry(directory.path(), false).unwrap();
         assert!(!official_plugin_registry(directory.path()));
+    }
+
+    #[test]
+    fn apply_plugin_theme_resets_base_palette_before_partial_overrides() {
+        let directory = tempfile::tempdir().unwrap();
+        initialize(directory.path()).unwrap();
+
+        let first = apply_plugin_theme(
+            directory.path(),
+            "demo.first",
+            r##"
+[appearance]
+mode = "dark"
+[appearance.colors]
+accent_primary = "#ff0000"
+error = "#123456"
+"##,
+        )
+        .unwrap();
+        assert_eq!(first.colors.accent_primary, HexColor(0xff0000));
+        assert_eq!(first.colors.error, HexColor(0x123456));
+
+        let defaults = Appearance::load_config(
+            &directory.path().join("config.toml"),
+            Some(toml::from_str(LEGACY_DEFAULT).unwrap()),
+        )
+        .unwrap();
+        let second = apply_plugin_theme(
+            directory.path(),
+            "demo.second",
+            r##"
+[appearance]
+mode = "light"
+[appearance.colors]
+accent_primary = "#00ff00"
+"##,
+        )
+        .unwrap();
+        assert_eq!(second.theme.as_deref(), Some("plugin:demo.second"));
+        assert!(!second.is_dark());
+        assert_eq!(second.colors.accent_primary, HexColor(0x00ff00));
+        // `error` from demo.first must not bleed into demo.second.
+        assert_eq!(second.colors.error, defaults.colors.error);
+        assert_eq!(second.colors.background, defaults.colors.background);
     }
 }

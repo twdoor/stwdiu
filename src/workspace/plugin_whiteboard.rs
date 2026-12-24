@@ -339,6 +339,7 @@ struct InlineEdit {
     input: Entity<TextInput>,
     multiline: bool,
     discard_if_empty: bool,
+    pre_create: Option<WhiteboardBoardSpec>,
     _subs: Vec<Subscription>,
 }
 
@@ -411,6 +412,8 @@ struct WhiteboardSession {
     links: PluginLinks,
     focus: FocusHandle,
     board: WhiteboardBoardSpec,
+    shapes_rc: Rc<Vec<WhiteboardShapeSpec>>,
+    links_rc: Rc<Vec<WhiteboardLinkSpec>>,
     last_prop: WhiteboardBoardSpec,
     undo: Vec<WhiteboardBoardSpec>,
     redo: Vec<WhiteboardBoardSpec>,
@@ -439,12 +442,16 @@ impl WhiteboardSession {
         links: PluginLinks,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
+        let shapes_rc = Rc::new(board.shapes.clone());
+        let links_rc = Rc::new(board.links.clone());
         Self {
             doc_key,
             links,
             focus: cx.focus_handle().tab_stop(true),
             last_prop: board.clone(),
             board,
+            shapes_rc,
+            links_rc,
             undo: Vec::new(),
             redo: Vec::new(),
             clipboard: (Vec::new(), Vec::new()),
@@ -466,10 +473,16 @@ impl WhiteboardSession {
         }
     }
 
+    fn refresh_cache(&mut self) {
+        self.shapes_rc = Rc::new(self.board.shapes.clone());
+        self.links_rc = Rc::new(self.board.links.clone());
+    }
+
     fn sync_external(&mut self, doc_key: &gpui::ElementId, incoming: &WhiteboardBoardSpec) {
         if self.doc_key != *doc_key {
             self.doc_key = doc_key.clone();
             self.board = incoming.clone();
+            self.refresh_cache();
             self.last_prop = incoming.clone();
             self.undo.clear();
             self.redo.clear();
@@ -485,6 +498,7 @@ impl WhiteboardSession {
             self.last_prop = incoming.clone();
             if *incoming != self.board {
                 self.board = incoming.clone();
+                self.refresh_cache();
                 self.selected_shapes
                     .retain(|k| self.board.shapes.iter().any(|s| s.key == *k));
                 if let Some(link) = &self.selected_link
@@ -554,6 +568,7 @@ impl WhiteboardSession {
             return;
         }
         self.push_undo(previous);
+        self.refresh_cache();
         self.last_prop = self.board.clone();
         let snapshot = self.board.clone();
         if let Some(cb) = on_change.clone() {
@@ -573,6 +588,7 @@ impl WhiteboardSession {
         };
         let current = std::mem::replace(&mut self.board, prev);
         self.redo.push(current);
+        self.refresh_cache();
         self.selected_shapes
             .retain(|k| self.board.shapes.iter().any(|s| s.key == *k));
         if let Some(link) = &self.selected_link
@@ -599,6 +615,7 @@ impl WhiteboardSession {
         };
         let current = std::mem::replace(&mut self.board, next);
         self.undo.push(current);
+        self.refresh_cache();
         self.selected_shapes
             .retain(|k| self.board.shapes.iter().any(|s| s.key == *k));
         if let Some(link) = &self.selected_link
@@ -707,6 +724,7 @@ impl WhiteboardSession {
         &mut self,
         target: EditTarget,
         discard_if_empty: bool,
+        pre_create: Option<WhiteboardBoardSpec>,
         on_change: Option<OnBoardChange>,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
@@ -755,6 +773,7 @@ impl WhiteboardSession {
             input,
             multiline,
             discard_if_empty,
+            pre_create,
             _subs: vec![sub],
         });
         window.focus(&focus, cx);
@@ -776,14 +795,16 @@ impl WhiteboardSession {
         match edit.target {
             EditTarget::Shape(key) => {
                 if edit.discard_if_empty && trimmed.is_empty() {
+                    if let Some(pre) = edit.pre_create {
+                        self.board = pre;
+                        self.selected_shapes.retain(|k| *k != key);
+                        self.refresh_cache();
+                        cx.notify();
+                        return;
+                    }
                     self.board.shapes.retain(|s| s.key != key);
                     self.selected_shapes.retain(|k| *k != key);
-                    self.last_prop = self.board.clone();
-                    let snapshot = self.board.clone();
-                    if let Some(cb) = on_change.clone() {
-                        window.defer(cx, move |window, cx| cb(snapshot, window, cx));
-                    }
-                    cx.notify();
+                    self.emit_change(previous, on_change, window, cx);
                     return;
                 }
                 if let Some(shape) = self.board.shapes.iter_mut().find(|s| s.key == key) {
@@ -809,7 +830,8 @@ impl WhiteboardSession {
                 }
             }
         }
-        self.emit_change(previous, on_change, window, cx);
+        let undo_base = edit.pre_create.unwrap_or(previous);
+        self.emit_change(undo_base, on_change, window, cx);
     }
 
     fn delete_selection(
@@ -1131,11 +1153,11 @@ impl WhiteboardSession {
             }
             "enter" if self.selected_shapes.len() == 1 => {
                 let key = self.selected_shapes[0].clone();
-                self.begin_edit(EditTarget::Shape(key), false, on_change.clone(), window, cx);
+                self.begin_edit(EditTarget::Shape(key), false, None, on_change.clone(), window, cx);
             }
             "enter" if self.selected_link.is_some() => {
                 let key = self.selected_link.clone().unwrap();
-                self.begin_edit(EditTarget::Link(key), false, on_change.clone(), window, cx);
+                self.begin_edit(EditTarget::Link(key), false, None, on_change.clone(), window, cx);
             }
             "up" | "down" | "left" | "right" if !self.selected_shapes.is_empty() => {
                 let step = if m.shift { 10.0 } else { 1.0 };
@@ -1301,7 +1323,7 @@ impl WhiteboardSession {
                             cx,
                         );
                         if let Some(target) = touch.edit_on_tap {
-                            self.begin_edit(target, false, on_change.clone(), window, cx);
+                            self.begin_edit(target, false, None, on_change.clone(), window, cx);
                         }
                     }
                 }
@@ -1421,6 +1443,7 @@ impl WhiteboardSession {
                         self.begin_edit(
                             EditTarget::Shape(key),
                             false,
+                            None,
                             on_change.clone(),
                             window,
                             cx,
@@ -1466,6 +1489,7 @@ impl WhiteboardSession {
                         self.begin_edit(
                             EditTarget::Link(link_key),
                             false,
+                            None,
                             on_change.clone(),
                             window,
                             cx,
@@ -1572,8 +1596,15 @@ impl WhiteboardSession {
         if !self.locked {
             self.tool = Tool::Select;
         }
-        self.emit_change(previous, on_change, window, cx);
-        self.begin_edit(EditTarget::Shape(key), true, on_change.clone(), window, cx);
+        self.refresh_cache();
+        self.begin_edit(
+            EditTarget::Shape(key),
+            true,
+            Some(previous),
+            on_change.clone(),
+            window,
+            cx,
+        );
     }
 
     fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut gpui::Context<Self>) {
@@ -1873,15 +1904,18 @@ impl WhiteboardSession {
                 if !self.locked && tool.auto_returns() {
                     self.tool = Tool::Select;
                 }
-                self.emit_change(previous, on_change, window, cx);
                 if let Some(edit_key) = open_editor {
+                    self.refresh_cache();
                     self.begin_edit(
                         EditTarget::Shape(edit_key),
                         false,
+                        Some(previous),
                         on_change.clone(),
                         window,
                         cx,
                     );
+                } else {
+                    self.emit_change(previous, on_change, window, cx);
                 }
             }
             Gesture::DrawingArrow {
@@ -2024,9 +2058,7 @@ impl WhiteboardSession {
         (raw.0 + nudge.0, raw.1 + nudge.1, guides)
     }
 
-    fn effective_board(&self) -> (Vec<WhiteboardShapeSpec>, Vec<Guide>) {
-        let mut shapes = self.board.shapes.clone();
-        let mut guides = Vec::new();
+    fn effective_board(&self) -> (Rc<Vec<WhiteboardShapeSpec>>, Vec<Guide>) {
         match &self.gesture {
             Gesture::Moving {
                 from,
@@ -2035,9 +2067,9 @@ impl WhiteboardSession {
                 alt,
                 moved,
             } if *moved => {
-                let (dx, dy, g) =
+                let mut shapes = self.board.shapes.clone();
+                let (dx, dy, guides) =
                     self.move_delta(snapshots, *from, *to, *alt, SNAP_PX / self.view.zoom);
-                guides = g;
                 for (key, ox, oy) in snapshots {
                     if let Some(shape) = shapes.iter_mut().find(|s| s.key == *key)
                         && !shape.locked
@@ -2046,6 +2078,7 @@ impl WhiteboardSession {
                         shape.y = oy + dy;
                     }
                 }
+                (Rc::new(shapes), guides)
             }
             Gesture::Resizing {
                 key,
@@ -2055,6 +2088,7 @@ impl WhiteboardSession {
                 to,
                 shift,
             } => {
+                let mut shapes = self.board.shapes.clone();
                 let next = handle.resize(*orig, to.0 - from.0, to.1 - from.1, *shift);
                 if let Some(shape) = shapes.iter_mut().find(|s| s.key == *key) {
                     if shape.kind == "path" {
@@ -2070,6 +2104,7 @@ impl WhiteboardSession {
                     shape.w = next.w;
                     shape.h = next.h;
                 }
+                (Rc::new(shapes), Vec::new())
             }
             Gesture::ReEndpoint {
                 key,
@@ -2079,6 +2114,7 @@ impl WhiteboardSession {
                 to,
                 shift,
             } => {
+                let mut shapes = self.board.shapes.clone();
                 let (start, finish) = match end {
                     Endpoint::Start => {
                         let s = if *shift { snap_45(*orig_end, *to) } else { *to };
@@ -2096,10 +2132,10 @@ impl WhiteboardSession {
                 if let Some(shape) = shapes.iter_mut().find(|s| s.key == *key) {
                     set_line_endpoints(shape, start, finish);
                 }
+                (Rc::new(shapes), Vec::new())
             }
-            _ => {}
+            _ => (Rc::clone(&self.shapes_rc), Vec::new()),
         }
-        (shapes, guides)
     }
 
     fn cursor_at(&self, at: (f32, f32), view_pt: (f32, f32), reach: f32) -> CursorStyle {
@@ -2241,7 +2277,7 @@ impl RenderOnce for WhiteboardView {
                 s.hover_cursor,
                 eff,
                 guides,
-                s.board.links.clone(),
+                Rc::clone(&s.links_rc),
                 editing_meta,
             )
         };
@@ -2268,8 +2304,8 @@ impl RenderOnce for WhiteboardView {
         };
 
         // Paint layer: grid, shapes, links, drawing previews, selection chrome, snap guides.
-        let paint_shapes = effective_shapes.clone();
-        let paint_links = links.clone();
+        let paint_shapes = Rc::clone(&effective_shapes);
+        let paint_links = Rc::clone(&links);
         let paint_sel_shapes = selected_shapes.clone();
         let paint_sel_link = selected_link.clone();
         let paint_gesture = gesture.clone();
@@ -2342,29 +2378,38 @@ impl RenderOnce for WhiteboardView {
                 let vh = f32::from(canvas_bounds.size.height);
 
                 // 1. Subtle adaptive dot grid.
-                let grid_step = grid_spacing(view.zoom);
-                let (left, top) = view.to_canvas((0.0, 0.0));
-                let (right, bottom) = view.to_canvas((vw, vh));
-                let dot_color = paint_colors.border_strong.opacity(0.45);
-                let dot_sz = px(2.0);
-                for gx in grid_marks(left, right, grid_step) {
-                    for gy in grid_marks(top, bottom, grid_step) {
-                        let (vx, vy) = view.to_view((gx, gy));
-                        window.paint_quad(fill(
-                            Bounds::new(at(origin, (vx - 1.0, vy - 1.0)), size(dot_sz, dot_sz)),
-                            dot_color,
-                        ));
+                if vw > 0.0 && vh > 0.0 && view.zoom > 0.0 {
+                    let grid_step = grid_spacing(view.zoom, vw, vh);
+                    let (left, top) = view.to_canvas((0.0, 0.0));
+                    let (right, bottom) = view.to_canvas((vw, vh));
+                    let dot_color = paint_colors.border_strong.opacity(0.45);
+                    let dot_sz = px(2.0);
+                    let xs = grid_marks(left, right, grid_step);
+                    let ys = grid_marks(top, bottom, grid_step);
+                    for &gx in &xs {
+                        for &gy in &ys {
+                            let (vx, vy) = view.to_view((gx, gy));
+                            window.paint_quad(fill(
+                                Bounds::new(at(origin, (vx - 1.0, vy - 1.0)), size(dot_sz, dot_sz)),
+                                dot_color,
+                            ));
+                        }
                     }
                 }
 
+                let visible = (vw > 0.0 && vh > 0.0).then(|| RectF::new(0.0, 0.0, vw, vh).pad(80.0));
+
                 // 2. Shapes.
                 for shape in paint_shapes.iter().filter(|s| !s.hidden) {
+                    if visible.is_some_and(|vis| !vis.intersects(&view.rect_to_view(&shape_bounds(shape)))) {
+                        continue;
+                    }
                     let faded = paint_erasing_shapes.contains(&shape.key);
                     paint_shape(shape, &view, origin, &paint_colors, faded, window);
                 }
 
                 // 3. Links.
-                for link in &paint_links {
+                for link in paint_links.iter() {
                     let (Some(from), Some(to)) = (
                         paint_shapes
                             .iter()
@@ -2373,6 +2418,11 @@ impl RenderOnce for WhiteboardView {
                     ) else {
                         continue;
                     };
+                    if visible.is_some_and(|vis| {
+                        !vis.intersects(&view.rect_to_view(&shape_bounds(from).union(&shape_bounds(to))))
+                    }) {
+                        continue;
+                    }
                     let pts: Vec<(f32, f32)> =
                         route_link(&shape_rect(from), &shape_rect(to), link.elbow)
                             .into_iter()
@@ -2618,9 +2668,26 @@ impl RenderOnce for WhiteboardView {
         };
         let mut overlays: Vec<AnyElement> = Vec::new();
         let base_font = 14.0 * view.zoom;
+        let overlay_visible = (f32::from(bounds.size.width) > 0.0
+            && f32::from(bounds.size.height) > 0.0)
+            .then(|| {
+                RectF::new(
+                    0.0,
+                    0.0,
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                )
+                .pad(80.0)
+            });
         for shape in effective_shapes.iter().filter(|s| !s.hidden) {
             let target = EditTarget::Shape(shape.key.clone());
             let active = editing_meta.as_ref().is_some_and(|(t, _, _)| *t == target);
+            if !active
+                && overlay_visible
+                    .is_some_and(|vis| !vis.intersects(&view.rect_to_view(&shape_bounds(shape))))
+            {
+                continue;
+            }
             let vr = view.rect_to_view(&shape_rect(shape));
             let faded = erasing_shapes.contains(&shape.key);
             let opacity = if faded { 0.28 } else { 1.0 };
@@ -2694,7 +2761,7 @@ impl RenderOnce for WhiteboardView {
                 }
             }
         }
-        for link in &links {
+        for link in links.iter() {
             let target = EditTarget::Link(link.key.clone());
             let active = editing_meta.as_ref().is_some_and(|(t, _, _)| *t == target);
             let label = link.label.as_deref().unwrap_or_default();
@@ -2711,6 +2778,13 @@ impl RenderOnce for WhiteboardView {
             ) else {
                 continue;
             };
+            if !active
+                && overlay_visible.is_some_and(|vis| {
+                    !vis.intersects(&view.rect_to_view(&shape_bounds(from).union(&shape_bounds(to))))
+                })
+            {
+                continue;
+            }
             let pts: Vec<(f32, f32)> = route_link(&shape_rect(from), &shape_rect(to), link.elbow)
                 .into_iter()
                 .map(|p| view.to_view(p))
@@ -3696,13 +3770,26 @@ fn preview_shape(
     }
 }
 
-fn grid_spacing(zoom: f32) -> f32 {
+fn shape_bounds(shape: &WhiteboardShapeSpec) -> RectF {
+    if is_linear(&shape.kind) {
+        let (s, e) = line_endpoints(shape);
+        RectF::from_points(s, e).pad(shape.width.unwrap_or(2.5) + 4.0)
+    } else {
+        shape_rect(shape)
+    }
+}
+
+fn grid_spacing(zoom: f32, vw: f32, vh: f32) -> f32 {
+    let z = zoom.max(MIN_ZOOM);
     let mut step = 24.0;
-    while step * zoom < 18.0 {
+    while step * z < 24.0 {
         step *= 2.0;
     }
-    while step * zoom > 64.0 {
+    while step * z > 72.0 {
         step *= 0.5;
+    }
+    while ((vw / (step * z)).ceil() + 2.0) * ((vh / (step * z)).ceil() + 2.0) > 1500.0 {
+        step *= 2.0;
     }
     step
 }

@@ -896,7 +896,7 @@ impl Workspace {
                     ..
                 },
             ] = block.nodes.as_slice()
-                && let Some(rendered) = self.render_plugin_block(slot, path, lang, code, cx)
+                && let Some(rendered) = self.render_plugin_block(slot, path, index, lang, code, cx)
             {
                 rendered
             } else if sections.layout() == Some(SectionLayout::Grid)

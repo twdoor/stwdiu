@@ -323,6 +323,7 @@ pub struct Vault {
     wiki_mentions: RefCell<HashMap<PathBuf, HashSet<PathBuf>>>,
     editor_references: RefCell<HashMap<PathBuf, EditorReferences>>,
     pub(crate) reference_revision: Rc<()>,
+    pub(crate) content_revision: Rc<()>,
 }
 
 impl Vault {
@@ -347,6 +348,7 @@ impl Vault {
             wiki_mentions: Default::default(),
             editor_references: Default::default(),
             reference_revision: Default::default(),
+            content_revision: Default::default(),
         })
     }
 
@@ -503,6 +505,7 @@ impl Vault {
             }
             self.exported_copies.extend(copies);
         }
+        self.bump_content_revision();
     }
 
     pub fn is_export(&self, path: &Path) -> bool {
@@ -593,12 +596,18 @@ impl Vault {
             self.wiki_mentions.get_mut().remove(&path);
         }
         self.entries.insert(path, entry);
+        self.bump_content_revision();
+    }
+
+    pub(crate) fn bump_content_revision(&mut self) {
+        self.content_revision = Rc::new(());
     }
 
     fn invalidate_references(&mut self) {
         self.wiki_mentions.get_mut().clear();
         self.editor_references.get_mut().clear();
         self.reference_revision = Rc::new(());
+        self.bump_content_revision();
     }
 
     pub(crate) fn index_wiki(&mut self) {

@@ -179,7 +179,7 @@ impl Workspace {
     pub(super) fn pin_chapters(&mut self, slot: usize, cx: &mut Context<Self>) {
         self.active = slot;
         self.sidebar.drawer = false;
-        self.panes[slot].panel = Some(SidePanel::Chapters);
+        self.panes[slot].set_panel(Some(SidePanel::Chapters));
         self.reveal_chapters(slot, None, cx);
         cx.notify();
     }

@@ -288,11 +288,23 @@ impl Workspace {
         let mut rows = column().pr_3().pb_2().gap_1();
         for action in self.actions() {
             let label = self.action_label(&action);
+            let owner = match &action {
+                Action::PluginCommand(id) => self
+                    .plugins
+                    .command(id)
+                    .map(|(p, _)| p.name.as_str()),
+                Action::PluginView(id) => self
+                    .plugins
+                    .view(id)
+                    .map(|(p, _)| p.name.as_str()),
+                _ => None,
+            };
             let name = action.name();
             let keys = self.keybinds.for_action(&action);
             if !action.matches_topic(&query)
                 && !label.to_lowercase().contains(&query)
                 && !name.contains(&query)
+                && !owner.is_some_and(|o| o.to_lowercase().contains(&query))
                 && !action.group().to_lowercase().contains(&query)
                 && !self
                     .keybinds
@@ -339,6 +351,19 @@ impl Workspace {
                 &self.shortcuts.edit,
                 Some(Edit::Record { action: editing, .. }) if *editing == action
             );
+            let title_col = column()
+                .max_w(px(185.))
+                .min_w_0()
+                .child(div().text_size(px(13.)).truncate().child(label.clone()))
+                .when_some(owner, |col, plugin_name| {
+                    col.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(colors.fg_muted)
+                            .truncate()
+                            .child(plugin_name.to_owned()),
+                    )
+                });
             rows = rows.child(
                 row()
                     .gap_2()
@@ -348,13 +373,7 @@ impl Workspace {
                     .when(selected, |row| row.bg(colors.active))
                     .hover(|style| style.bg(colors.hover))
                     .child(icon(action.icon(), colors.fg_muted))
-                    .child(
-                        div()
-                            .max_w(px(185.))
-                            .min_w_0()
-                            .text_size(px(13.))
-                            .child(label.clone()),
-                    )
+                    .child(title_col)
                     .child(bindings)
                     .child(div().debug_selector(move || id.clone()).child(icon_button(
                         format!("add-shortcut/{name}"),

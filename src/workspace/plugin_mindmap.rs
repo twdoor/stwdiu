@@ -374,6 +374,8 @@ impl RenderOnce for MindMapView {
         let home = focus.clone();
         let cancel = state.clone();
         let owner = map.links.workspace.clone();
+        let history_owner = map.links.workspace.clone();
+        let history_slot = map.links.slot;
         let editing_now = state.read(cx).editing.is_some();
         let toolbar_map = map.clone();
         let toolbar_nodes = nodes.clone();
@@ -549,6 +551,7 @@ impl RenderOnce for MindMapView {
         let select_root_map = map.clone();
         let root_key = nodes[0].key.to_string();
         let root_tab_state = tab_state.clone();
+        let history_state = state.clone();
         div()
             .id(map.id.clone())
             .role(Role::Tree)
@@ -577,6 +580,31 @@ impl RenderOnce for MindMapView {
                         cx.notify();
                     });
                     window.focus(&focus, cx);
+                }
+            })
+            .on_key_down(move |event, window, cx| {
+                if history_state.read(cx).editing.is_some() {
+                    return;
+                }
+                let m = event.keystroke.modifiers;
+                let k = event.keystroke.key.as_str();
+                if m.secondary(cx) && !m.alt {
+                    let redo = if k == "z" {
+                        Some(m.shift)
+                    } else if !cfg!(target_os = "macos") && k == "y" && !m.shift {
+                        Some(true)
+                    } else {
+                        None
+                    };
+                    if let Some(redo) = redo
+                        && history_owner
+                            .update(cx, |ws, cx| {
+                                ws.step_doc_plugin_history(history_slot, redo, window, cx)
+                            })
+                            .unwrap_or(false)
+                    {
+                        cx.stop_propagation();
+                    }
                 }
             })
             .when(selected.is_none(), |d| {

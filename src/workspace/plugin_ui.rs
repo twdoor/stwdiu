@@ -40,6 +40,57 @@ pub(super) enum PluginHookEvent {
     OnCreate,
 }
 
+const MAX_DOC_PLUGIN_HISTORY: usize = 50;
+
+#[derive(Default)]
+pub(super) struct DocPluginHistory {
+    path: Option<PathBuf>,
+    undo: Vec<String>,
+    redo: Vec<String>,
+}
+
+impl DocPluginHistory {
+    fn record(&mut self, path: &Path, before: String) {
+        if self.path.as_deref() != Some(path) {
+            self.path = Some(path.to_owned());
+            self.undo.clear();
+            self.redo.clear();
+        }
+        if self.undo.last().map(String::as_str) == Some(before.as_str()) {
+            return;
+        }
+        self.undo.push(before);
+        if self.undo.len() > MAX_DOC_PLUGIN_HISTORY {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct PluginViewCacheKey {
+    slot: usize,
+    plugin_id: String,
+    view_id: String,
+}
+
+pub(super) struct CachedPluginView {
+    plugins_rev: std::rc::Rc<()>,
+    vault_rev: Option<std::rc::Rc<()>>,
+    doc_path: Option<PathBuf>,
+    editor_state: Option<(u64, std::ops::Range<usize>, usize)>,
+    countdown_sec: Option<i64>,
+    pub(super) result: Result<UiNode, String>,
+}
+
+fn opt_rc_ptr_eq(a: &Option<std::rc::Rc<()>>, b: &Option<std::rc::Rc<()>>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => std::rc::Rc::ptr_eq(x, y),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 // gpui-mobile delivers hardware typing as key events. Plugin inputs live
 // outside the draft/form focus paths handled by mobile_key.
 pub(super) fn plugin_typing(
@@ -179,18 +230,32 @@ impl Workspace {
         )
     }
 
-    pub(super) fn reload_plugins(&mut self, cx: &mut Context<Self>) {
-        let vault_root = self.vault.as_ref().map(|v| v.root.as_path());
-        self.plugins = PluginRegistry::load(&self.config_dir, vault_root);
-        self.plugin_browser.collapse();
+    pub(super) fn reconcile_plugin_ui(&mut self, cx: &mut Context<Self>) {
         self.templates = self.plugins.template_registry();
         self.template_error = self.plugins.error_summary();
         self.plugin_block_cache.borrow_mut().clear();
-        self.plugin_diagnostics.clear();
+        self.plugin_view_cache.borrow_mut().clear();
+        self.plugin_kanban_scrolls.borrow_mut().clear();
+        self.plugin_diagnostics.borrow_mut().clear();
         self.kanban_drag = None;
         self.kanban_edit = [None, None];
+        self.plugin_link_input = None;
+        self.clear_plugin_inputs();
         for pane in &mut self.panes {
             pane.markdown = Default::default();
+            pane.doc_plugin_history = Default::default();
+            pane.history.retain(|page| match page {
+                Page::PluginView { plugin_id, view_id } => {
+                    self.plugins.view_by_parts(plugin_id, view_id).is_some()
+                }
+                _ => true,
+            });
+            pane.forward.retain(|page| match page {
+                Page::PluginView { plugin_id, view_id } => {
+                    self.plugins.view_by_parts(plugin_id, view_id).is_some()
+                }
+                _ => true,
+            });
             if let Page::PluginView { plugin_id, view_id } = &pane.page
                 && self.plugins.view_by_parts(plugin_id, view_id).is_none()
             {
@@ -201,16 +266,28 @@ impl Workspace {
             {
                 pane.panel = None;
             }
+            if let Some(SidePanel::Plugin(plugin_id, view_id)) = &pane.last_right_panel
+                && self.plugins.view_by_parts(plugin_id, view_id).is_none()
+            {
+                pane.last_right_panel = None;
+            }
         }
-        if let Some(phone) = self.mobile.as_mut()
-            && let crate::mobile_storage::Location::PluginView {
+        if let Some(phone) = self.mobile.as_mut() {
+            phone.forward.retain(|loc| match loc {
+                crate::mobile_storage::Location::PluginView {
+                    plugin_id, view_id, ..
+                } => self.plugins.view_by_parts(plugin_id, view_id).is_some(),
+                _ => true,
+            });
+            if let crate::mobile_storage::Location::PluginView {
                 id,
                 plugin_id,
                 view_id,
             } = &phone.library.current
-            && self.plugins.view_by_parts(plugin_id, view_id).is_none()
-        {
-            phone.library.current = crate::mobile_storage::Location::Home { id: *id };
+                && self.plugins.view_by_parts(plugin_id, view_id).is_none()
+            {
+                phone.library.current = crate::mobile_storage::Location::Home { id: *id };
+            }
         }
         if self.closing_form.is_some_and(|exit| {
             matches!(exit.form, Form::New(crate::templates::TemplateKey::Local(_)))
@@ -219,7 +296,48 @@ impl Workspace {
             self.creation_fields = Default::default();
         }
         self.refresh_export_templates();
+        if let Some(theme_id) = self
+            .appearance
+            .theme
+            .as_deref()
+            .and_then(|t| t.strip_prefix("plugin:"))
+            .map(str::to_owned)
+        {
+            let found = self
+                .plugins
+                .themes()
+                .find(|t| t.full_id == theme_id)
+                .map(|t| t.toml_source.clone());
+            match found {
+                None => match config::write_preset(&self.config_dir, self.appearance.is_dark()) {
+                    Ok(appearance) => {
+                        self.update_theme(Ok(appearance), cx);
+                        self.set_notice(
+                            "Reverted to default theme because its plugin is unavailable",
+                            cx,
+                        );
+                    }
+                    Err(err) => self.set_status(err, cx),
+                },
+                Some(toml_source) => {
+                    let prev = self.appearance.clone();
+                    if let Ok(appearance) =
+                        config::apply_plugin_theme(&self.config_dir, &theme_id, &toml_source)
+                        && appearance != prev
+                    {
+                        self.update_theme(Ok(appearance), cx);
+                    }
+                }
+            }
+        }
         cx.notify();
+    }
+
+    pub(super) fn reload_plugins(&mut self, cx: &mut Context<Self>) {
+        let vault_root = self.vault.as_ref().map(|v| v.root.as_path());
+        self.plugins = PluginRegistry::load(&self.config_dir, vault_root);
+        self.plugin_browser.collapse();
+        self.reconcile_plugin_ui(cx);
     }
 
     pub(super) fn set_official_plugins_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -293,12 +411,15 @@ impl Workspace {
         if self.plugin_installing.is_some() {
             return;
         }
-        let replace_folder = self
-            .plugins
-            .plugin(&entry.id)
-            .filter(|plugin| plugin.source == PluginSource::Global)
-            .map(|plugin| plugin.folder.clone());
+        let replace_folder = self.plugins.plugin(&entry.id).and_then(|plugin| {
+            if plugin.source == PluginSource::Global {
+                Some(plugin.folder.clone())
+            } else {
+                plugin.shadows_global.clone()
+            }
+        });
         let plugin_name = entry.name.clone();
+        let entry_id = entry.id.clone();
         self.plugin_installing = Some(entry.id.clone());
         self.plugin_catalog_error = None;
         let config_dir = self.config_dir.clone();
@@ -319,7 +440,16 @@ impl Workspace {
                     Ok(_) => {
                         view.plugin_catalog_error = None;
                         view.reload_plugins(cx);
-                        view.set_notice(format!("Installed {plugin_name}"), cx);
+                        let notice = if view
+                            .plugins
+                            .plugin(&entry_id)
+                            .is_some_and(|p| p.source == PluginSource::Vault)
+                        {
+                            format!("Installed {plugin_name} globally (vault copy takes precedence)")
+                        } else {
+                            format!("Installed {plugin_name}")
+                        };
+                        view.set_notice(notice, cx);
                     }
                     Err(error) => {
                         view.plugin_catalog_error =
@@ -428,11 +558,14 @@ impl Workspace {
                 if out.state_changed {
                     self.persist_plugin_state(&plugin_id, cx);
                 }
+                if out.state_changed || !out.effects.is_empty() {
+                    self.plugins.bump_revision();
+                }
                 let notified = out
                     .effects
                     .iter()
                     .any(|e| matches!(e, PluginEffect::Notify(_)));
-                self.apply_plugin_effects(slot, out.effects, Some(window), cx);
+                self.apply_plugin_effects(slot, &plugin_id, out.effects, Some(window), cx);
                 if !notified && let Some(msg) = out.value {
                     self.set_notice(msg, cx);
                 }
@@ -496,9 +629,9 @@ impl Workspace {
                 self.panes[slot].manuscript_panel = Default::default();
                 let target = SidePanel::Plugin(plugin_id.clone(), view_id.clone());
                 if self.panes[slot].panel.as_ref() == Some(&target) {
-                    self.panes[slot].panel = None;
+                    self.panes[slot].set_panel(None);
                 } else {
-                    self.panes[slot].panel = Some(target);
+                    self.panes[slot].set_panel(Some(target));
                     self.prepare_plugin_view_inputs(slot, &plugin_id, &view_id, window, cx);
                 }
                 cx.notify();
@@ -536,7 +669,7 @@ impl Workspace {
                 }
                 self.plugins.bump_revision();
                 self.plugin_block_cache.borrow_mut().clear();
-                self.apply_plugin_effects(slot, out.effects, Some(window), cx);
+                self.apply_plugin_effects(slot, plugin_id, out.effects, Some(window), cx);
                 self.prepare_all_plugin_view_inputs(window, cx);
                 cx.notify();
             }
@@ -549,11 +682,11 @@ impl Workspace {
         event: PluginHookEvent,
         slot: usize,
         path: &Path,
-        window: Option<&mut Window>,
+        mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         let doc = self.build_document_snapshot(slot, Some(path), cx);
-        let mut all_effects = Vec::new();
+        let mut per_plugin_effects: Vec<(String, Vec<PluginEffect>)> = Vec::new();
         let mut dirty_plugins = Vec::new();
         for plugin in self.plugins.plugins.iter().filter(|p| p.enabled) {
             let handler = match event {
@@ -573,20 +706,122 @@ impl Workspace {
                 if out.state_changed {
                     dirty_plugins.push(plugin.id.clone());
                 }
-                all_effects.extend(out.effects);
+                if !out.effects.is_empty() {
+                    per_plugin_effects.push((plugin.id.clone(), out.effects));
+                }
             }
         }
+        let any_changed = !dirty_plugins.is_empty() || !per_plugin_effects.is_empty();
         for plugin_id in dirty_plugins {
             self.persist_plugin_state(&plugin_id, cx);
         }
-        if !all_effects.is_empty() {
-            self.apply_plugin_effects(slot, all_effects, window, cx);
+        if any_changed {
+            self.plugins.bump_revision();
+        }
+        for (plugin_id, effects) in per_plugin_effects {
+            self.apply_plugin_effects(slot, &plugin_id, effects, window.as_deref_mut(), cx);
+        }
+    }
+
+    pub(super) fn doc_plugin_history_available(&self, slot: usize, redo: bool) -> bool {
+        if self.mobile.is_some() || self.panes[slot].writing_input().is_some() {
+            return false;
+        }
+        let Some(path) = self.panes[slot].document() else {
+            return false;
+        };
+        if self.document_plugin_view(path).is_none() {
+            return false;
+        }
+        let history = &self.panes[slot].doc_plugin_history;
+        if history.path.as_deref() != Some(path) {
+            return false;
+        }
+        if redo {
+            !history.redo.is_empty()
+        } else {
+            !history.undo.is_empty()
+        }
+    }
+
+    pub(super) fn step_doc_plugin_history(
+        &mut self,
+        slot: usize,
+        redo: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.doc_plugin_history_available(slot, redo) {
+            return false;
+        }
+        let Some(path) = self.panes[slot].document().map(Path::to_owned) else {
+            return false;
+        };
+        let Some(target) = ({
+            let history = &mut self.panes[slot].doc_plugin_history;
+            if redo {
+                history.redo.pop()
+            } else {
+                history.undo.pop()
+            }
+        }) else {
+            return false;
+        };
+        let Some(vault) = self.vault.as_mut() else {
+            return false;
+        };
+        let current = vault
+            .entries
+            .get(&path)
+            .map(|entry| templates::without_binding(&entry.text).to_owned());
+        if let Err(err) = vault.save_editor_text(&path, target) {
+            self.set_status(err, cx);
+            return true;
+        }
+        if let Some(current) = current {
+            let history = &mut self.panes[slot].doc_plugin_history;
+            if redo {
+                history.undo.push(current);
+                if history.undo.len() > MAX_DOC_PLUGIN_HISTORY {
+                    history.undo.remove(0);
+                }
+            } else {
+                history.redo.push(current);
+                if history.redo.len() > MAX_DOC_PLUGIN_HISTORY {
+                    history.redo.remove(0);
+                }
+            }
+        }
+        self.panes[slot].markdown = Default::default();
+        self.plugins.bump_revision();
+        self.plugin_block_cache.borrow_mut().clear();
+        self.prepare_all_plugin_view_inputs(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn record_plugin_diagnostics(
+        &self,
+        slot: usize,
+        plugin_id: &str,
+        diags: Vec<crate::plugins::runtime::PluginDiagnostic>,
+    ) {
+        let key = (
+            plugin_id.to_owned(),
+            self.panes[slot].document().map(Path::to_owned),
+        );
+        let mut map = self.plugin_diagnostics.borrow_mut();
+        if diags.is_empty() {
+            map.remove(&key);
+        } else {
+            map.insert(key, diags);
         }
     }
 
     fn apply_plugin_effects(
         &mut self,
         slot: usize,
+        plugin_id: &str,
         effects: Vec<PluginEffect>,
         mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
@@ -689,13 +924,39 @@ impl Workspace {
                     deferred_views.push(format!("{plugin_id}:{view_id}"));
                 }
                 PluginEffect::Diagnostics(diags) => {
-                    self.plugin_diagnostics = diags;
+                    self.record_plugin_diagnostics(slot, plugin_id, diags);
                     changed = true;
                 }
             }
         }
 
         if !vault_writes.is_empty() && self.vault.is_some() {
+            let doc_plugin_paths: std::collections::BTreeSet<PathBuf> = vault_writes
+                .iter()
+                .filter_map(|op| match op {
+                    VaultWrite::SetEditor { path, .. }
+                        if self.document_plugin_view(path).is_some() =>
+                    {
+                        Some(path.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let mut recorded_history: Vec<(PathBuf, String)> = Vec::new();
+            let capture_history = !self.linked_mobile() && self.panes[slot].writing_input().is_none();
+            if capture_history && let Some(vault) = self.vault.as_ref() {
+                for op in &vault_writes {
+                    if let VaultWrite::SetEditor { path, text } = op
+                        && doc_plugin_paths.contains(path)
+                        && let Some(entry) = vault.entries.get(path)
+                    {
+                        let before = templates::without_binding(&entry.text).to_owned();
+                        if before != *text {
+                            recorded_history.push((path.clone(), before));
+                        }
+                    }
+                }
+            }
             let apply_batch = move |vault: &mut crate::vault::Vault| -> anyhow::Result<Vec<PathBuf>> {
                 let mut touched = Vec::new();
                 for op in vault_writes {
@@ -772,6 +1033,11 @@ impl Workspace {
             } else if let Some(vault) = self.vault.as_mut() {
                 match apply_batch(vault) {
                     Ok(touched) => {
+                        for (path, before) in recorded_history {
+                            if self.panes[slot].document() == Some(path.as_path()) {
+                                self.panes[slot].doc_plugin_history.record(&path, before);
+                            }
+                        }
                         for pane in &mut self.panes {
                             pane.markdown = Default::default();
                         }
@@ -813,6 +1079,80 @@ impl Workspace {
         }
     }
 
+    fn plugin_view_cache_probe(
+        &self,
+        slot: usize,
+        cx: &App,
+    ) -> (
+        Option<std::rc::Rc<()>>,
+        Option<PathBuf>,
+        Option<(u64, std::ops::Range<usize>, usize)>,
+    ) {
+        let vault_rev = self.vault.as_ref().map(|v| v.content_revision.clone());
+        let editor = self.panes[slot].editor();
+        let doc_path = editor
+            .map(|ed| ed.path.clone())
+            .or_else(|| self.panes[slot].document().map(Path::to_owned));
+        let editor_state = editor.map(|ed| {
+            let field = ed.input.read(cx);
+            (ed.edit_count, field.selection(), field.cursor())
+        });
+        (vault_rev, doc_path, editor_state)
+    }
+
+    fn plugin_view_cache_get(
+        &self,
+        key: &PluginViewCacheKey,
+        vault_rev: &Option<std::rc::Rc<()>>,
+        doc_path: &Option<PathBuf>,
+        editor_state: &Option<(u64, std::ops::Range<usize>, usize)>,
+    ) -> Option<Result<UiNode, String>> {
+        let cache = self.plugin_view_cache.borrow();
+        let entry = cache.get(key)?;
+        if !std::rc::Rc::ptr_eq(&entry.plugins_rev, &self.plugins.revision)
+            || !opt_rc_ptr_eq(&entry.vault_rev, vault_rev)
+            || entry.doc_path != *doc_path
+            || entry.editor_state != *editor_state
+        {
+            return None;
+        }
+        if let Some(sec) = entry.countdown_sec
+            && sec != chrono::Utc::now().timestamp()
+        {
+            return None;
+        }
+        Some(entry.result.clone())
+    }
+
+    fn plugin_view_cache_set(
+        &self,
+        key: PluginViewCacheKey,
+        vault_rev: Option<std::rc::Rc<()>>,
+        doc_path: Option<PathBuf>,
+        editor_state: Option<(u64, std::ops::Range<usize>, usize)>,
+        result: Result<UiNode, String>,
+    ) {
+        let countdown_sec = result
+            .as_ref()
+            .is_ok_and(UiNode::has_running_countdown)
+            .then(|| chrono::Utc::now().timestamp());
+        let mut cache = self.plugin_view_cache.borrow_mut();
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        cache.insert(
+            key,
+            CachedPluginView {
+                plugins_rev: self.plugins.revision.clone(),
+                vault_rev,
+                doc_path,
+                editor_state,
+                countdown_sec,
+                result,
+            },
+        );
+    }
+
     pub(super) fn evaluate_plugin_view(
         &self,
         slot: usize,
@@ -820,21 +1160,46 @@ impl Workspace {
         view_id: &str,
         cx: &App,
     ) -> Result<UiNode, String> {
-        let Some((plugin, view)) = self.plugins.view_by_parts(plugin_id, view_id) else {
-            return Err(format!("Plugin view '{plugin_id}:{view_id}' is unavailable."));
+        let key = PluginViewCacheKey {
+            slot,
+            plugin_id: plugin_id.to_owned(),
+            view_id: view_id.to_owned(),
         };
-        let doc = self.build_document_snapshot(slot, None, cx);
-        let settings = self.plugins.effective_settings(plugin);
-        let input = CallInput {
-            vault: self.vault.as_ref(),
-            document: doc.as_ref(),
-            settings: &settings,
-            state: &plugin.state,
+        let (vault_rev, doc_path, editor_state) = self.plugin_view_cache_probe(slot, cx);
+        if let Some(hit) = self.plugin_view_cache_get(&key, &vault_rev, &doc_path, &editor_state) {
+            return hit;
+        }
+        let result = {
+            let Some((plugin, view)) = self.plugins.view_by_parts(plugin_id, view_id) else {
+                return Err(format!("Plugin view '{plugin_id}:{view_id}' is unavailable."));
+            };
+            let doc = self.build_document_snapshot(slot, None, cx);
+            let settings = self.plugins.effective_settings(plugin);
+            let input = CallInput {
+                vault: self.vault.as_ref(),
+                document: doc.as_ref(),
+                settings: &settings,
+                state: &plugin.state,
+            };
+            match plugin.render_view(view, &input) {
+                Ok(out) => {
+                    if out.state_changed
+                        && let Some(vault) = &self.vault
+                    {
+                        let _ = plugin.save_state(&vault.root);
+                    }
+                    for effect in out.effects {
+                        if let PluginEffect::Diagnostics(diags) = effect {
+                            self.record_plugin_diagnostics(slot, plugin_id, diags);
+                        }
+                    }
+                    Ok(out.value)
+                }
+                Err(err) => Err(format!("{err:#}")),
+            }
         };
-        plugin
-            .render_view(view, &input)
-            .map(|out| out.value)
-            .map_err(|err| format!("{err:#}"))
+        self.plugin_view_cache_set(key, vault_rev, doc_path, editor_state, result.clone());
+        result
     }
 
     pub(super) fn clear_plugin_inputs(&mut self) {
@@ -880,6 +1245,15 @@ impl Workspace {
         view_id: &str,
         cx: &mut Context<Self>,
     ) -> Result<UiNode, String> {
+        let key = PluginViewCacheKey {
+            slot,
+            plugin_id: plugin_id.to_owned(),
+            view_id: view_id.to_owned(),
+        };
+        let (vault_rev, doc_path, editor_state) = self.plugin_view_cache_probe(slot, cx);
+        if let Some(hit) = self.plugin_view_cache_get(&key, &vault_rev, &doc_path, &editor_state) {
+            return hit;
+        }
         let doc = self.build_document_snapshot(slot, None, cx);
         let outcome = {
             let Some((plugin, view)) = self.plugins.view_by_parts(plugin_id, view_id) else {
@@ -894,16 +1268,22 @@ impl Workspace {
             };
             plugin.render_view(view, &input).map_err(|err| format!("{err:#}"))
         };
-        let out = outcome?;
-        if out.state_changed {
-            self.persist_plugin_state(plugin_id, cx);
-        }
-        for effect in out.effects {
-            if let PluginEffect::Diagnostics(diags) = effect {
-                self.plugin_diagnostics = diags;
+        let result = match outcome {
+            Ok(out) => {
+                if out.state_changed {
+                    self.persist_plugin_state(plugin_id, cx);
+                }
+                for effect in out.effects {
+                    if let PluginEffect::Diagnostics(diags) = effect {
+                        self.record_plugin_diagnostics(slot, plugin_id, diags);
+                    }
+                }
+                Ok(out.value)
             }
-        }
-        Ok(out.value)
+            Err(err) => Err(err),
+        };
+        self.plugin_view_cache_set(key, vault_rev, doc_path, editor_state, result.clone());
+        result
     }
 
     pub(super) fn sync_plugin_inputs_for_tree(
@@ -1061,7 +1441,7 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .child(self.pane_header(slot, vault, pane_width, cx))
-            .child(self.render_plugin_page(slot, plugin_id, view_id, cx))
+            .child(self.render_plugin_page_with_tree(slot, plugin_id, view_id, evaluated, cx))
             .into_any_element()
     }
 
@@ -1097,6 +1477,18 @@ impl Workspace {
         view_id: &str,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let evaluated = self.evaluate_plugin_view(slot, plugin_id, view_id, cx);
+        self.render_plugin_page_with_tree(slot, plugin_id, view_id, evaluated, cx)
+    }
+
+    fn render_plugin_page_with_tree(
+        &self,
+        slot: usize,
+        plugin_id: &str,
+        view_id: &str,
+        evaluated: Result<UiNode, String>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let meta = self.plugins.view_by_parts(plugin_id, view_id).map(|(p, v)| {
             (
@@ -1115,7 +1507,6 @@ impl Workspace {
             )
         });
 
-        let evaluated = self.evaluate_plugin_view(slot, plugin_id, view_id, cx);
         let full_bleed = evaluated.as_ref().is_ok_and(UiNode::has_full_bleed);
         let prefix = self.plugin_view_prefix(slot, plugin_id, view_id);
         let body = match evaluated {
@@ -1266,6 +1657,22 @@ impl Workspace {
                 .into_any_element(),
         };
 
+        let panel_diags = {
+            let map = self.plugin_diagnostics.borrow();
+            let doc_key = self.panes[slot].document().map(Path::to_owned);
+            map.get(&(plugin_id.to_owned(), doc_key))
+                .or_else(|| map.get(&(plugin_id.to_owned(), None)))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let diag_border = if panel_diags.iter().any(|d| d.severity == UiTone::Danger) {
+            colors.danger.opacity(0.75)
+        } else if panel_diags.iter().any(|d| d.severity == UiTone::Warning) {
+            colors.warning.opacity(0.75)
+        } else {
+            colors.border
+        };
+
         column()
             .id(SharedString::from(format!(
                 "plugin-panel-{slot}-{plugin_id}-{view_id}"
@@ -1303,7 +1710,7 @@ impl Workspace {
                         },
                     )),
             )
-            .when(!self.plugin_diagnostics.is_empty(), |col| {
+            .when(!panel_diags.is_empty(), |col| {
                 col.child(
                     column()
                         .gap_1()
@@ -1311,14 +1718,21 @@ impl Workspace {
                         .py_2()
                         .rounded(corner_radius(cx))
                         .border_l_2()
-                        .border_color(colors.warning.opacity(0.75))
+                        .border_color(diag_border)
                         .bg(colors.surface)
                         .child(small_label("Notes", colors.fg_muted))
-                        .children(self.plugin_diagnostics.iter().map(|d| {
+                        .children(panel_diags.iter().map(|d| {
                             let prefix = d.line.map(|l| format!("L{l}: ")).unwrap_or_default();
+                            let color = match d.severity {
+                                UiTone::Danger => colors.danger,
+                                UiTone::Warning => colors.warning,
+                                UiTone::Accent => colors.accent,
+                                UiTone::Success => colors.success,
+                                UiTone::Neutral | UiTone::Muted => colors.fg_muted,
+                            };
                             div()
                                 .text_size(px(12.))
-                                .text_color(colors.fg_muted)
+                                .text_color(color)
                                 .child(format!("{prefix}{}", d.message))
                         })),
                 )
@@ -1331,17 +1745,32 @@ impl Workspace {
         &self,
         slot: usize,
         path: &Path,
+        block_index: usize,
         lang: &str,
         source: &str,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let (plugin, block) = self.plugins.block_handler(lang)?;
         let plugin_id = plugin.id.clone();
-        let cache_key = (lang.to_ascii_lowercase(), source.to_owned());
+        let vault_rev = self.vault.as_ref().map(|v| v.content_revision.clone());
+        let edit_count = self.panes[slot]
+            .editor()
+            .filter(|ed| ed.path == path)
+            .map(|ed| ed.edit_count);
+        let cache_key = (
+            path.to_owned(),
+            block_index,
+            lang.to_ascii_lowercase(),
+            source.to_owned(),
+        );
         let cached = {
             let cache = self.plugin_block_cache.borrow();
-            cache.get(&cache_key).and_then(|(rev, res)| {
-                std::rc::Rc::ptr_eq(rev, &self.plugins.revision).then(|| res.clone())
+            cache.get(&cache_key).and_then(|(rev, vrev, ecount, res)| {
+                (std::rc::Rc::ptr_eq(rev, &self.plugins.revision)
+                    && opt_rc_ptr_eq(vrev, &vault_rev)
+                    && *ecount == edit_count
+                    && !res.as_ref().is_ok_and(UiNode::has_running_countdown))
+                .then(|| res.clone())
             })
         };
         let result = match cached {
@@ -1369,7 +1798,15 @@ impl Workspace {
                 if cache.len() > 256 {
                     cache.clear();
                 }
-                cache.insert(cache_key, (self.plugins.revision.clone(), evaluated.clone()));
+                cache.insert(
+                    cache_key,
+                    (
+                        self.plugins.revision.clone(),
+                        vault_rev,
+                        edit_count,
+                        evaluated.clone(),
+                    ),
+                );
                 evaluated
             }
         };
@@ -1380,7 +1817,7 @@ impl Workspace {
                 slot,
                 &plugin_id,
                 &tree,
-                &format!("pblock-{slot}-{lang}"),
+                &format!("pblock-{slot}-{block_index}-{lang}"),
                 cx,
             ),
             Err(err) => div()

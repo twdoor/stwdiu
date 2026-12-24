@@ -20,6 +20,7 @@ pub(super) struct Sidebar {
     pub reveal: Reveal,
     scroll: ScrollHandle,
     collapsed: Vec<CollectionId>,
+    tools_collapsed: bool,
 }
 
 impl Sidebar {
@@ -28,6 +29,7 @@ impl Sidebar {
         self.reveal = Default::default();
         self.scroll = ScrollHandle::new();
         self.collapsed.clear();
+        self.tools_collapsed = false;
     }
 
     pub fn visible(&self, compact: bool) -> bool {
@@ -315,14 +317,34 @@ impl Workspace {
         let colors = &cx.theme().colors;
         let slot = self.active;
         let active = &self.panes[slot].page;
+        let active_doc_view = self.panes[slot]
+            .document()
+            .and_then(|path| self.document_plugin_view(path))
+            .map(|view| view.full_id.as_str());
+        let collapsed = self.sidebar.tools_collapsed;
         let mut section = column().gap_0p5().child(
             row()
+                .id("project-tools-toggle")
+                .debug_selector(|| "project-tools-toggle".into())
+                .role(gpui::Role::Button)
+                .tab_index(0)
                 .h(px(28.))
                 .px_1()
                 .gap_1()
+                .cursor_pointer()
+                .rounded(corner_radius(cx))
                 .text_color(colors.fg_muted)
                 .text_size(px(12.))
-                .child(icon(IconName::Puzzle, colors.fg_muted))
+                .hover(|style| style.bg(colors.hover).text_color(colors.fg))
+                .focus_visible(|style| style.bg(colors.active))
+                .child(icon(
+                    if collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    },
+                    colors.fg_muted,
+                ))
                 .child(
                     div()
                         .min_w_0()
@@ -330,14 +352,21 @@ impl Workspace {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Tools"),
                 )
-                .child(div().pl_1().child(views.len().to_string())),
+                .child(div().pl_1().child(views.len().to_string()))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.sidebar.tools_collapsed = !view.sidebar.tools_collapsed;
+                    cx.notify();
+                })),
         );
+        if collapsed {
+            return Some(section);
+        }
         for view_def in views {
             let page = Page::PluginView {
                 plugin_id: view_def.plugin_id.clone(),
                 view_id: view_def.id.clone(),
             };
-            let selected = active == &page;
+            let selected = active == &page || active_doc_view == Some(view_def.full_id.as_str());
             let glyph = crate::plugins::ui::resolve_icon(view_def.icon.as_deref(), IconName::Puzzle);
             let selector = format!("project-plugin-view/{}", view_def.full_id);
             let full_id = view_def.full_id.clone();

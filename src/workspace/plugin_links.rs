@@ -124,12 +124,10 @@ impl PluginLinks {
                 owner
                     .workspace
                     .update(cx, |ws, cx| {
-                        if ws.mobile.is_none() || owner.slot != 0 {
+                        if ws.mobile.is_none() || owner.slot != 0 || ws.vault.is_none() {
                             return false;
                         }
-                        let Some(from) = ws.panes[0].document().map(ToOwned::to_owned) else {
-                            return false;
-                        };
+                        let from = ws.panes[0].document().map(ToOwned::to_owned).unwrap_or_default();
                         ws.hold_link(&from, &link.target, link.wiki, window, cx);
                         true
                     })
@@ -179,7 +177,11 @@ impl PluginLinks {
                 }
                 cx.stop_propagation();
                 let _ = target.workspace.update(cx, |ws, cx| {
-                    if let Some(from) = ws.panes[target.slot].document().map(ToOwned::to_owned) {
+                    if ws.vault.is_some() {
+                        let from = ws.panes[target.slot]
+                            .document()
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_default();
                         ws.follow_target(target.slot, &from, &link.target, link.wiki, window, cx);
                     }
                 });

@@ -231,6 +231,9 @@ impl Workspace {
                     self.open_link(slot, path, beside, window, cx);
                 }
             }
+            Target::Action(Action::PluginView(id)) => {
+                self.open_plugin_view(slot, &id, beside, window, cx)
+            }
             Target::Action(action) => self.run_action(slot, action, window, cx),
         }
     }
@@ -389,7 +392,12 @@ impl Workspace {
             }
             Bold | Italic | Strike | Highlight | Code | Quote | Bullets => editing,
             Link => editing,
-            Undo | Redo => editing || self.is_manuscript(slot),
+            Undo | Redo => {
+                editing
+                    || self.is_manuscript(slot)
+                    || (self.mobile.is_none()
+                        && self.doc_plugin_history_available(slot, *action == Redo))
+            }
             NewEntry => self.mobile.is_none() || self.mobile_entry_folder().is_some(),
             NewCategory => {
                 if self.mobile.is_some() {
@@ -517,6 +525,15 @@ impl Workspace {
             | Action::Redo => editor_focused && self.context_menu.is_none(),
             _ => self.form.is_none() && self.context_menu.is_none(),
         };
+        if let Action::PluginCommand(id) = action
+            && let Some((_, cmd)) = self.plugins.command(id)
+            && cmd.context == crate::plugins::CommandContext::Selection
+            && !self.panes[slot]
+                .writing_input()
+                .is_some_and(|i| !i.read(cx).selection().is_empty())
+        {
+            return false;
+        }
         if !allowed || !self.action_available(slot, action) {
             return false;
         }
@@ -579,11 +596,17 @@ impl Workspace {
             FocusMode => self.toggle_focus_mode(cx),
             SmartTypography => self.toggle_smart_typography(cx),
             Undo | Redo => {
-                if !self.step_chapter_history(slot, action == Redo, window, cx)
+                let redo = action == Redo;
+                if self.panes[slot].writing_input().is_none()
+                    && self.step_doc_plugin_history(slot, redo, window, cx)
+                {
+                    return;
+                }
+                if !self.step_chapter_history(slot, redo, window, cx)
                     && self.panes[slot].writing_input().is_some()
                 {
                     self.focus_pane(slot, window, cx);
-                    if action == Redo {
+                    if redo {
                         window.dispatch_action(Box::new(ely_core::forms::Redo), cx);
                     } else {
                         window.dispatch_action(Box::new(ely_core::forms::Undo), cx);
@@ -671,9 +694,14 @@ impl Workspace {
         let sheet = self.platform().sheet_forms;
         let has_keyboard = self.platform().hardware_keyboard;
 
-        let file = results
-            .get(selected)
-            .is_some_and(|result| matches!(result.target, Target::Document(_)));
+        let can_open_beside = results.get(selected).is_some_and(|result| match &result.target {
+            Target::Document(_) => true,
+            Target::Action(Action::PluginView(id)) => self
+                .plugins
+                .view(id)
+                .is_some_and(|(_, v)| v.placement == crate::plugins::ViewPlacement::Page),
+            _ => false,
+        });
         let colors = &cx.theme().colors;
         let hint = if results.is_empty() {
             if has_keyboard {
@@ -681,7 +709,7 @@ impl Workspace {
             } else {
                 "Try a title or an action"
             }
-        } else if file && self.can_split {
+        } else if can_open_beside && self.can_split {
             if cfg!(target_os = "macos") {
                 "Enter to open    ⌘ Enter to open beside"
             } else {

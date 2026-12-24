@@ -7720,3 +7720,522 @@ end
         "Undo on doc B corrupted it with doc A's snapshot: {after_b}"
     );
 }
+
+#[gpui::test]
+fn tier4_view_cache_countdown_fenced_blocks_and_embedded_kanban_scroll(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    crate::config::initialize(config.path()).unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let doc = vault.create(Kind::Text, "Blocks").unwrap();
+    vault
+        .save(
+            &doc,
+            "# Blocks\n\nIntro paragraph.\n\n```mini-board\none\n```\n\n```mini-board\ntwo\n```\n".into(),
+        )
+        .unwrap();
+
+    let plugin_dir = config.path().join("plugins/cache-demo");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        r#"
+version = 2
+id = "local.cache"
+name = "Cache Demo"
+entry = "main.lua"
+
+[[views]]
+id = "counter"
+name = "Counter"
+placement = "page"
+handler = "render_counter"
+
+[[views]]
+id = "ticker"
+name = "Ticker"
+placement = "page"
+handler = "render_ticker"
+
+[[blocks]]
+language = "mini-board"
+handler = "render_block"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("main.lua"),
+        r#"
+local calls = 0
+function render_counter()
+    calls = calls + 1
+    return stwdiu.ui.text("Calls: " .. tostring(calls))
+end
+function render_ticker()
+    calls = calls + 1
+    return stwdiu.ui.countdown({ seconds = 60, duration = 60, label = "Tick", running = true })
+end
+function render_block(source)
+    local t = stwdiu.text.trim(source)
+    return stwdiu.ui.kanban({
+        { id = "1", title = "Col " .. t, cards = { { id = "c-" .. t, title = "Card " .. t } } }
+    }, { id = "kb", height = 180 })
+end
+"#,
+    )
+    .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1100.), px(760.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let app = gpui::VisualTestContext::from_window(handle.into(), cx);
+
+    // 1. Static view caches across repeated evaluations, then invalidates on revision bump.
+    handle
+        .update(cx, |view, _, cx| {
+            let first = view
+                .evaluate_plugin_view(0, "local.cache", "counter", cx)
+                .unwrap();
+            let second = view
+                .evaluate_plugin_view(0, "local.cache", "counter", cx)
+                .unwrap();
+            assert_eq!(first, second);
+            assert_eq!(
+                first,
+                crate::plugins::ui::UiNode::Text {
+                    text: "Calls: 1".into(),
+                    tone: crate::plugins::ui::UiTone::Neutral,
+                    bold: false,
+                    italic: false,
+                    mono: false,
+                }
+            );
+            view.plugins.bump_revision();
+            let third = view
+                .evaluate_plugin_view(0, "local.cache", "counter", cx)
+                .unwrap();
+            assert_eq!(
+                third,
+                crate::plugins::ui::UiNode::Text {
+                    text: "Calls: 2".into(),
+                    tone: crate::plugins::ui::UiTone::Neutral,
+                    bold: false,
+                    italic: false,
+                    mono: false,
+                }
+            );
+            // Running countdown stores countdown_sec = Some(now).
+            let tick = view
+                .evaluate_plugin_view(0, "local.cache", "ticker", cx)
+                .unwrap();
+            assert!(tick.has_running_countdown());
+            assert!(
+                view.plugin_view_cache
+                    .borrow()
+                    .values()
+                    .any(|entry| entry.result.as_ref().is_ok_and(|n| n.has_running_countdown()))
+            );
+        })
+        .unwrap();
+
+    // 2. Two fenced blocks of the same language render distinct outputs and dedicated scroll handles.
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, doc.clone(), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.plugin_block_cache.borrow().len(), 2);
+            assert_eq!(view.plugin_kanban_scrolls.borrow().len(), 2);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn tier4_whiteboard_single_undo_and_empty_text_zero_undo(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    crate::config::initialize(config.path()).unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let plugin_dir = config.path().join("plugins/wb-undo");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        r#"
+version = 2
+id = "local.wbundo"
+name = "WB Undo"
+entry = "main.lua"
+permissions = ["editor.write"]
+
+[[templates]]
+id = "wb"
+name = "WB"
+starter = "wb.md"
+
+[[views]]
+id = "wb"
+name = "WB"
+placement = "page"
+template = "wb"
+handler = "render_wb"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("wb.md"),
+        "```stwdiu-canvas\n{\"shapes\":[],\"links\":[]}\n```\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("main.lua"),
+        r#"
+function render_wb()
+    local json = stwdiu.document.text:match("```stwdiu%-canvas\r?\n(.-)\r?\n```")
+    return stwdiu.ui.whiteboard(stwdiu.json.decode(json), { id = "t4-wb", on_change = "draw" })
+end
+function on_action(action, payload)
+    if action ~= "draw" then return end
+    local before, _, after = stwdiu.document.text:match("^(.-```stwdiu%-canvas\r?\n)(.-)(\r?\n```.*)$")
+    stwdiu.state.set("writes", (stwdiu.state.get("writes", 0) or 0) + 1)
+    stwdiu.editor.set_text(before .. payload .. after)
+end
+"#,
+    )
+    .unwrap();
+    let doc = vault
+        .create(
+            Kind::Text,
+            "Undo Board",
+        )
+        .unwrap();
+    vault
+        .save(
+            &doc,
+            "<!-- twome: template local.wbundo.wb -->\n# Undo Board\n\n```stwdiu-canvas\n{\"shapes\":[],\"links\":[]}\n```\n"
+                .into(),
+        )
+        .unwrap();
+    drop(vault);
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1200.), px(780.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, doc.clone(), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    let canvas = app.debug_bounds("plugin-whiteboard/t4-wb").unwrap();
+    let modifiers = gpui::Modifiers::default();
+
+    // Empty Text create + Escape => 0 writes, 0 shapes.
+    let text_tool = app.debug_bounds("wb-tool/text").unwrap().center();
+    app.simulate_click(text_tool, modifiers);
+    app.run_until_parked();
+    app.simulate_click(
+        gpui::point(canvas.left() + px(220.), canvas.top() + px(220.)),
+        modifiers,
+    );
+    app.run_until_parked();
+    assert!(app.debug_bounds("wb-inline-editor").is_some());
+    cx.simulate_keystrokes(handle.into(), "escape");
+    app.run_until_parked();
+    let writes_after_discard = handle
+        .update(cx, |view, _, _| {
+            view.plugins
+                .plugin("local.wbundo")
+                .unwrap()
+                .state
+                .borrow()
+                .get("writes")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+        })
+        .unwrap();
+    assert_eq!(writes_after_discard, 0);
+
+    // Sticky Note create + type multiline + Escape => 1 write, 1 undo removes note completely.
+    let note_tool = app.debug_bounds("wb-tool/note").unwrap().center();
+    app.simulate_click(note_tool, modifiers);
+    app.run_until_parked();
+    app.simulate_click(
+        gpui::point(canvas.left() + px(380.), canvas.top() + px(280.)),
+        modifiers,
+    );
+    app.run_until_parked();
+    cx.simulate_input(handle.into(), "Line 1");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    cx.simulate_input(handle.into(), "Line 2");
+    cx.simulate_keystrokes(handle.into(), "escape");
+    app.run_until_parked();
+    let saved = fs::read_to_string(directory.path().join(&doc)).unwrap();
+    assert!(saved.contains("Line 1\\nLine 2"), "{saved}");
+    let writes_after_note = handle
+        .update(cx, |view, _, _| {
+            view.plugins
+                .plugin("local.wbundo")
+                .unwrap()
+                .state
+                .borrow()
+                .get("writes")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+        })
+        .unwrap();
+    assert_eq!(writes_after_note, 1);
+
+    cx.simulate_keystrokes(handle.into(), "ctrl-z");
+    app.run_until_parked();
+    let undone = fs::read_to_string(directory.path().join(&doc)).unwrap();
+    assert!(undone.contains("\"shapes\":[]"), "{undone}");
+}
+
+#[gpui::test]
+fn tier4_desktop_kanban_undo_lifecycle_panel_close_and_standalone_links(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    crate::config::initialize(config.path()).unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let target_doc = vault.create(Kind::Text, "North Gate").unwrap();
+    let board_doc = vault.create(Kind::Text, "Sprint Board").unwrap();
+    vault
+        .save(
+            &board_doc,
+            "<!-- twome: template local.t4.board -->\n# Sprint Board\n\n## Todo\n".into(),
+        )
+        .unwrap();
+    drop(vault);
+
+    let plugin_dir = config.path().join("plugins/t4");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        r#"
+version = 2
+id = "local.t4"
+name = "T4 Suite"
+entry = "main.lua"
+permissions = ["vault.read", "editor.write"]
+
+[[templates]]
+id = "board"
+name = "Board"
+starter = "board.md"
+
+[[views]]
+id = "board"
+name = "Board"
+placement = "page"
+template = "board"
+handler = "render_board"
+
+[[views]]
+id = "hub"
+name = "Hub"
+placement = "page"
+handler = "render_hub"
+
+[[views]]
+id = "side"
+name = "Side"
+placement = "panel"
+handler = "render_side"
+
+[[commands]]
+id = "sel_only"
+name = "Selection Only"
+context = "selection"
+handler = "sel_cmd"
+
+[[themes]]
+id = "rose"
+name = "Rose"
+path = "rose.toml"
+"#,
+    )
+    .unwrap();
+    fs::write(plugin_dir.join("board.md"), "## Todo\n").unwrap();
+    fs::write(
+        plugin_dir.join("rose.toml"),
+        "[appearance]\nmode = \"dark\"\n[appearance.colors]\naccent_primary = \"#e06c75\"\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("main.lua"),
+        r#"
+function render_board()
+    local cards = {}
+    local idx = 0
+    for line in (stwdiu.document.text .. "\n"):gmatch("([^\n]*)\n") do
+        idx = idx + 1
+        local text = line:match("^%- %[[ xX]%] (.+)$")
+        if text then
+            table.insert(cards, { id = tostring(idx), title = text })
+        end
+    end
+    return stwdiu.ui.kanban({ { id = "1", title = "Todo", cards = cards } }, { id = "b", on_change = "change" })
+end
+function render_hub()
+    return stwdiu.ui.link("Open Gate", "Texts/North Gate.md")
+end
+function render_side()
+    return stwdiu.ui.text("Panel ready")
+end
+function sel_cmd()
+    stwdiu.editor.replace_selection("REPLACED")
+end
+function on_action(action, payload)
+    if action ~= "change" then return end
+    local data = stwdiu.json.decode(payload)
+    if data.kind == "add_card" then
+        stwdiu.editor.set_text(stwdiu.document.text .. "- [ ] " .. data.title .. "\n")
+    end
+end
+"#,
+    )
+    .unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1200.), px(780.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    let modifiers = gpui::Modifiers::default();
+
+    // 1. Desktop Kanban Ctrl+Z / Ctrl+Shift+Z undo/redo.
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, board_doc.clone(), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    let add = app.debug_bounds("kanban-add/1").unwrap().center();
+    app.simulate_click(add, modifiers);
+    app.run_until_parked();
+    cx.simulate_input(handle.into(), "Draft scene");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    app.run_until_parked();
+    assert!(
+        fs::read_to_string(directory.path().join(&board_doc))
+            .unwrap()
+            .contains("- [ ] Draft scene")
+    );
+    cx.simulate_keystrokes(handle.into(), "ctrl-z");
+    app.run_until_parked();
+    assert!(
+        !fs::read_to_string(directory.path().join(&board_doc))
+            .unwrap()
+            .contains("Draft scene")
+    );
+    cx.simulate_keystrokes(handle.into(), "ctrl-shift-z");
+    app.run_until_parked();
+    assert!(
+        fs::read_to_string(directory.path().join(&board_doc))
+            .unwrap()
+            .contains("- [ ] Draft scene")
+    );
+
+    // 2. SidePanel::Plugin preserves last_right_panel on close, and CommandContext::Selection blocks empty selection.
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, target_doc.clone(), window, cx);
+            view.open_plugin_view(0, "local.t4:side", false, window, cx);
+            assert!(
+                view.panes[0].panel
+                    == Some(documents::SidePanel::Plugin("local.t4".into(), "side".into()))
+            );
+            view.panes[0].set_panel(None);
+            assert!(view.panes[0].panel.is_none());
+            assert!(
+                view.panes[0].last_right_panel
+                    == Some(documents::SidePanel::Plugin("local.t4".into(), "side".into()))
+            );
+            // Selection command shortcut must not intercept when selection is empty.
+            view.keybinds = view.keybinds.edit(
+                None,
+                Some((
+                    "ctrl-shift-q".into(),
+                    crate::actions::Action::PluginCommand("local.t4:sel_only".into()),
+                )),
+            );
+            let ks = gpui::Keystroke::parse("ctrl-shift-q").unwrap();
+            assert!(!view.intercept_shortcut(&ks, window, cx));
+        })
+        .unwrap();
+
+    // 3. Standalone Page::PluginView resolves link via plugin_links & disabling reverts active theme and closes views.
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_plugin_view(0, "local.t4:hub", false, window, cx);
+            let theme_toml = view.plugins.theme("local.t4:rose").unwrap().toml_source.clone();
+            let applied = crate::config::apply_plugin_theme(&view.config_dir, "local.t4:rose", &theme_toml).unwrap();
+            view.update_theme(Ok(applied), cx);
+            assert_eq!(view.appearance.theme.as_deref(), Some("plugin:local.t4:rose"));
+            view.open_plugin_view(0, "local.t4:side", false, window, cx);
+            view.panes[0].history.push(Page::PluginView {
+                plugin_id: "local.t4".into(),
+                view_id: "hub".into(),
+            });
+            view.plugins
+                .set_enabled(&view.config_dir, Some(directory.path()), "local.t4", false)
+                .unwrap();
+            view.reconcile_plugin_ui(cx);
+            assert_eq!(view.panes[0].page, Page::Home);
+            assert!(view.panes[0].panel.is_none());
+            assert!(view.panes[0].last_right_panel.is_none());
+            assert!(view.panes[0].history.iter().all(|p| !matches!(p, Page::PluginView { .. })));
+            assert_eq!(view.appearance.theme.as_deref(), Some("dark"));
+        })
+        .unwrap();
+    app.run_until_parked();
+    // Standalone page link click check with plugin re-enabled.
+    handle
+        .update(cx, |view, window, cx| {
+            view.plugins
+                .set_enabled(&view.config_dir, Some(directory.path()), "local.t4", true)
+                .unwrap();
+            view.reconcile_plugin_ui(cx);
+            view.open_plugin_view(0, "local.t4:hub", false, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    handle
+        .update(cx, |view, window, cx| {
+            assert_eq!(
+                view.panes[0].page,
+                Page::PluginView {
+                    plugin_id: "local.t4".into(),
+                    view_id: "hub".into(),
+                }
+            );
+            // Verify standalone PluginLinks.label resolves without an open document.
+            let from = view.panes[0].document().map(ToOwned::to_owned).unwrap_or_default();
+            view.follow_target(0, &from, "Texts/North Gate.md", false, window, cx);
+            assert_eq!(view.panes[0].document(), Some(target_doc.as_path()));
+        })
+        .unwrap();
+}

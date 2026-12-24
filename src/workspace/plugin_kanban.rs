@@ -30,6 +30,7 @@ struct Board {
     plugin: String,
     action: String,
     lists: Vec<String>,
+    scroll: ScrollHandle,
 }
 
 impl PartialEq for Board {
@@ -294,7 +295,7 @@ impl Workspace {
             return true;
         }
         let card = &drag.card.data;
-        let view = self.panes[board.slot].scroll.bounds();
+        let view = board.scroll.bounds();
         if !drag.moving {
             // Let the link (or the rest of the card) receive the click.
             return false;
@@ -444,7 +445,7 @@ impl Workspace {
             }
         };
         if let Some(index) = lane {
-            self.panes[slot].scroll.scroll_to_item(index);
+            board.scroll.scroll_to_item(index);
         }
         let mut subscriptions = Vec::new();
         let mut field = |value: &str, hint: &'static str| {
@@ -959,13 +960,27 @@ impl Workspace {
         else {
             unreachable!()
         };
+        let board_key = format!("{prefix}-{id}");
+        let scroll = if height.is_none() && !prefix.starts_with("pblock-") {
+            self.panes[slot].scroll.clone()
+        } else {
+            let mut scrolls = self.plugin_kanban_scrolls.borrow_mut();
+            if scrolls.len() > 64 {
+                scrolls.clear();
+            }
+            scrolls
+                .entry(board_key.clone())
+                .or_insert_with(ScrollHandle::new)
+                .clone()
+        };
         let board = Rc::new(Board {
             links: PluginLinks::new(slot, cx),
             slot,
-            key: format!("{prefix}-{id}"),
+            key: board_key,
             plugin: plugin.into(),
             action: on_change.clone(),
             lists: columns.iter().map(|lane| lane.id.clone()).collect(),
+            scroll,
         });
         let colors = &cx.theme().colors;
         let add = if on_change.is_empty() {
@@ -999,7 +1014,7 @@ impl Workspace {
                 .into_any_element()
         };
         let selector = id.clone();
-        let scroll = &self.panes[slot].scroll;
+        let scroll = &board.scroll;
         let layout = Rc::new(RefCell::new(Layout::default()));
         let dragging = self
             .kanban_drag

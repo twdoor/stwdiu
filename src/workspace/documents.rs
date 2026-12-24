@@ -234,7 +234,7 @@ impl Workspace {
                     view.active = slot;
                     view.sidebar.drawer = false;
                     view.panes[slot].manuscript_panel = Default::default();
-                    view.panes[slot].panel = (!active).then(|| panel_for_toggle.clone());
+                    view.panes[slot].set_panel((!active).then(|| panel_for_toggle.clone()));
                     cx.notify();
                 }
             };
@@ -273,7 +273,7 @@ impl Workspace {
                 view.active = slot;
                 view.sidebar.drawer = false;
                 view.panes[slot].manuscript_panel = Default::default();
-                view.panes[slot].panel = (!active).then(|| panel_id.clone());
+                view.panes[slot].set_panel((!active).then(|| panel_id.clone()));
                 if !active {
                     view.prepare_plugin_view_inputs(slot, &pid, &vid, window, cx);
                 }
@@ -351,7 +351,14 @@ impl Workspace {
         let chapters = (manuscript && !raw).then(|| vault.chapters(path));
         let popup = self.toolbar_popup().is_some();
         let right_panel_open = pane.panel.as_ref().is_some_and(SidePanel::is_right_panel);
-        let is_plugin_panel = matches!(pane.panel, Some(SidePanel::Plugin(_, _)));
+        let links = pane.links_reveal.position(cx).0;
+        let connections_open = right_panel_open;
+        let rendered_panel = pane
+            .panel
+            .as_ref()
+            .filter(|p| p.is_right_panel())
+            .or_else(|| (links > 0.).then_some(pane.last_right_panel.as_ref()).flatten());
+        let is_plugin_panel = matches!(rendered_panel, Some(SidePanel::Plugin(_, _)));
         let panel_width = if is_plugin_panel {
             PLUGIN_PANEL_WIDTH
         } else {
@@ -366,9 +373,7 @@ impl Workspace {
                     && !self.sidebar.drawer
             })
             .map(|chapters| self.manuscript_panel(slot, path, chapters, vault, cx));
-        let links = pane.links_reveal.position(cx).0;
-        let connections_open = right_panel_open;
-        let panel = ((connections_open || links > 0.) && !popup).then(|| match &pane.panel {
+        let panel = ((connections_open || links > 0.) && !popup).then(|| match rendered_panel {
             Some(SidePanel::Plugin(plugin_id, view_id)) => {
                 self.render_plugin_side_panel(slot, plugin_id, view_id, cx)
             }
@@ -413,7 +418,7 @@ impl Workspace {
         let measure = style.width.unwrap_or(self.appearance.layout.writing_width);
         let margin = (pane_width - measure).max(0.) / 2. + PAGE_PADDING;
         // A live tool such as a writing timer stays usable alongside the text.
-        let docked = is_plugin_panel && pane_width >= panel_width + 320.;
+        let docked = connections_open && is_plugin_panel && pane_width >= panel_width + 320.;
         let mut dim = if !docked && panel.is_some() && margin < panel_width {
             links
         } else {

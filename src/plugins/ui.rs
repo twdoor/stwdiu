@@ -335,6 +335,17 @@ impl UiNode {
             _ => false,
         }
     }
+
+    pub(crate) fn has_running_countdown(&self) -> bool {
+        match self {
+            Self::Countdown { running: true, .. } => true,
+            Self::Column { children, .. }
+            | Self::Row { children, .. }
+            | Self::Grid { children, .. }
+            | Self::Card { children, .. } => children.iter().any(Self::has_running_countdown),
+            _ => false,
+        }
+    }
 }
 
 /// Resolves a curated Lucide icon name string for plugins, templates, and declarative UI.

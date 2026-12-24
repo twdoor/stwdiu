@@ -602,6 +602,7 @@ impl Vault {
             self.editor_references.get_mut().clear();
         }
         self.reference_revision = saved_revision;
+        self.bump_content_revision();
     }
 
     pub(super) fn record_entry(&mut self, path: PathBuf, text: String) {
