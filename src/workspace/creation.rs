@@ -1,23 +1,25 @@
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::overlays::Tooltip;
+use stwdiu_ui::controls::Field;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
-use ely_core::{
-    buttons::{Button, ButtonVariant},
-    forms::{Switch, TextInput},
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{Button, ButtonVariant, Switch, TextInput};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{App, Context, Div, Entity, FocusHandle, Keystroke, Window, div, prelude::*, px};
 
 use super::{
     Form, Workspace,
-    tooltip::Tooltip,
-    view::{Field, button, column, icon, kind_icon, row, small_label},
+    view::{button, kind_icon},
 };
 use crate::{
-    config::corner_radius,
     templates::{TemplateField, TemplateFieldKind, TemplateKey},
     vault::{Kind, Vault, wiki_root},
 };
@@ -88,13 +90,17 @@ impl Workspace {
         .map(Path::to_owned);
         let initial = cx.new(|cx| {
             TextInput::new(window, cx)
-                .multi_line(3, 5)
-                .label("Starting text")
-                .placeholder(if form == Form::new_document(Kind::Outline) {
-                    "- First section"
-                } else {
-                    "Write here…"
-                })
+                .multi_line(3, 5, window, cx)
+                .label("Starting text", cx)
+                .placeholder(
+                    if form == Form::new_document(Kind::Outline) {
+                        "- First section"
+                    } else {
+                        "Write here…"
+                    },
+                    window,
+                    cx,
+                )
         });
         let mut fields = CreationFields {
             destination,
@@ -130,13 +136,13 @@ impl Workspace {
                     let multiline = def.kind == TemplateFieldKind::Multiline;
                     let input = cx.new(|cx| {
                         let mut field = TextInput::new(window, cx)
-                            .label(label)
-                            .placeholder(placeholder);
+                            .label(label, cx)
+                            .placeholder(placeholder, window, cx);
                         if multiline {
-                            field = field.multi_line(2, 4);
+                            field = field.multi_line(2, 4, window, cx);
                         }
                         if !default.is_empty() {
-                            field.set_text(&default, cx);
+                            field.set_text(&default, window, cx);
                         }
                         field
                     });

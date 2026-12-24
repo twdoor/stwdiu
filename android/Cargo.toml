@@ -2,7 +2,7 @@
 name = "stwdiu-android"
 version = "0.9.0-pre.5"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 publish = false
 
 [lib]
@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 [target.'cfg(target_os = "android")'.dependencies]
 anyhow = "1"
 android-activity.workspace = true
-ely-core = "=0.2.0"
+stwdiu-ui = { path = "../crates/stwdiu-ui" }
 gpui-mobile = { path = "gpui-mobile", features = ["clipboard", "file_selector"] }
 jni.workspace = true
 log = "0.4"

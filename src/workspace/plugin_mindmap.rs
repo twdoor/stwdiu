@@ -1,11 +1,11 @@
+use stwdiu_ui::layout::row;
 use std::rc::Rc;
 
-use ely_canvas::{Frame, InfiniteCanvas, Topic, Viewport, at, finish};
-use ely_core::{
-    forms::{InputEvent, TextInput},
-    primitives::{FocusNext, IconName, tab_stop},
-    theme::ActiveTheme,
-};
+use stwdiu_ui::canvas::{Frame, InfiniteCanvas, Topic, Viewport, at, finish};
+use stwdiu_ui::controls::{InputEvent, TextInput};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::primitives::{FocusNext, tab_stop};
+use stwdiu_ui::theme::ActiveTheme;
 use gpui::{
     App, Context, Entity, FocusHandle, FontWeight, MouseButton, PathBuilder, Pixels, Role,
     SharedString, Size, Subscription, Window, canvas, div, prelude::*, px,
@@ -15,9 +15,9 @@ use serde_json::json;
 use super::{
     Workspace,
     plugin_links::{LinkMode, PluginLinks},
-    view::row,
 };
-use crate::{config::corner_radius, plugins::ui::UiNode};
+use crate::plugins::ui::StwdiuNode;
+use stwdiu_ui::theme::corner_radius;
 
 struct Node {
     key: SharedString,
@@ -124,10 +124,10 @@ impl Workspace {
         slot: usize,
         plugin: &str,
         prefix: &str,
-        node: &UiNode,
+        node: &StwdiuNode,
         cx: &Context<Self>,
     ) -> MindMapView {
-        let UiNode::MindMap {
+        let StwdiuNode::MindMap {
             id,
             root,
             selected,
@@ -147,9 +147,9 @@ impl Workspace {
         MindMapView {
             links: PluginLinks::new(slot, cx),
             id: format!("{prefix}-mm-{id}").into(),
-            root: root.to_ely_topic(),
+            root: root.to_canvas_topic(),
             selected: selected.clone(),
-            viewport: viewport.map(|v| v.to_ely_viewport()),
+            viewport: viewport.map(|v| v.to_canvas_viewport()),
             select: on_select.clone(),
             add: on_add.clone(),
             remove: on_remove.clone(),
@@ -433,7 +433,7 @@ impl RenderOnce for MindMapView {
                             }
                         })
                 })
-                .child(super::view::icon(glyph, fg))
+                .child(stwdiu_ui::layout::icon(glyph, fg))
         };
         let toolbar = (!editing_now && (can_add || can_edit || can_delete || can_fit)).then(|| {
             let add_child_map = toolbar_map.clone();
@@ -511,7 +511,7 @@ impl RenderOnce for MindMapView {
                             "map-delete-topic",
                             "map-tool/delete",
                             "Delete topic",
-                            IconName::Trash2,
+                            IconName::Trash,
                             can_delete,
                             &toolbar_focus,
                             true,

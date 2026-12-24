@@ -1,9 +1,11 @@
 [workspace]
-members = ["android", "android/gpui-mobile"]
+members = ["crates/stwdiu-ui", "android", "android/gpui-mobile"]
 default-members = ["."]
 
 [workspace.dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false }
+gpui = { version = "=0.3.0", default-features = false }
+gpui-base = { version = "=1.1.0", default-features = false, features = ["gpui-pre"] }
+gpui-kit-assets = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "bundled"] }
 android-activity = { version = "0.6.1", features = ["native-activity"] }
 jni = "0.22"
 
@@ -11,7 +13,7 @@ jni = "0.22"
 name = "stwdiu"
 version = "0.9.0-pre.5"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 
 [features]
 x11 = ["gpui_platform/x11"]
@@ -21,12 +23,10 @@ anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 dirs = "6"
-ely-canvas = "=0.1.1"
-ely-core = "=0.2.0"
-ely-documents = "=0.1.1"
 flate2 = "1.1"
 fontdb = "0.23"
 gpui.workspace = true
+gpui-base.workspace = true
 image = { version = "0.25", default-features = false }
 mlua = { version = "0.12", features = ["lua54", "vendored", "serialize", "send"] }
 pdf-writer = "0.16"
@@ -38,6 +38,7 @@ semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 spellbook = "0.4"
+stwdiu-ui = { path = "crates/stwdiu-ui", features = ["lua"] }
 tempfile = "3"
 toml = "0.9"
 toml_edit = "0.25"
@@ -47,7 +48,7 @@ url = "2"
 walkdir = "2"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["font-kit", "wayland"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland"] }
 
 [build-dependencies]
 embed-resource = "3"
@@ -58,15 +59,16 @@ debug = 0
 [profile.dev.package.stwdiu]
 opt-level = 1
 
-[profile.dev.package.ely-core]
+[profile.dev.package.stwdiu-ui]
 opt-level = 2
 
-[profile.dev.package.ely-canvas]
+[profile.dev.package.gpui-base]
 opt-level = 2
 
-[profile.dev.package.gpui-pre]
+[profile.dev.package.gpui]
 opt-level = 2
 
 [dev-dependencies]
-ely-core = { version = "=0.2.0", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false, features = ["test-support", "leak-detection"] }
+gpui = { version = "=0.3.0", default-features = false, features = ["test-support", "leak-detection"] }
+gpui-base = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "test-support"] }
+stwdiu-ui = { path = "crates/stwdiu-ui", features = ["lua", "test-support"] }

@@ -1,24 +1,20 @@
 use std::path::{Path, PathBuf};
 
-use ely_core::{
-    buttons::{Button, ButtonVariant},
-    forms::{InputEvent, Switch, TextInput},
-    layout::ScrollArea,
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{Button, ButtonVariant, InputEvent, ScrollArea, TextInput};
+use stwdiu_ui::icons::{IconName, resolve_icon};
+use stwdiu_ui::theme::{ActiveTheme, ControlSize, corner_radius, page_radius};
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, Hsla, IntoElement, ParentElement,
+    AnyElement, App, Context, Div, FontWeight, IntoElement, ParentElement,
     SharedString, Styled, Window, div, prelude::*, px, relative,
 };
 
 use crate::{
-    config::{self, corner_radius},
+    config,
     plugins::{
         PluginRegistry, PluginSource, ViewPlacement,
         catalog::{self, CatalogPlugin},
         runtime::{CallInput, DocumentSnapshot, PluginEffect},
-        ui::{UiNode, UiTone, resolve_icon},
+        ui::{StwdiuNode, UiNode, UiNodeExt, UiTone},
     },
     templates,
     vault::{portable_path, word_count},
@@ -27,11 +23,10 @@ use crate::{
 use super::{
     Form, Page, Workspace,
     documents::SidePanel,
-    edge_surface::page_radius,
     plugin_whiteboard::WhiteboardView,
-    responsive,
-    view::{Field, column, icon, icon_button, row, small_label},
+    view::icon_button,
 };
+use stwdiu_ui::layout::{column, icon, row, small_label};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PluginHookEvent {
@@ -112,7 +107,7 @@ pub(super) fn plugin_typing(
             && !text.chars().any(char::is_control)
             && input.read(cx).focus().is_focused(window)
         {
-            input.update(cx, |input, cx| input.insert(text, cx));
+            input.update(cx, |input, cx| input.insert(text, window, cx));
             cx.stop_propagation();
         }
     }
@@ -829,7 +824,7 @@ impl Workspace {
         slot: usize,
         plugin_id: &str,
         effects: Vec<PluginEffect>,
-        window: Option<&mut Window>,
+        mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         enum VaultWrite {
@@ -853,7 +848,11 @@ impl Workspace {
                 PluginEffect::InsertText(text) => {
                     if let Some(input) = self.panes[slot].writing_input().cloned() {
                         input.update(cx, |field, cx| {
-                            field.insert(&text, cx);
+                            if let Some(window) = window.as_deref_mut() {
+                                field.insert(&text, window, cx);
+                            } else {
+                                field.insert_deferred(&text, cx);
+                            }
                         });
                         if let Some(editor) = self.panes[slot]
                             .editors
@@ -872,7 +871,11 @@ impl Workspace {
                         input.update(cx, |field, cx| {
                             let sel = field.selection();
                             field.select(sel, cx);
-                            field.insert(&text, cx);
+                            if let Some(window) = window.as_deref_mut() {
+                                field.insert(&text, window, cx);
+                            } else {
+                                field.insert_deferred(&text, cx);
+                            }
                         });
                         if let Some(editor) = self.panes[slot]
                             .editors
@@ -889,7 +892,11 @@ impl Workspace {
                         input.update(cx, |field, cx| {
                             let len = field.text().len();
                             field.select(0..len, cx);
-                            field.insert(&text, cx);
+                            if let Some(window) = window.as_deref_mut() {
+                                field.insert(&text, window, cx);
+                            } else {
+                                field.insert_deferred(&text, cx);
+                            }
                         });
                         if let Some(editor) = self.panes[slot]
                             .editors
@@ -1294,8 +1301,8 @@ impl Workspace {
         mut keep: Option<&mut std::collections::BTreeSet<String>>,
     ) {
         let mut specs = Vec::new();
-        collect_text_inputs(node, &mut specs);
-        for (id, placeholder, value, action) in specs {
+        node.collect_inputs(&mut specs);
+        for (id, value, placeholder, action) in specs {
             let key = format!("{slot}:{plugin_id}:{id}");
             if let Some(set) = keep.as_deref_mut() {
                 set.insert(key.clone());
@@ -1315,16 +1322,16 @@ impl Workspace {
                         meta.borrow_mut().3 = value.clone();
                     }
                     existing.update(cx, |input, cx| {
-                        input.set_text(&value, cx);
+                        input.set_text(&value, window, cx);
                     });
                 }
             } else {
                 let val = value.clone();
                 let ph_init = ph.clone();
                 let entity = cx.new(|cx| {
-                    let mut input = TextInput::new(window, cx).placeholder(ph_init);
+                    let mut input = TextInput::new(window, cx).placeholder(ph_init, window, cx);
                     if !val.is_empty() {
-                        input.set_text(&val, cx);
+                        input.set_text(&val, window, cx);
                     }
                     input
                 });
@@ -1402,7 +1409,10 @@ impl Workspace {
             });
             let header = self.pane_header_with(slot, vault, pane_width, extra, cx);
             let body = self.render_ui_node(slot, plugin_id, surface, &prefix, cx);
-            let is_canvas = matches!(surface, UiNode::Whiteboard { .. } | UiNode::MindMap { .. });
+            let is_canvas = matches!(
+                surface,
+                UiNode::Custom(StwdiuNode::Whiteboard { .. } | StwdiuNode::MindMap { .. })
+            );
             if is_canvas {
                 // Canvases fill the full rounded paper sheet edge-to-edge with the
                 // minimal header floating cleanly over the top.
@@ -1850,641 +1860,90 @@ impl Workspace {
         id_prefix: &str,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let colors = cx.theme().colors.clone();
-        let tone_color = |tone: UiTone| -> Hsla {
-            match tone {
-                UiTone::Neutral => colors.border,
-                UiTone::Accent => colors.accent,
-                UiTone::Success => colors.success,
-                UiTone::Warning => colors.warning,
-                UiTone::Danger => colors.danger,
-                UiTone::Muted => colors.fg_muted,
-            }
+        let host = StwdiuViewHost {
+            workspace: self,
+            slot,
+            plugin_id,
+            cx,
         };
-        let text_tone = |tone: UiTone| -> Hsla {
-            match tone {
-                UiTone::Neutral => colors.fg,
-                UiTone::Accent => colors.accent,
-                UiTone::Success => colors.success,
-                UiTone::Warning => colors.warning,
-                UiTone::Danger => colors.danger,
-                UiTone::Muted => colors.fg_muted,
-            }
-        };
+        stwdiu_ui::declarative::render_view(node, id_prefix, &host, cx)
+    }
+}
 
-        match node {
-            UiNode::Column { gap, children } => {
-                let fills = children.iter().any(UiNode::has_full_bleed);
-                column()
-                    .min_w_0()
-                    .when(fills, |c| c.flex_1().min_h_0().w_full())
-                    .gap(px(gap.unwrap_or(10.)))
-                    .children(children.iter().enumerate().map(|(i, child)| {
-                        self.render_ui_node(slot, plugin_id, child, &format!("{id_prefix}-c{i}"), cx)
-                    }))
-                    .into_any_element()
-            }
+struct StwdiuViewHost<'a, 'b> {
+    workspace: &'a Workspace,
+    slot: usize,
+    plugin_id: &'a str,
+    cx: &'a Context<'b, Workspace>,
+}
 
-            UiNode::Row {
-                gap,
-                wrap,
-                children,
-            } => {
-                let fills = children.iter().any(UiNode::has_full_bleed);
-                row()
-                    .min_w_0()
-                    .when(fills, |r| r.flex_1().min_h_0().w_full())
-                    .gap(px(gap.unwrap_or(8.)))
-                    .when(*wrap, |r| r.flex_wrap())
-                    .children(children.iter().enumerate().map(|(i, child)| {
-                        let element = self.render_ui_node(slot, plugin_id, child, &format!("{id_prefix}-r{i}"), cx);
-                        if matches!(child, UiNode::TextInput { .. }) {
-                            div().flex_1().min_w(px(130.)).child(element).into_any_element()
-                        } else {
-                            element
-                        }
-                    }))
-                    .into_any_element()
-            }
+impl stwdiu_ui::declarative::ViewHost<StwdiuNode> for StwdiuViewHost<'_, '_> {
+    fn on_action(
+        &self,
+        action: &str,
+        _payload: Option<String>,
+    ) -> stwdiu_ui::declarative::ActionCallback {
+        let ws = self.cx.weak_entity();
+        let slot = self.slot;
+        let pid = self.plugin_id.to_owned();
+        let act = action.to_owned();
+        std::rc::Rc::new(move |payload, window, cx| {
+            let _ = ws.update(cx, |view, cx| {
+                view.dispatch_plugin_action(slot, &pid, &act, payload, window, cx);
+            });
+        })
+    }
 
-            UiNode::Grid {
-                columns,
-                gap,
-                children,
-            } => {
-                let gap = px(gap.unwrap_or(10.));
-                let fills = children.iter().any(UiNode::has_full_bleed);
-                let cells =
-                    div()
-                        .gap_y(gap)
-                        .when(fills, |d| d.flex_1().min_h_0())
-                        .children(children.iter().enumerate().map(|(i, child)| {
-                            div().min_w_0().child(self.render_ui_node(
-                                slot,
-                                plugin_id,
-                                child,
-                                &format!("{id_prefix}-g{i}"),
-                                cx,
-                            ))
-                        }));
-                responsive::grid(
-                    SharedString::from(format!("{id_prefix}-grid")),
-                    u16::from((*columns).clamp(1, 4)),
-                    px(154.),
-                    gap,
-                    cells,
-                )
-                .into_any_element()
-            }
+    fn is_touch(&self) -> bool {
+        self.workspace.touch_ui()
+    }
 
-            UiNode::Card {
-                title,
-                subtitle,
-                badge,
-                icon: icon_name,
-                tone,
-                children,
-            } => {
-                let fills = children.iter().any(UiNode::has_full_bleed);
-                let tint = tone_color(*tone);
-                let icon_tint = if *tone == UiTone::Neutral {
-                    colors.fg_muted
-                } else {
-                    tint
-                };
-                let bg = match tone {
-                    UiTone::Neutral | UiTone::Muted => colors.surface,
-                    _ => colors.surface.blend(tint.opacity(0.04)),
-                };
-                let has_header = title.is_some() || badge.is_some() || icon_name.is_some();
-                column()
-                    .min_w_0()
-                    .when(fills, |c| c.flex_1().min_h_0())
-                    .gap_3()
-                    .p_4()
-                    .rounded(corner_radius(cx))
-                    .bg(bg)
-                    .when(has_header, |card| {
-                        card.child(
-                            column()
-                                .min_w_0()
-                                .gap_0p5()
-                                .child(
-                                    row()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(
-                                            row()
-                                                .gap_1p5()
-                                                .min_w_0()
-                                                .when_some(icon_name.as_deref(), |r, name| {
-                                                    r.child(icon(
-                                                        resolve_icon(Some(name), IconName::Puzzle),
-                                                        icon_tint,
-                                                    ))
-                                                })
-                                                .when_some(title.clone(), |r, t| {
-                                                    r.child(
-                                                        div()
-                                                            .text_size(px(15.))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .truncate()
-                                                            .child(t),
-                                                    )
-                                                }),
-                                        )
-                                        .when_some(badge.clone(), |r, b| {
-                                            r.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_size(px(12.))
-                                                    .text_color(colors.fg_muted)
-                                                    .child(b),
-                                            )
-                                        }),
-                                )
-                                .when_some(subtitle.clone(), |hdr, sub| {
-                                    hdr.child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(colors.fg_muted)
-                                            .child(sub),
-                                    )
-                                }),
-                        )
-                    })
-                    .when(!has_header && subtitle.is_some(), |card| {
-                        card.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(colors.fg_muted)
-                                .child(subtitle.clone().unwrap_or_default()),
-                        )
-                    })
-                    .children(children.iter().enumerate().map(|(i, child)| {
-                        self.render_ui_node(slot, plugin_id, child, &format!("{id_prefix}-k{i}"), cx)
-                    }))
-                    .into_any_element()
-            }
+    fn is_compact(&self) -> bool {
+        self.workspace.mobile.is_some()
+    }
 
-            UiNode::Heading { level, text } => {
-                let size = match level {
-                    1 => 22.,
-                    2 => 17.,
-                    3 => 13.5,
-                    _ => 12.5,
-                };
-                div()
-                    .text_size(px(size))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if *level >= 3 {
-                        colors.fg_muted
+    fn is_full_bleed(&self, ext: &StwdiuNode) -> bool {
+        ext.is_full_bleed()
+    }
+
+    fn resolve_input(&self, id: &str) -> Option<gpui::Entity<TextInput>> {
+        let key = format!("{}:{}:{id}", self.slot, self.plugin_id);
+        self.workspace.plugin_inputs.get(&key).cloned()
+    }
+
+    fn wrap_input(&self, _id: &str, input: &gpui::Entity<TextInput>, el: Div) -> Div {
+        el.on_key_down(plugin_typing(input.clone()))
+    }
+
+    fn on_open_link(&self) -> Option<stwdiu_ui::declarative::LinkCallback> {
+        let ws = self.cx.weak_entity();
+        let slot = self.slot;
+        Some(std::rc::Rc::new(move |path, split, window, cx| {
+            let target = PathBuf::from(path);
+            let _ = ws.update(cx, |view, cx| {
+                if view
+                    .vault
+                    .as_ref()
+                    .is_some_and(|v| v.entries.contains_key(&target))
+                {
+                    if view.mobile.is_some() && !split {
+                        view.follow_mobile(target, window, cx);
                     } else {
-                        colors.fg
-                    })
-                    .child(text.clone())
-                    .into_any_element()
-            }
-
-            UiNode::Text {
-                text,
-                tone,
-                bold,
-                italic,
-                mono,
-            } => div()
-                .text_size(px(13.5))
-                .text_color(text_tone(*tone))
-                .when(*bold, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .when(*italic, |d| d.italic())
-                .when(*mono, |d| d.font_family("monospace"))
-                .child(text.clone())
-                .into_any_element(),
-
-            UiNode::Badge { text, tone } => {
-                let tint = tone_color(*tone);
-                div()
-                    .px_2()
-                    .py_0p5()
-                    .rounded(corner_radius(cx))
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .bg(if *tone == UiTone::Neutral || *tone == UiTone::Muted {
-                        colors.sunken
-                    } else {
-                        tint.opacity(0.12)
-                    })
-                    .text_color(if *tone == UiTone::Neutral {
-                        colors.fg_muted
-                    } else {
-                        text_tone(*tone)
-                    })
-                    .child(text.clone())
-                    .into_any_element()
-            }
-
-            UiNode::Stat {
-                label,
-                value,
-                detail,
-                tone,
-            } => {
-                let value_color = text_tone(*tone);
-                column()
-                    .min_w_0()
-                    .gap_0p5()
-                    .px_4()
-                    .py_3()
-                    .rounded(corner_radius(cx))
-                    .bg(colors.surface)
-                    .child(
-                        div()
-                            .text_size(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(value_color)
-                            .child(value.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(colors.fg_muted)
-                            .child(label.clone()),
-                    )
-                    .when_some(detail.clone(), |c, d| {
-                        c.child(div().text_size(px(11.5)).text_color(colors.fg_muted).child(d))
-                    })
-                    .into_any_element()
-            }
-
-            UiNode::Progress {
-                value,
-                max,
-                label,
-                tone,
-            } => {
-                let pct = if max.is_finite() && value.is_finite() && *max > 0. {
-                    (*value / *max).clamp(0., 1.)
-                } else {
-                    0.
-                };
-                let tint = match tone {
-                    UiTone::Success => colors.success,
-                    UiTone::Warning => colors.warning,
-                    UiTone::Danger => colors.danger,
-                    UiTone::Muted => colors.fg_muted,
-                    UiTone::Neutral | UiTone::Accent => colors.accent,
-                };
-                let pct_label = format!("{}%", (pct * 100.0).round() as u32);
-                column()
-                    .min_w_0()
-                    .gap_1p5()
-                    .child(
-                        row()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(12.5))
-                                    .text_color(colors.fg)
-                                    .child(label.clone().unwrap_or_default()),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(12.))
-                                    .text_color(colors.fg_muted)
-                                    .child(pct_label),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(4.))
-                            .rounded_full()
-                            .bg(colors.border)
-                            .overflow_hidden()
-                            .child(div().h_full().w(relative(pct)).bg(tint)),
-                    )
-                    .into_any_element()
-            }
-
-            UiNode::KeyValue { items } => {
-                let last = items.len().saturating_sub(1);
-                column()
-                    .min_w_0()
-                    .children(items.iter().enumerate().map(|(index, item)| {
-                        row()
-                            .min_w_0()
-                            .justify_between()
-                            .gap_3()
-                            .py_1p5()
-                            .when(index < last, |r| {
-                                r.border_b_1().border_color(colors.border.opacity(0.5))
-                            })
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(12.5))
-                                    .text_color(colors.fg_muted)
-                                    .child(item.label.clone()),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(text_tone(item.tone))
-                                    .child(item.value.clone()),
-                            )
-                    }))
-                    .into_any_element()
-            }
-
-            UiNode::Table { headers, rows } => {
-                let mut table = column()
-                    .min_w_0()
-                    .rounded(corner_radius(cx))
-                    .bg(colors.surface)
-                    .overflow_hidden();
-                if !headers.is_empty() {
-                    table = table.child(
-                        row()
-                            .bg(colors.sunken.opacity(0.6))
-                            .px_3()
-                            .py_2()
-                            .gap_2()
-                            .children(headers.iter().map(|h| {
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(colors.fg_muted)
-                                    .child(h.clone())
-                            })),
-                    );
-                }
-                for (r_idx, r) in rows.iter().enumerate() {
-                    table = table.child(
-                        row()
-                            .px_3()
-                            .py_2()
-                            .gap_2()
-                            .when(r_idx > 0 || !headers.is_empty(), |el| {
-                                el.border_t_1().border_color(colors.border.opacity(0.45))
-                            })
-                            .children(r.iter().map(|cell| {
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .child(cell.clone())
-                            })),
-                    );
-                }
-                table.into_any_element()
-            }
-
-            UiNode::BarChart { items } => {
-                let global_max = items
-                    .iter()
-                    .filter_map(|item| {
-                        let m = item.max.unwrap_or(item.value);
-                        (m.is_finite() && m > 0.).then_some(m)
-                    })
-                    .fold(0.0_f32, f32::max)
-                    .max(1.0);
-                column()
-                    .min_w_0()
-                    .gap_2p5()
-                    .children(items.iter().map(|item| {
-                        let max_val = item
-                            .max
-                            .filter(|m| m.is_finite() && *m > 0.)
-                            .unwrap_or(global_max);
-                        let frac = if item.value.is_finite() && max_val > 0. {
-                            (item.value / max_val).clamp(0., 1.)
-                        } else {
-                            0.
-                        };
-                        let tint = match item.tone {
-                            UiTone::Success => colors.success,
-                            UiTone::Warning => colors.warning,
-                            UiTone::Danger => colors.danger,
-                            UiTone::Muted => colors.fg_muted,
-                            UiTone::Neutral | UiTone::Accent => colors.accent,
-                        };
-                        let right = item.detail.clone().unwrap_or_else(|| {
-                            if item.value.fract().abs() < 1e-5 {
-                                format!("{}", item.value.round() as i64)
-                            } else {
-                                format!("{:.1}", item.value)
-                            }
-                        });
-                        column()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                row()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(13.))
-                                            .child(item.label.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(12.))
-                                            .text_color(colors.fg_muted)
-                                            .child(right),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(4.))
-                                    .rounded_full()
-                                    .bg(colors.border)
-                                    .overflow_hidden()
-                                    .child(div().h_full().w(relative(frac)).bg(tint)),
-                            )
-                    }))
-                    .into_any_element()
-            }
-
-            UiNode::Callout {
-                title,
-                text,
-                icon: icon_name,
-                tone,
-            } => {
-                let tint = if *tone == UiTone::Neutral {
-                    colors.accent
-                } else {
-                    tone_color(*tone)
-                };
-                column()
-                    .min_w_0()
-                    .gap_1()
-                    .px_4()
-                    .py_3()
-                    .rounded(corner_radius(cx))
-                    .border_l_2()
-                    .border_color(tint.opacity(0.75))
-                    .bg(colors.surface)
-                    .when(title.is_some() || icon_name.is_some(), |c| {
-                        c.child(
-                            row()
-                                .gap_1p5()
-                                .child(icon(resolve_icon(icon_name.as_deref(), IconName::Info), tint))
-                                .when_some(title.clone(), |r, t| {
-                                    r.child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(if *tone == UiTone::Muted {
-                                                colors.fg_muted
-                                            } else {
-                                                colors.fg
-                                            })
-                                            .child(t),
-                                    )
-                                }),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(colors.fg_muted)
-                            .child(text.clone()),
-                    )
-                    .into_any_element()
-            }
-
-            UiNode::Markdown { source } => {
-                let (clean, _) = super::markdown_syntax::Syntax::read(source).finish();
-                let tree = ely_documents::markdown_tree(&clean);
-                let reader = ely_documents::MarkdownReader::joined(&clean, &tree);
-                let mut blocks = Vec::new();
-                if let Some(children) = tree.children() {
-                    for child in children {
-                        reader.block(child, &mut blocks);
+                        view.open_link(slot, target, split, window, cx);
                     }
-                }
-                let ws_follow = cx.weak_entity();
-                let from_doc = self.panes[slot]
-                    .document()
-                    .map(Path::to_owned)
-                    .unwrap_or_default();
-                let renderer = super::references::render_blocks(
-                    SharedString::from(format!("{id_prefix}-md")),
-                    blocks,
-                    super::references::ReferenceHandlers {
-                        follow: std::rc::Rc::new(move |target, window, cx| {
-                            let _ = ws_follow.update(cx, |view, cx| {
-                                view.follow_target(
-                                    slot,
-                                    &from_doc,
-                                    target,
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }),
-                        hold: None,
-                        hover: std::rc::Rc::new(|_, _, _| {}),
-                        point: None,
-                        visual: None,
-                        toggle_task: None,
-                        image: None,
-                        spellcheck: None,
-                        active_caret: None,
-                        find: None,
-                    },
-                    super::references::MarkdownLayout {
-                        size: ely_core::theme::TextSize::Sm,
-                        base: None,
-                        image_radius: corner_radius(cx).into(),
-                    },
-                    Vec::new(),
-                    cx,
-                );
-                div().min_w_0().w_full().child(renderer).into_any_element()
-            }
-
-            UiNode::Code { language, text } => column()
-                .min_w_0()
-                .gap_1()
-                .p_3()
-                .rounded(corner_radius(cx))
-                .bg(colors.sunken)
-                .when_some(language.clone(), |c, lang| {
-                    c.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(colors.fg_muted)
-                            .child(lang),
-                    )
-                })
-                .child(
-                    div()
-                        .font_family("monospace")
-                        .text_size(px(12.5))
-                        .child(text.clone()),
-                )
-                .into_any_element(),
-
-            UiNode::Divider => div()
-                .w_full()
-                .h(px(1.))
-                .bg(colors.border.opacity(0.5))
-                .my_1()
-                .into_any_element(),
-
-            UiNode::Button {
-                label,
-                action,
-                payload,
-                icon: icon_name,
-                tone,
-                subtle,
-            } => {
-                let variant = if *tone == UiTone::Danger {
-                    ButtonVariant::Danger
-                } else if *tone == UiTone::Accent && !*subtle {
-                    ButtonVariant::Primary
-                } else if *subtle {
-                    ButtonVariant::Ghost
                 } else {
-                    ButtonVariant::Subtle
-                };
-                let pid = plugin_id.to_owned();
-                let act = action.clone();
-                let pay = payload.clone();
-                let mut btn = Button::new(SharedString::from(id_prefix.to_owned()), label.clone())
-                    .size(if self.touch_ui() { ControlSize::Lg } else { ControlSize::Sm })
-                    .variant(variant)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.dispatch_plugin_action(slot, &pid, &act, pay.clone(), window, cx);
-                    }));
-                if let Some(name) = icon_name.as_deref() {
-                    btn = btn.icon(resolve_icon(Some(name), IconName::Sparkles));
+                    view.set_notice(format!("Document not found: {}", target.display()), cx);
                 }
-                btn.into_any_element()
-            }
+            });
+        }))
+    }
 
-            UiNode::Link {
+    fn render_custom(&self, ext: &StwdiuNode, id_prefix: &str, cx: &App) -> AnyElement {
+        let colors = &cx.theme().colors;
+        let slot = self.slot;
+        let plugin_id = self.plugin_id;
+        match ext {
+            StwdiuNode::Link {
                 label,
                 path,
                 detail,
@@ -2520,272 +1979,82 @@ impl Workspace {
                                 .child(d),
                         )
                     })
-                    .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
-                        let split = open_beside || event.modifiers().secondary(cx);
-                        if view
-                            .vault
-                            .as_ref()
-                            .is_some_and(|v| v.entries.contains_key(&target))
-                        {
-                            if view.mobile.is_some() && !split {
-                                view.follow_mobile(target.clone(), window, cx);
-                            } else {
-                                view.open_link(slot, target.clone(), split, window, cx);
-                            }
-                        } else {
-                            view.set_notice(
-                                format!("Document not found: {}", target.display()),
-                                cx,
-                            );
-                        }
-                    }))
-                    .into_any_element()
-            }
-
-            UiNode::TextInput {
-                id,
-                label,
-                placeholder,
-                value,
-                ..
-            } => {
-                let key = format!("{slot}:{plugin_id}:{id}");
-                if let Some(entity) = self.plugin_inputs.get(&key) {
-                    column()
-                        .min_w_0()
-                        .gap_1()
-                        .when_some(label.clone(), |c, l| c.child(small_label(l, colors.fg_muted)))
-                        .on_key_down(plugin_typing(entity.clone()))
-                        .child(Field::new(entity).compact().clearable())
-                        .into_any_element()
-                } else {
-                    column()
-                        .min_w_0()
-                        .gap_1()
-                        .when_some(label.clone(), |c, l| c.child(small_label(l, colors.fg_muted)))
-                        .child(
-                            div()
-                                .px_2()
-                                .py_1p5()
-                                .rounded(corner_radius(cx))
-                                .bg(colors.surface)
-                                .text_size(px(12.5))
-                                .text_color(colors.fg_muted)
-                                .child(if value.is_empty() {
-                                    placeholder.clone().unwrap_or_default()
+                    .on_click(self.cx.listener(
+                        move |view, event: &gpui::ClickEvent, window, cx| {
+                            let split = open_beside || event.modifiers().secondary(cx);
+                            if view
+                                .vault
+                                .as_ref()
+                                .is_some_and(|v| v.entries.contains_key(&target))
+                            {
+                                if view.mobile.is_some() && !split {
+                                    view.follow_mobile(target.clone(), window, cx);
                                 } else {
-                                    value.clone()
-                                }),
-                        )
-                        .into_any_element()
-                }
-            }
-
-            UiNode::Toggle {
-                label,
-                checked,
-                action,
-            } => {
-                let pid = plugin_id.to_owned();
-                let act = action.clone();
-                let workspace = cx.weak_entity();
-                row()
-                    .justify_between()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().text_size(px(13.)).child(label.clone()))
-                    .child(
-                        div().flex_shrink_0().child(
-                            Switch::new(SharedString::from(id_prefix.to_owned()), *checked)
-                                .on_change(move |next, window, cx| {
-                                    let val = if next { "true" } else { "false" }.to_owned();
-                                    let _ = workspace.update(cx, |view, cx| {
-                                        view.dispatch_plugin_action(
-                                            slot,
-                                            &pid,
-                                            &act,
-                                            Some(val),
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                }),
-                        ),
-                    )
+                                    view.open_link(slot, target.clone(), split, window, cx);
+                                }
+                            } else {
+                                view.set_notice(
+                                    format!("Document not found: {}", target.display()),
+                                    cx,
+                                );
+                            }
+                        },
+                    ))
                     .into_any_element()
             }
 
-            UiNode::Tabs {
-                active,
-                items,
-                action,
-            } => row()
-                .flex_wrap()
-                .gap_1()
-                .children(items.iter().enumerate().map(|(i, item)| {
-                    let selected = item.id == *active;
-                    let pid = plugin_id.to_owned();
-                    let act = action.clone();
-                    let tab_id = item.id.clone();
-                    Button::new(
-                        SharedString::from(format!("{id_prefix}-tab-{i}")),
-                        item.label.clone(),
-                    )
-                    .size(ControlSize::Md)
-                    .variant(if selected {
-                        ButtonVariant::Subtle
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.dispatch_plugin_action(
-                            slot,
-                            &pid,
-                            &act,
-                            Some(tab_id.clone()),
-                            window,
-                            cx,
-                        );
-                    }))
-                }))
-                .into_any_element(),
-
-            UiNode::Timeline { items } => column()
-                .min_w_0()
-                .gap_2()
-                .children(items.iter().enumerate().map(|(i, item)| {
-                    let tint = if item.tone == UiTone::Neutral {
-                        colors.accent
-                    } else {
-                        tone_color(item.tone)
-                    };
-                    let mut card = column()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
-                        .px_3()
-                        .py_2p5()
-                        .rounded(corner_radius(cx))
-                        .bg(colors.surface)
-                        .child(
-                            row()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    row()
-                                        .gap_2()
-                                        .items_baseline()
-                                        .min_w_0()
-                                        .when_some(item.date.clone(), |r, date| {
-                                            r.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_size(px(11.5))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(colors.accent)
-                                                    .child(date),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(px(13.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(item.title.clone()),
-                                        ),
-                                )
-                                .when_some(item.badge.clone(), |r, badge| {
-                                    r.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(11.5))
-                                            .text_color(colors.fg_muted)
-                                            .child(badge),
-                                    )
-                                }),
-                        )
-                        .when_some(item.detail.clone(), |c, detail| {
-                            c.child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(colors.fg_muted)
-                                    .child(detail),
-                            )
-                        });
-                    if let Some(path) = &item.path {
-                        let target = PathBuf::from(path);
-                        card = card.child(
-                            div()
-                                .pt_1()
-                                .child(
-                                    Button::new(
-                                        SharedString::from(format!("{id_prefix}-tl-{i}")),
-                                        "Open document",
-                                    )
-                                    .icon(IconName::ArrowUpRight)
-                                    .size(if self.touch_ui() {
-                                        ControlSize::Lg
-                                    } else {
-                                        ControlSize::Sm
-                                    })
-                                    .variant(ButtonVariant::Subtle)
-                                    .on_click(cx.listener(
-                                        move |view, event: &gpui::ClickEvent, window, cx| {
-                                            let split = event.modifiers().secondary(cx);
-                                            if view
-                                                .vault
-                                                .as_ref()
-                                                .is_some_and(|v| v.entries.contains_key(&target))
-                                            {
-                                                if view.mobile.is_some() && !split {
-                                                    view.follow_mobile(
-                                                        target.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                } else {
-                                                    view.open_link(
-                                                        slot,
-                                                        target.clone(),
-                                                        split,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
-                                            } else {
-                                                view.set_notice(
-                                                    format!(
-                                                        "Document not found: {}",
-                                                        target.display()
-                                                    ),
-                                                    cx,
-                                                );
-                                            }
-                                        },
-                                    )),
-                                ),
-                        );
+            StwdiuNode::Markdown { source } => {
+                let (clean, _) = super::markdown_syntax::Syntax::read(source).finish();
+                let tree = stwdiu_ui::markdown::markdown_tree(&clean);
+                let reader = stwdiu_ui::markdown::MarkdownReader::joined(&clean, &tree);
+                let mut blocks = Vec::new();
+                if let Some(children) = tree.children() {
+                    for child in children {
+                        reader.block(child, &mut blocks);
                     }
-                    row()
-                        .items_stretch()
-                        .gap_3()
-                        .child(
-                            column()
-                                .items_center()
-                                .w(px(12.))
-                                .pt_3()
-                                .child(div().size(px(7.)).rounded_full().bg(tint.opacity(0.85)))
-                                .when(i + 1 < items.len(), |c| {
-                                    c.child(div().w(px(1.)).flex_1().mt_1().bg(colors.border))
-                                }),
-                        )
-                        .child(card)
-                }))
-                .into_any_element(),
+                }
+                let ws_follow = self.cx.weak_entity();
+                let from_doc = self.workspace.panes[slot]
+                    .document()
+                    .map(Path::to_owned)
+                    .unwrap_or_default();
+                let renderer = super::references::render_blocks(
+                    SharedString::from(format!("{id_prefix}-md")),
+                    blocks,
+                    super::references::ReferenceHandlers {
+                        follow: std::rc::Rc::new(move |target, window, cx| {
+                            let _ = ws_follow.update(cx, |view, cx| {
+                                view.follow_target(slot, &from_doc, target, false, window, cx);
+                            });
+                        }),
+                        hold: None,
+                        hover: std::rc::Rc::new(|_, _, _| {}),
+                        point: None,
+                        visual: None,
+                        toggle_task: None,
+                        image: None,
+                        spellcheck: None,
+                        active_caret: None,
+                        find: None,
+                    },
+                    super::references::MarkdownLayout {
+                        size: stwdiu_ui::theme::TextSize::Sm,
+                        body_px: None,
+                        base: None,
+                        image_radius: corner_radius(cx).into(),
+                    },
+                    Vec::new(),
+                    cx,
+                );
+                div().min_w_0().w_full().child(renderer).into_any_element()
+            }
 
-            UiNode::Kanban { .. } => self.render_kanban(slot, plugin_id, id_prefix, node, cx),
+            StwdiuNode::Kanban { .. } => {
+                self.workspace
+                    .render_kanban(slot, plugin_id, id_prefix, ext, self.cx)
+            }
 
-            UiNode::Whiteboard {
+            StwdiuNode::Whiteboard {
                 id,
                 board,
                 on_change,
@@ -2794,10 +2063,10 @@ impl Workspace {
                 let mut wb = WhiteboardView::new(
                     SharedString::from(format!("{id_prefix}-wb-{id}")),
                     board.clone(),
-                    super::plugin_links::PluginLinks::new(slot, cx),
+                    super::plugin_links::PluginLinks::new(slot, self.cx),
                 );
                 if let Some(action) = on_change.clone() {
-                    let ws = cx.weak_entity();
+                    let ws = self.cx.weak_entity();
                     let pid = plugin_id.to_owned();
                     wb = wb.on_change(move |next_board, window, cx| {
                         if let Ok(payload) = serde_json::to_string(&next_board) {
@@ -2830,8 +2099,10 @@ impl Workspace {
                 wrapper.child(wb).into_any_element()
             }
 
-            UiNode::MindMap { id, height, .. } => {
-                let mm = self.mindmap_view(slot, plugin_id, id_prefix, node, cx);
+            StwdiuNode::MindMap { id, height, .. } => {
+                let mm = self
+                    .workspace
+                    .mindmap_view(slot, plugin_id, id_prefix, ext, self.cx);
                 let mut wrapper = div()
                     .debug_selector({
                         let m = id.clone();
@@ -2847,76 +2118,16 @@ impl Workspace {
                 }
                 wrapper.child(mm).into_any_element()
             }
-
-            UiNode::Countdown { seconds, duration, label, running } => Countdown {
-                id: SharedString::from(format!("{id_prefix}-countdown")),
-                seconds: *seconds,
-                duration: *duration,
-                label: label.clone(),
-                running: *running,
-                compact: self.mobile.is_some(),
-            }.into_any_element(),
         }
-    }
-}
-
-// The plugin owns the clock and its actions. Only request ticks while the
-// countdown is on screen. Reopening the panel reads the current time from Lua.
-#[derive(IntoElement)]
-struct Countdown {
-    id: SharedString,
-    seconds: i64,
-    duration: u32,
-    label: String,
-    running: bool,
-    compact: bool,
-}
-
-impl RenderOnce for Countdown {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        if self.running {
-            window.use_keyed_state(self.id.clone(), cx, |window, cx| {
-                cx.spawn_in(window, async move |ticker, cx| {
-                    loop {
-                        cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
-                        if ticker.update(cx, |_, cx| cx.notify()).is_err() {
-                            break;
-                        }
-                    }
-                })
-            });
-        }
-        let seconds = self.seconds.unsigned_abs();
-        let sign = if self.seconds < 0 { "+" } else { "" };
-        let face = if self.compact { row().gap_3() } else { column() }
-            .items_center()
-            .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD)
-                .child(format!("{sign}{:02}:{:02}", seconds / 60, seconds % 60)))
-            .child(div().text_size(px(12.)).text_color(cx.theme().colors.fg_muted).child(self.label));
-        let progress = (1. - self.seconds as f32 / self.duration as f32).clamp(0., 1.);
-        row()
-            .debug_selector(|| "plugin-countdown".into())
-            .justify_center()
-            .child(if self.compact {
-                face.into_any_element()
-            } else {
-                ely_core::motion::ProgressRing::new(self.id, progress)
-                    .size(gpui::rems(9.)).inside(face).into_any_element()
-            })
     }
 }
 
 fn split_board_surface(node: &UiNode) -> Option<(Option<&UiNode>, &UiNode)> {
     match node {
-        UiNode::Kanban { .. } | UiNode::Whiteboard { .. } | UiNode::MindMap { .. } => {
-            Some((None, node))
-        }
+        UiNode::Custom(ext) if ext.is_full_bleed() => Some((None, node)),
         UiNode::Column { children, .. } if children.len() == 2 => {
             if matches!(children[0], UiNode::Row { .. })
-                && matches!(
-                    children[1],
-                    UiNode::Kanban { .. } | UiNode::Whiteboard { .. } | UiNode::MindMap { .. }
-                )
+                && matches!(&children[1], UiNode::Custom(ext) if ext.is_full_bleed())
             {
                 Some((Some(&children[0]), &children[1]))
             } else {
@@ -2924,31 +2135,5 @@ fn split_board_surface(node: &UiNode) -> Option<(Option<&UiNode>, &UiNode)> {
             }
         }
         _ => None,
-    }
-}
-
-fn collect_text_inputs(
-    node: &UiNode,
-    out: &mut Vec<(String, Option<String>, String, String)>,
-) {
-    match node {
-        UiNode::TextInput {
-            id,
-            placeholder,
-            value,
-            action,
-            ..
-        } => {
-            out.push((id.clone(), placeholder.clone(), value.clone(), action.clone()));
-        }
-        UiNode::Column { children, .. }
-        | UiNode::Row { children, .. }
-        | UiNode::Grid { children, .. }
-        | UiNode::Card { children, .. } => {
-            for child in children {
-                collect_text_inputs(child, out);
-            }
-        }
-        _ => {}
     }
 }

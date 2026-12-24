@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
-use ely_core::{forms::TextInput, theme::ActiveTheme};
-use ely_documents::{Inline, Style};
+use stwdiu_ui::controls::TextInput;
+use stwdiu_ui::theme::ActiveTheme;
+use stwdiu_ui::markdown::{Inline, Style};
 use gpui::{
     AnyElement, App, ClickEvent, Context, DispatchPhase, Entity, HitboxBehavior, MouseButton,
     SharedString, StyledText, TouchDragEvent, TouchPhase, WeakEntity, Window, canvas, div,
@@ -66,12 +67,12 @@ impl PluginLinks {
     ) -> Entity<TextInput> {
         let input = cx.new(|cx| {
             let mut field = TextInput::new(window, cx)
-                .placeholder(hint)
-                .highlighter(super::live::raw_markdown_highlights);
+                .placeholder(hint, window, cx)
+                .highlighter(super::live::raw_markdown_highlights, cx);
             if multiline {
-                field = field.multi_line(1, 20);
+                field = field.multi_line(1, 20, window, cx);
             }
-            field.set_text(value, cx);
+            field.set_text(value, window, cx);
             field
         });
         self.watch(&input, window, cx);

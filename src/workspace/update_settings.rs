@@ -1,18 +1,17 @@
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use crate::mobile_storage::ApkInstallStatus;
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
-use ely_core::{
-    buttons::{Button, ButtonVariant},
-    forms::Switch,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{Button, ButtonVariant, Switch};
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{Context, Div, ParentElement, Styled, Task, prelude::*};
 
 use super::{
     Workspace,
-    view::{column, row, small_label},
 };
 use crate::{
     config,

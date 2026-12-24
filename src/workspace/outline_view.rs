@@ -1,22 +1,25 @@
+use stwdiu_ui::controls::IconButton;
+use stwdiu_ui::overlays::Tooltip;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use std::path::{Path, PathBuf};
 
-use ely_core::{
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, IntoElement, ParentElement,
     Pixels, Point, Render, Styled, Window, canvas, div, prelude::*, px,
 };
 
-use crate::config::corner_radius;
+use stwdiu_ui::theme::corner_radius;
 
 use super::{
     Form, OutlineDropPreview, Workspace,
     context_menu::Action,
     mobile::drag::{TouchDragItem, TouchDropTarget},
-    tooltip::{IconButton, Tooltip},
-    view::{button, column, icon, row, small_label},
+    view::button,
 };
 use crate::{
     outline::{Outline, OutlineDrop},
@@ -35,7 +38,7 @@ pub(super) struct DragLabel(pub(super) String);
 impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
-        super::edge_surface::Cutout::floating(
+        stwdiu_ui::surfaces::Cutout::floating(
             "drag-label",
             div()
                 .font_family(cx.theme().font_family.clone())
@@ -130,7 +133,7 @@ fn section_actions(view: &Workspace, slot: usize, index: usize) -> Vec<Action> {
         ),
         (
             "Remove section",
-            IconName::Trash2,
+            IconName::Trash,
             Form::OutlineDelete(index),
         ),
     ] {

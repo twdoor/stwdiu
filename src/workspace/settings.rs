@@ -1,16 +1,16 @@
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::controls::IconButton;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use super::{
-    DictionaryTarget, Form, Workspace, responsive,
-    tooltip::IconButton,
-    view::{column, icon, row, small_label},
+    DictionaryTarget, Form, Workspace,
 };
-use crate::config::{self, Preference, corner_radius};
-use ely_core::{
-    buttons::{Button, ButtonVariant},
-    forms::{Slider, Switch, hex},
-    layout::ScrollArea,
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize, IconSize, TextSize},
-};
+use crate::config::{self, Preference};
+use stwdiu_ui::controls::{Button, ButtonVariant, ScrollArea, Slider, Switch};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize, IconSize, TextSize, hex};
 use gpui::{
     ClickEvent, Context, Div, FontWeight, Window, div, prelude::*, px, relative, rems,
 };
@@ -67,13 +67,14 @@ impl Workspace {
         }
         let search = tab == Tab::Shortcuts;
         self.form_input.update(cx, |field, cx| {
-            field.set_text("", cx);
+            field.set_text("", window, cx);
             field.set_placeholder(
                 match tab {
                     Tab::Shortcuts => "Search actions or shortcuts",
                     Tab::Plugins => "Search plugins",
                     _ => "Search fonts",
                 },
+                window,
                 cx,
             );
         });
@@ -129,7 +130,7 @@ impl Workspace {
             Tab::Updates,
         ));
         let workspace = cx.weak_entity();
-        div().flex_1().min_w_0().child(responsive::with_width(
+        div().flex_1().min_w_0().child(stwdiu_ui::layout::with_width(
             "settings-tabs",
             move |available, window, cx| {
                 let theme = cx.theme();
@@ -550,7 +551,7 @@ impl Workspace {
                 column()
                     .gap_2()
                     .child(small_label("Palette", colors.accent))
-                    .child(responsive::grid(
+                    .child(stwdiu_ui::layout::grid(
                         "settings-palette",
                         2,
                         px(224.),

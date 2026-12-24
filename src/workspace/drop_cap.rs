@@ -1,7 +1,7 @@
 use std::{ops::Range, rc::Rc};
 
-use ely_core::theme::ActiveTheme;
-use ely_documents::Inline;
+use stwdiu_ui::theme::ActiveTheme;
+use stwdiu_ui::markdown::Inline;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,
@@ -90,13 +90,6 @@ fn flow(
         head_height,
         height: head_height.max(cap_size) + line_height * tail_rows as f32,
         cap_size,
-    }
-}
-
-impl IntoElement for DropCap {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
     }
 }
 

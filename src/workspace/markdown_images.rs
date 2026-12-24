@@ -7,11 +7,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ely_core::{
-    forms::TextInput,
-    primitives::{Icon, IconName, hold},
-    theme::{ActiveTheme, IconSize},
-};
+use stwdiu_ui::controls::TextInput;
+use stwdiu_ui::icons::{Icon, IconName};
+use stwdiu_ui::primitives::hold;
+use stwdiu_ui::theme::{ActiveTheme, IconSize};
 use gpui::{
     AbsoluteLength, AnyElement, App, Asset, ClipboardEntry, Context as ViewContext, ElementId,
     Entity, Image, ImageAssetLoader, ImageFormat, InteractiveElement, IntoElement, ParentElement,
@@ -62,7 +61,7 @@ impl Workspace {
                         Ok(Vault::image_link(&path, &asset, &alt))
                     },
                     move |view, link, window, cx| {
-                        Self::insert_image_link(&input, &link, cx);
+                        Self::insert_image_link(&input, &link, window, cx);
                         if view.mobile.is_some() {
                             view.focus_pane(0, window, cx);
                         }
@@ -76,6 +75,7 @@ impl Workspace {
     pub(super) fn insert_image_link(
         input: &Entity<TextInput>,
         link: &str,
+        window: &mut Window,
         cx: &mut ViewContext<Self>,
     ) {
         input.update(cx, |input, cx| {
@@ -97,7 +97,7 @@ impl Workspace {
                 newline.repeat(missing),
                 newline.repeat(following)
             );
-            input.insert(&insertion, cx);
+            input.insert(&insertion, window, cx);
         });
     }
 }

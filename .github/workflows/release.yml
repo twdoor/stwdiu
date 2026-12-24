@@ -67,7 +67,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       ARCH: ${{ matrix.arch }}
-      RUSTUP_TOOLCHAIN: '1.95'
+      RUSTUP_TOOLCHAIN: '1.100'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -157,7 +157,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       TARGET: ${{ matrix.target }}
-      RUSTUP_TOOLCHAIN: 1.95-${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: 1.100-${{ matrix.target }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -212,7 +212,7 @@ jobs:
     name: Android arm64-v8a
     runs-on: ubuntu-24.04
     env:
-      RUSTUP_TOOLCHAIN: '1.95'
+      RUSTUP_TOOLCHAIN: '1.100'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:

@@ -1,17 +1,15 @@
-use ely_core::{primitives::IconName, theme::ActiveTheme};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::overlays::{menu_item, menu_panel, styled_menu_item};
+use stwdiu_ui::theme::ActiveTheme;
 use gpui::{
     AnyElement, App, Div, MouseDownEvent, Pixels, Point, Stateful, Window, div, prelude::*, px,
 };
 
-use crate::{actions::Action as Command, config::corner_radius};
-
-use super::{
-    edge_surface::Cutout,
-    view::{column, icon, row},
-};
+use crate::actions::Action as Command;
 
 pub(super) fn item(id: &'static str, label: String, glyph: IconName, cx: &App) -> Stateful<Div> {
-    styled_item(id, label, glyph, false, cx)
+    menu_item(id, label, glyph, cx)
 }
 
 fn styled_item(
@@ -21,30 +19,7 @@ fn styled_item(
     danger: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    let colors = &cx.theme().colors;
-    let selector = format!("context-menu/{id}/{label}");
-    row()
-        .id(gpui::SharedString::from(format!("{id}/{label}")))
-        .debug_selector(move || selector.clone())
-        .role(gpui::Role::Button)
-        .tab_index(0)
-        .px_2()
-        .min_h(px(29.))
-        .gap_2()
-        .rounded(corner_radius(cx))
-        .cursor_pointer()
-        .hover(|style| style.bg(colors.hover))
-        .focus_visible(|style| style.bg(colors.active))
-        .when(danger, |row| row.text_color(colors.danger))
-        .child(icon(
-            glyph,
-            if danger {
-                colors.danger
-            } else {
-                colors.fg_muted
-            },
-        ))
-        .child(div().truncate().child(label))
+    styled_menu_item(id, label, glyph, danger, cx)
 }
 
 use std::{
@@ -175,18 +150,10 @@ impl Workspace {
                 }))
             })),
         };
-        Some(Cutout::popup(
+        Some(menu_panel(
             window,
-            "context-menu-cutout",
             menu.position,
-            column()
-                .id("context-menu")
-                .debug_selector(|| "context-menu-panel".into())
-                .w(px(224.))
-                .p_2()
-                .occlude()
-                .overflow_y_scroll()
-                .child(body.flex_shrink_0()),
+            body,
             cx.listener(|view, _, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -384,7 +351,7 @@ impl Workspace {
             let len = field.text().len();
             if span.end <= len && field.text().is_char_boundary(span.start) && field.text().is_char_boundary(span.end) {
                 field.select(span, cx);
-                field.insert(replacement, cx);
+                field.insert(replacement, window, cx);
                 field.select(end..end, cx);
             }
         });
@@ -576,7 +543,7 @@ impl Workspace {
         actions.extend(self.path_context_actions(path));
         let delete = path.to_owned();
         actions.push(
-            Action::new("Delete file", IconName::Trash2, move |view, window, cx| {
+            Action::new("Delete file", IconName::Trash, move |view, window, cx| {
                 view.confirm_delete_item(slot, &delete, false, window, cx);
             })
             .danger(),
@@ -641,7 +608,7 @@ impl Workspace {
         let path = path.to_owned();
         Action::new(
             "Delete folder",
-            IconName::Trash2,
+            IconName::Trash,
             move |view, window, cx| {
                 view.confirm_delete_item(slot, &path, true, window, cx);
             },

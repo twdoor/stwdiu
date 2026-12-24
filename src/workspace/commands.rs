@@ -1,9 +1,19 @@
+use stwdiu_ui::surfaces::page_radius;
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::controls::IconButton;
+use stwdiu_ui::overlays::Tooltip;
+use crate::workspace::file_query;
+use stwdiu_ui::search::match_rank;
+use stwdiu_ui::controls::Field;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::surfaces::toolbar_panel;
 use std::path::PathBuf;
 
-use ely_core::{
-    primitives::{FocusScope, IconName},
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::primitives::FocusScope;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     ClickEvent, Context, Div, Keystroke, ParentElement, Role, SharedString, Styled, Window, div,
     prelude::*, px,
@@ -11,17 +21,14 @@ use gpui::{
 
 use crate::{
     actions::Action,
-    config::{corner_radius, keybinds::shortcut},
+    config::keybinds::shortcut,
     vault::Kind,
 };
 
 use super::{
     Form, Workspace,
-    edge_surface::page_radius,
-    search::{file_query, match_rank},
     settings::Tab,
-    tooltip::{IconButton, Tooltip},
-    view::{Field, column, icon, kind_icon, row, toolbar_panel},
+    view::kind_icon,
 };
 
 #[derive(Clone)]
@@ -108,14 +115,14 @@ impl Workspace {
                         .templates
                         .find_local(id)
                         .and_then(|(_, t)| t.icon.as_deref())
-                        .map(|icon| crate::plugins::ui::resolve_icon(Some(icon), action.icon()))
+                        .map(|icon| stwdiu_ui::icons::resolve_icon(Some(icon), action.icon()))
                         .unwrap_or_else(|| action.icon());
                     (format!("command-template/{id}"), glyph)
                 }
                 Action::PluginCommand(id) => {
                     if let Some((_, cmd)) = self.plugins.command(id) {
                         details.insert(0, &cmd.plugin_name);
-                        let glyph = crate::plugins::ui::resolve_icon(cmd.icon.as_deref(), action.icon());
+                        let glyph = stwdiu_ui::icons::resolve_icon(cmd.icon.as_deref(), action.icon());
                         (format!("command-plugin/{id}"), glyph)
                     } else {
                         (format!("command-plugin/{id}"), action.icon())
@@ -124,7 +131,7 @@ impl Workspace {
                 Action::PluginView(id) => {
                     if let Some((_, view)) = self.plugins.view(id) {
                         details.insert(0, &view.plugin_name);
-                        let glyph = crate::plugins::ui::resolve_icon(view.icon.as_deref(), action.icon());
+                        let glyph = stwdiu_ui::icons::resolve_icon(view.icon.as_deref(), action.icon());
                         (format!("command-plugin-view/{id}"), glyph)
                     } else {
                         (format!("command-plugin-view/{id}"), action.icon())
@@ -489,7 +496,7 @@ impl Workspace {
                     .writing_input()
                     .is_some_and(|input| input.read(cx).focus().is_focused(window)));
         let Some(action) = self.keybinds.get(&stroke) else {
-            // In writing panes the user's unbind also overrides Ely's built-in history keys.
+            // In writing panes the user's unbind also overrides the input's built-in history keys.
             return editor_focused
                 && m.secondary(cx)
                 && !m.alt
@@ -537,7 +544,7 @@ impl Workspace {
         if !allowed || !self.action_available(slot, action) {
             return false;
         }
-        // Intercept before Ely handles native shortcuts. GPUI supplies the
+        // Intercept before the input handles native shortcuts. GPUI supplies the
         // repeat flag on the following raw key-down event only.
         self.pending_shortcut = Some(action.clone());
         true
@@ -607,9 +614,9 @@ impl Workspace {
                 {
                     self.focus_pane(slot, window, cx);
                     if redo {
-                        window.dispatch_action(Box::new(ely_core::forms::Redo), cx);
+                        window.dispatch_action(Box::new(stwdiu_ui::controls::Redo), cx);
                     } else {
-                        window.dispatch_action(Box::new(ely_core::forms::Undo), cx);
+                        window.dispatch_action(Box::new(stwdiu_ui::controls::Undo), cx);
                     }
                 }
             }
@@ -677,7 +684,7 @@ impl Workspace {
                 Some(query) => query.trim_start().to_owned(),
                 None => format!("> {query}"),
             };
-            input.set_text(text, cx);
+            input.set_text(text, window, cx);
         });
         window.focus(&self.form_input.read(cx).focus().clone(), cx);
     }

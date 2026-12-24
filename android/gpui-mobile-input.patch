@@ -31,7 +31,8 @@
                  },
 --- a/src/android/window.rs
 +++ b/src/android/window.rs
-@@ -1717,5 +1717,8 @@
+@@ -1794,7 +1794,10 @@
+                     gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
                          keystroke,
                          is_held: false,
 -                        prefer_character_input: key_event.unicode_char != 0,
@@ -41,9 +42,12 @@
 +                            .is_some_and(|c| !c.is_control()),
                      })
                  } else if key_event.action == AKEY_EVENT_ACTION_UP {
+                     gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
 --- a/src/android/java/dev/gpui/mobile/GpuiInputActivity.java
 +++ b/src/android/java/dev/gpui/mobile/GpuiInputActivity.java
-@@ -157,4 +157,7 @@
+@@ -193,7 +193,10 @@
+         }
+ 
          private void endEdit() {
 -            if (--depth != 0) return;
 +            if (--depth == 0) flushEdit();
@@ -52,7 +56,9 @@
 +        private void flushEdit() {
              Editable text = getText();
              boolean composing = BaseInputConnection.getComposingSpanStart(text) >= 0;
-@@ -215,4 +218,12 @@
+             if (composing || marked || text.length() > 0) {
+@@ -252,6 +255,14 @@
+                 }
                  @Override public boolean commitText(CharSequence text, int cursor) {
                      if (connectionSession != session) return false;
 +                    // IMEs can batch the last word and Return. Deliver the word first
@@ -65,3 +71,4 @@
 +                    }
                      depth++;
                      try { return super.commitText(text, cursor); }
+                     finally { endEdit(); }

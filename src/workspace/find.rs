@@ -1,15 +1,23 @@
+use stwdiu_ui::surfaces::page_radius;
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::controls::IconButton;
+use stwdiu_ui::controls::Field;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::panel_message;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
+use stwdiu_ui::surfaces::toolbar_panel;
 use std::{
     collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
 };
 
-use ely_core::{
-    buttons::{Button, ButtonVariant},
-    forms::{InputEvent, TextInput},
-    primitives::{FocusScope, IconName},
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{Button, ButtonVariant, InputEvent, TextInput};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::primitives::FocusScope;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Keystroke, MouseButton,
     ParentElement, Role, ScrollHandle, SharedString, Styled, Subscription, Window, div,
@@ -18,20 +26,14 @@ use gpui::{
 use regex::{Regex, RegexBuilder};
 
 use crate::{
-    config::corner_radius,
     vault::{Kind, Vault, portable_path, text_title_end},
 };
 
 use super::{
     Workspace,
-    edge_surface::page_radius,
     markdown_view::CaretReveal,
     references::FindHighlights,
-    tooltip::IconButton,
-    view::{
-        Field, WRITING_TOOLS_HEIGHT, column, icon, kind_icon, panel_message, row, small_label,
-        toolbar_panel,
-    },
+    view::{WRITING_TOOLS_HEIGHT, kind_icon},
 };
 
 const MAX_VAULT_HITS: usize = 200;
@@ -278,7 +280,7 @@ impl Workspace {
             bar.show_replace |= show_replace;
             if let Some(seed) = selected_text {
                 bar.query_input.update(cx, |input, cx| {
-                    input.set_text(seed, cx);
+                    input.set_text(seed, window, cx);
                 });
                 bar.current = 0;
             }
@@ -299,13 +301,13 @@ impl Workspace {
 
         let initial_query = selected_text.unwrap_or_default();
         let query_input = cx.new(|cx| {
-            let mut input = TextInput::new(window, cx).placeholder("Find");
+            let mut input = TextInput::new(window, cx).placeholder("Find", window, cx);
             let len = initial_query.len();
-            input.set_text(initial_query, cx);
+            input.set_text(initial_query, window, cx);
             input.select(0..len, cx);
             input
         });
-        let replace_input = cx.new(|cx| TextInput::new(window, cx).placeholder("Replace"));
+        let replace_input = cx.new(|cx| TextInput::new(window, cx).placeholder("Replace", window, cx));
 
         let q_sub = cx.subscribe_in(&query_input, window, |view, _, event, window, cx| {
             if *event == InputEvent::Changed {
@@ -600,7 +602,7 @@ impl Workspace {
                     );
                     let end = hit.span.start + replaced.len();
                     field.select(hit.span, cx);
-                    field.insert(&replaced, cx);
+                    field.insert(&replaced, window, cx);
                     field.select(end..end, cx);
                 }
             });
@@ -675,7 +677,7 @@ impl Workspace {
                     }
                     let len = original.len();
                     field.select(0..len, cx);
-                    field.insert(&updated, cx);
+                    field.insert(&updated, window, cx);
                     field.select(0..0, cx);
                 });
             }

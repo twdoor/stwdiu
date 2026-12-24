@@ -87,7 +87,7 @@ adb exec-out run-as org.twdoor.twome cat files/Vault/Texts/Draft.md > Draft.md
 
 ## Build on Linux
 
-Use Rust 1.95 or newer, a JDK (tested with 21), `patch` and the [Android command-line tools](https://developer.android.com/tools/sdkmanager). Set `JAVA_HOME` to your JDK and `ANDROID_HOME` to your SDK. The script defaults to `~/Android/Sdk`. Add the SDK's `cmdline-tools/latest/bin` and `platform-tools` directories to your PATH.
+Use Rust 1.100 or newer, a JDK (tested with 21), `patch` and the [Android command-line tools](https://developer.android.com/tools/sdkmanager). Set `JAVA_HOME` to your JDK and `ANDROID_HOME` to your SDK. The script defaults to `~/Android/Sdk`. Add the SDK's `cmdline-tools/latest/bin` and `platform-tools` directories to your PATH.
 
 ```sh
 sdkmanager 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'

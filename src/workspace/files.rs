@@ -1,3 +1,5 @@
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::row;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -5,23 +7,21 @@ use std::{
     time::Duration,
 };
 
-use ely_core::{
-    buttons::{Button, ButtonVariant},
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{Button, ButtonVariant};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     Context, CursorStyle, Div, DragMoveEvent, ParentElement, ScrollHandle, Stateful, Styled, Task,
     Window, div, prelude::*, px,
 };
 
-use crate::config::corner_radius;
+use stwdiu_ui::theme::corner_radius;
 
 use super::{
     Form, Page, Workspace,
     context_menu::Action,
     outline_view::DragLabel,
-    view::{column, display_name, icon_button, kind_icon, row},
+    view::{display_name, icon_button, kind_icon},
 };
 
 #[derive(Default)]
@@ -659,7 +659,7 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.form_input
-                        .update(cx, |input, cx| input.set_text(value.clone(), cx));
+                        .update(cx, |input, cx| input.set_text(value.clone(), window, cx));
                     view.submit_form(window, cx);
                 }))
             }))

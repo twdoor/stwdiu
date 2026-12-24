@@ -39,11 +39,13 @@ impl Workspace {
                 Action::Code => inline(text, selection, "`"),
                 _ => return,
             };
+            input.begin_undo_group(cx);
             if !edit.replace.is_empty() || !edit.text.is_empty() {
                 input.select(edit.replace, cx);
-                input.insert(&edit.text, cx);
+                input.insert(&edit.text, window, cx);
             }
             input.select(edit.select, cx);
+            input.end_undo_group(cx);
         });
     }
 }

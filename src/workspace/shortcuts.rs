@@ -1,21 +1,23 @@
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::controls::Field;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::panel_message;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use super::{
     Form, Workspace,
-    view::{Field, button, column, icon, icon_button, panel_message, row, small_label},
+    view::{button, icon_button},
 };
 use crate::{
     actions::Action,
-    config::{
-        corner_radius,
-        keybinds::{Keybinds, shortcut},
+    config::keybinds::{Keybinds, shortcut,
     },
 };
 use anyhow::Result;
-use ely_core::{
-    buttons::{Button, ButtonVariant},
-    layout::ScrollArea,
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{Button, ButtonVariant, ScrollArea};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{Context, Div, Keystroke, ScrollHandle, Window, div, prelude::*, px};
 
 #[derive(Default)]
@@ -121,7 +123,7 @@ impl Workspace {
         }
     }
 
-    // Recording must run before the palette, application shortcuts and Ely input bindings.
+    // Recording must run before the palette, application shortcuts, and input bindings.
     pub(super) fn record_shortcut(
         &mut self,
         key: &Keystroke,
@@ -252,7 +254,7 @@ impl Workspace {
                         .child(button(
                             "remove-shortcut",
                             "Remove",
-                            IconName::Trash2,
+                            IconName::Trash,
                             cx,
                             |view, window, cx| view.save_shortcut(true, window, cx),
                         )),

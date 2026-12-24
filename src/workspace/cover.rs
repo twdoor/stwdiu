@@ -1,21 +1,22 @@
+use stwdiu_ui::layout::column;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
 };
 
-use ely_core::theme::ActiveTheme;
+use stwdiu_ui::theme::ActiveTheme;
 use gpui::{
     App, Bounds, BoxShadow, Div, FontWeight, Hsla, IntoElement, ObjectFit, PathBuilder, RenderOnce,
     Window, black, canvas, div, fill, img, linear_color_stop, linear_gradient, point, prelude::*,
     px, rgb, size, white,
 };
 
+use stwdiu_ui::surfaces::{Reveal, page_radius};
 use super::{
-    edge_surface::{Reveal, page_radius},
     markdown_images::load_local_picture,
-    view::{column, display_name},
+    view::display_name,
 };
-use crate::config::corner_radius;
+use stwdiu_ui::theme::corner_radius;
 
 pub(super) const BOOK_WIDTH: f32 = 148.;
 pub(super) const BOOK_HEIGHT: f32 = 200.;

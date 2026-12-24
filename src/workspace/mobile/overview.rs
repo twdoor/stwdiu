@@ -1,10 +1,11 @@
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
 use std::{collections::HashSet, path::Path};
 
-use ely_core::{
-    buttons::Button,
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::Button;
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{Context, Div, Role, div, prelude::*, px};
 
 use super::{
@@ -16,7 +17,7 @@ use crate::{
     vault::{Kind, Vault},
     workspace::{
         markdown_view::ReadingMode,
-        view::{button, column, icon, icon_button, kind_icon, row},
+        view::{button, icon_button, kind_icon},
     },
 };
 
@@ -160,7 +161,7 @@ impl Workspace {
             .flex_shrink_0()
             .px_3()
             .gap_3()
-            .rounded(crate::config::corner_radius(cx))
+            .rounded(stwdiu_ui::theme::corner_radius(cx))
             .bg(colors.surface)
             .active(|row| row.bg(colors.active))
             .child(icon(kind_icon(entry.kind), colors.accent))
@@ -333,7 +334,7 @@ impl Workspace {
     fn mobile_wiki(&self, vault: &Vault, path: &Path, cx: &Context<Self>) -> Div {
         let colors = &cx.theme().colors;
         let entry = &vault.entries[path];
-        let radius = crate::config::corner_radius(cx);
+        let radius = stwdiu_ui::theme::corner_radius(cx);
         let mut page = column().gap_3();
         if let Some(cover) = vault.wiki_cover_path(path) {
             let file = vault.root.join(cover);

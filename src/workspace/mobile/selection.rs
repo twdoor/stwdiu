@@ -1,6 +1,6 @@
 use std::{ops::Range, time::Duration};
 
-use ely_core::theme::ActiveTheme;
+use stwdiu_ui::theme::ActiveTheme;
 use gpui::{
     Bounds, Context, Corners, DispatchPhase, LongPressEvent, Pixels, Point, Task, TouchDragEvent,
     TouchPhase, canvas, fill, point, prelude::*, px, size,
@@ -74,7 +74,7 @@ impl Workspace {
                         let caret = if live {
                             visual.caret(offset)
                         } else {
-                            field.bounds_for(offset)
+                            field.bounds_for(offset, cx)
                         };
                         let Some(caret) = caret else { continue };
                         let center =
@@ -172,7 +172,7 @@ impl Workspace {
                                 let text = field.text();
                                 let hit = |range| {
                                     field
-                                        .bounds_for_range(range)
+                                        .bounds_for_range(range, cx)
                                         .iter()
                                         .any(|rect| rect.contains(&event.start_position))
                                 };
@@ -239,7 +239,7 @@ impl Workspace {
         let offset = if self.templates.view(entry).live() {
             editor.visual.offset(at)?
         } else {
-            field.offset_for_point(at)
+            field.offset_for_point(at, cx)
         };
         let text = field.text();
         Some(text.floor_char_boundary(offset.clamp(self.mobile_body_start(cx), text.len())))

@@ -1,15 +1,23 @@
+use stwdiu_ui::surfaces::Cutout;
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::controls::IconButton;
+use stwdiu_ui::overlays::Tooltip;
+use crate::workspace::file_query;
+use stwdiu_ui::search::match_rank;
+use stwdiu_ui::controls::Field;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
-use ely_core::{
-    forms::{InputEvent, TextInput},
-    layout::Scrollbar,
-    primitives::{FocusRing, FocusScope, IconName},
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{InputEvent, Scrollbar, TextInput};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::primitives::{FocusRing, FocusScope};
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, Bounds, Context, Div, Entity, FocusHandle, Keystroke, Pixels, Role, ScrollStrategy,
     Subscription, UniformListScrollHandle, Window, div, point, prelude::*, px, uniform_list,
@@ -17,14 +25,10 @@ use gpui::{
 
 use super::{Form, Workspace, folder_label};
 use crate::{
-    config::corner_radius,
     templates::TemplateKey,
     vault::{Kind, visible_path, wiki_root},
     workspace::{
-        edge_surface::Cutout,
-        search::{file_query, match_rank},
-        tooltip::{IconButton, Tooltip},
-        view::{Field, column, icon, kind_icon, row},
+        view::kind_icon,
     },
 };
 
@@ -83,7 +87,7 @@ impl Choice {
             .tooltip("New subfolder here")
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
-                query.update(cx, |input, cx| input.set_text(prefix.clone(), cx));
+                query.update(cx, |input, cx| input.set_text(prefix.clone(), window, cx));
                 window.focus(&query.read(cx).focus().clone(), cx);
             });
         Some(
@@ -160,8 +164,8 @@ impl Workspace {
     ) {
         let query = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder(pick.prompt())
-                .label(pick.label())
+                .placeholder(pick.prompt(), window, cx)
+                .label(pick.label(), cx)
         });
         let subscription = cx.subscribe(&query, |view, input, event: &InputEvent, cx| {
             if *event != InputEvent::Changed {
@@ -254,7 +258,7 @@ impl Workspace {
                             "An entry in your reference library".into()
                         }
                     };
-                    let glyph = crate::plugins::ui::resolve_icon(
+                    let glyph = stwdiu_ui::icons::resolve_icon(
                         template.icon.as_deref(),
                         kind_icon(kind),
                     );
@@ -395,7 +399,7 @@ impl Workspace {
                 let defs = self.templates.get(key).fields.clone();
                 Self::init_template_fields(&mut self.creation_fields, &defs, window, cx);
                 self.form_input.update(cx, |field, cx| {
-                    field.set_placeholder(format!("{} title", self.templates.get(key).name()), cx);
+                    field.set_placeholder(format!("{} title", self.templates.get(key).name()), window, cx);
                 });
                 if let Some(field) = &self.creation_fields.initial {
                     field.update(cx, |input, cx| {
@@ -405,6 +409,7 @@ impl Workspace {
                             } else {
                                 "Write here…"
                             },
+                            window,
                             cx,
                         );
                     });

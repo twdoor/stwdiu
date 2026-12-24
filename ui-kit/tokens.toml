@@ -1,0 +1,175 @@
+# Stwdiu UI kit — token source of truth.
+#
+# Derived from config/config.toml (the 9 colours the app ships) and from the
+# screenshots in docs/assets/. The 9 shipped colours are kept byte-for-byte in
+# [colors.dark] so the kit matches the current build on day one; every other
+# value is new and exists so controls never reach for a literal again.
+#
+# Colours are "#rrggbb" or "#rrggbbaa". Lengths are px, durations ms.
+
+[meta]
+version = "0.1.0"
+provenance = "config/config.toml + docs/assets/*.webp; see ui-kit/README.md"
+
+# --- shape -----------------------------------------------------------------
+
+[radius]
+sm = 4.0   # badges, kbd, checkboxes
+md = 6.0   # the app radius: buttons, rows, inputs, cards
+lg = 8.0   # popovers, menus
+xl = 12.0  # dialogs, sheets, cover art
+full = 999.0
+
+[spacing]
+0 = 0.0
+1 = 2.0
+2 = 4.0
+3 = 6.0
+4 = 8.0
+5 = 10.0
+6 = 12.0
+7 = 16.0
+8 = 20.0
+9 = 24.0
+10 = 32.0
+11 = 40.0
+12 = 48.0
+
+[metrics]
+# Rows are the app's main control; keep these three values in sync with the
+# sidebar, chapter list and settings sheets.
+row_height = 28.0
+row_height_lg = 32.0
+control_height_sm = 26.0
+control_height_md = 30.0
+control_height_lg = 36.0
+icon_sm = 14.0
+icon_md = 16.0
+icon_lg = 20.0
+hit_target = 32.0     # minimum pointer target, even when the glyph is 16
+focus_ring = 2.0
+focus_offset = 2.0
+hairline = 1.0
+
+# --- type ------------------------------------------------------------------
+
+[type]
+ui = "Inter"
+mono = "JetBrains Mono"
+serif = "DejaVu Serif"   # body / headings in prose and the editor
+
+[type.scale]
+caption = 11.0
+small = 12.0
+label = 13.0
+body = 14.0
+body_lg = 15.0
+title_sm = 18.0
+title = 22.0
+display = 28.0
+
+[type.prose]
+size = 17.0
+line_height = 29.0
+measure = 710.0
+h1 = 30.0
+h2 = 24.0
+h3 = 20.0
+# Letterspacing for the small-caps section labels ("MANUSCRIPTS", "WIKIS").
+label_tracking = 0.06
+
+# --- motion ----------------------------------------------------------------
+# Short and calm. Reduced motion: durations -> 0, springs -> instant.
+
+[motion]
+fast_ms = 90
+base_ms = 160
+slow_ms = 240
+ease_out = [0.2, 0.0, 0.0, 1.0]      # cubic-bezier control points
+ease_in_out = [0.4, 0.0, 0.2, 1.0]
+tooltip_open_ms = 400
+tooltip_close_ms = 0
+
+# --- colour ----------------------------------------------------------------
+# Names follow shadcn's contract where it exists (bg, surface, overlay, border,
+# fg, muted, accent, on_accent, danger, focus, ring) so documentation and web
+# references translate directly. `*_hover`/`*_active`/`hover`/`active` are
+# overlays with alpha so they read on bg, sidebar and surface alike.
+
+[colors.dark]
+bg = "#17181e"
+sidebar = "#1c1e26"
+surface = "#20222a"
+overlay = "#262832"      # menus, popovers, dialogs
+sunken = "#121318"       # wells, tracks, editor gutters
+border = "#343641"
+border_strong = "#464957"
+
+fg = "#e6e4df"
+fg_muted = "#a5a4ad"
+fg_subtle = "#80818c"
+fg_disabled = "#5b5d69"
+
+accent = "#d7b885"
+accent_hover = "#e2c69a"
+accent_active = "#c9a970"
+on_accent = "#241c10"
+link = "#d7b885"
+focus = "#e6cf9f"
+
+# Neutral state washes: white at low alpha, so they stack on any surface.
+hover = "#ffffff0d"      # ~5%
+active = "#ffffff14"     # ~8%
+selection = "#d7b88538"  # ~22%
+text_selection = "#d7b88540"
+
+danger = "#f19898"
+danger_hover = "#f5adad"
+success = "#9cc7a1"
+warning = "#e6a96b"
+info = "#93b4d4"
+
+tooltip_bg = "#2a2c37"
+tooltip_fg = "#efede8"
+backdrop = "#0b0c10cc"
+shadow = "#00000066"
+
+[colors.light]
+bg = "#f7f4ee"
+sidebar = "#f1ede4"
+surface = "#fbf9f5"
+overlay = "#fffdf9"
+sunken = "#ece7dc"
+border = "#ddd6c9"
+border_strong = "#c6bca9"
+
+fg = "#26241f"
+fg_muted = "#6b675f"
+fg_subtle = "#6f6a5f"
+fg_disabled = "#b3ada1"
+
+# 4.76:1 on bg, 5.02:1 against on_accent — the light accent has to be deeper
+# than the dark one to stay readable as text on paper.
+accent = "#8f6427"
+accent_hover = "#7d5620"
+accent_active = "#6a471a"
+on_accent = "#fffaf0"
+link = "#8a6025"
+focus = "#8f6427"
+
+# Neutral state washes: warm ink at low alpha on paper.
+hover = "#26241f12"      # ~7%
+active = "#26241f1f"     # ~12%
+selection = "#9a6f2f33"  # ~20%
+text_selection = "#9a6f2f3d"
+
+danger = "#a53b3b"
+danger_hover = "#8d3030"
+success = "#3f6b45"
+warning = "#9a6212"
+info = "#3c5a7a"
+
+tooltip_bg = "#26241f"
+tooltip_fg = "#f7f4ee"
+backdrop = "#1c1a1780"
+shadow = "#1c1a1724"

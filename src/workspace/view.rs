@@ -1,32 +1,28 @@
 use std::{borrow::Cow, path::Path, rc::Rc};
 
-use ely_core::{
-    buttons::{Button, ButtonVariant},
-    forms::TextInput,
-    layout::ScrollArea,
-    primitives::{FocusScope, Icon, IconName},
-    theme::{ActiveTheme, ControlSize, IconSize, TextSize},
+use stwdiu_ui::controls::{Button, ButtonVariant, Field, IconButton, ScrollArea};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::layout::{column, icon, panel_message, preview_card, row, small_label};
+use stwdiu_ui::primitives::FocusScope;
+use stwdiu_ui::surfaces::{
+    Cutout, PanelOrigin, content_opacity, ease, exit_fraction, page_radius, pane_surface, paper,
+    progress, side_panel, toolbar_panel,
 };
-use ely_documents::{MarkdownBlock, MarkdownReader, MarkdownRenderer, markdown_tree, mdast};
+use stwdiu_ui::theme::{ActiveTheme, ControlSize, IconSize, TextSize, corner_radius};
+use stwdiu_ui::markdown::{MarkdownBlock, MarkdownReader, MarkdownRenderer, markdown_tree, mdast};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, Hsla, IntoElement, KeyDownEvent,
-    MouseButton, NavigationDirection, ParentElement, Render, RenderOnce, SharedString, Styled,
+    AnyElement, App, ClickEvent, Context, Div, IntoElement, KeyDownEvent,
+    MouseButton, NavigationDirection, ParentElement, Render, SharedString, Styled,
     Window, anchored, div, point, prelude::*, px,
 };
 
 use super::{
     Form, HoverTarget, Page, Workspace,
     documents::DOCUMENT_STATUS_HEIGHT,
-    edge_surface::{
-        Cutout, PanelOrigin, content_opacity, ease, exit_fraction, page_radius, paper_shadows,
-        progress, side_panel,
-    },
     references,
-    tooltip::IconButton,
 };
 use crate::{
     actions::Action,
-    config::corner_radius,
     vault::{Kind, Vault, body_without_title, file_title, wiki_body, wiki_title},
 };
 
@@ -44,14 +40,6 @@ pub(super) fn split_fits(window: &Window) -> bool {
 // The toolbar overlays the top inset as well as the first part of the page.
 pub(super) const WRITING_TOOLS_HEIGHT: f32 = TOOLBAR_HEIGHT + PANE_HEADER_HEIGHT - PAGE_INSET;
 
-pub(super) fn toolbar_panel(cx: &App) -> Div {
-    column().relative().min_h_0().px(page_radius(cx)).pb_2()
-}
-
-fn toolbar_panel_overlay() -> Div {
-    div().absolute().inset_0().occlude()
-}
-
 pub(super) fn kind_icon(kind: Kind) -> IconName {
     match kind {
         Kind::Text => IconName::FileText,
@@ -61,184 +49,8 @@ pub(super) fn kind_icon(kind: Kind) -> IconName {
     }
 }
 
-pub(super) fn icon(name: IconName, color: Hsla) -> Icon {
-    Icon::new(name).size(IconSize::Sm).color(color)
-}
-
-pub(super) fn column() -> Div {
-    div().flex().flex_col()
-}
-
-pub(super) fn paper(cx: &App) -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .rounded(page_radius(cx))
-        .bg(cx.theme().colors.sunken)
-        .shadow(paper_shadows(cx).into())
-}
-
-pub(super) fn pane_surface(background: Div, content: impl IntoElement, dim: f32, cx: &App) -> Div {
-    column()
-        .relative()
-        .flex_1()
-        .min_w_0()
-        .min_h_0()
-        .child(background)
-        .child(content)
-        .when(dim > 0., |page| {
-            page.child(
-                div().absolute().inset_0().rounded(page_radius(cx)).bg(cx
-                    .theme()
-                    .colors
-                    .sunken
-                    .opacity(0.65 * dim)),
-            )
-        })
-}
-
-pub(super) fn row() -> Div {
-    div().flex().items_center()
-}
-
-#[derive(IntoElement)]
-pub(super) struct Field {
-    state: Entity<TextInput>,
-    size: ControlSize,
-    clearable: bool,
-    leading_icon: Option<IconName>,
-}
-
-impl Field {
-    pub(super) fn new(state: &Entity<TextInput>) -> Self {
-        Self {
-            state: state.clone(),
-            size: ControlSize::Md,
-            clearable: false,
-            leading_icon: None,
-        }
-    }
-
-    pub(super) fn large(mut self) -> Self {
-        self.size = ControlSize::Lg;
-        self
-    }
-
-    pub(super) fn compact(mut self) -> Self {
-        self.size = ControlSize::Sm;
-        self
-    }
-
-    pub(super) fn clearable(mut self) -> Self {
-        self.clearable = true;
-        self
-    }
-
-    pub(super) fn icon(mut self, icon: IconName) -> Self {
-        self.leading_icon = Some(icon);
-        self
-    }
-}
-
-impl RenderOnce for Field {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let input = self.state.read(cx);
-        let focus = input.focus().clone();
-        let theme = cx.theme();
-        let colors = &theme.colors;
-        let disabled = input.is_disabled();
-        let background = if disabled {
-            colors.sunken
-        } else if focus.is_focused(window) {
-            colors.surface.blend(colors.focus.opacity(0.12))
-        } else {
-            colors.surface
-        };
-        let text_size = if self.size == ControlSize::Sm {
-            TextSize::Sm
-        } else {
-            TextSize::Base
-        };
-        let clear = self.state.clone();
-        let can_clear = self.clearable && !input.is_empty() && !disabled;
-        row()
-            .gap_2()
-            .px(theme.control_padding(self.size))
-            .rounded(corner_radius(cx))
-            .bg(background)
-            .text_size(theme.text_size(text_size))
-            .text_color(if disabled {
-                colors.fg_disabled
-            } else {
-                colors.fg
-            })
-            .map(|field| {
-                if input.is_multi_line() {
-                    field.items_start().py_1p5()
-                } else {
-                    field.h(theme.control_height(self.size))
-                }
-            })
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&focus, cx)
-            })
-            .when_some(self.leading_icon, |field, glyph| {
-                field.child(
-                    icon(
-                        glyph,
-                        if disabled {
-                            colors.fg_disabled
-                        } else {
-                            colors.fg_muted
-                        },
-                    )
-                    .size(if self.size == ControlSize::Sm {
-                        IconSize::Sm
-                    } else {
-                        IconSize::Md
-                    }),
-                )
-            })
-            .child(div().min_w_0().flex_1().child(self.state))
-            .when(can_clear, |field| {
-                field.child(
-                    IconButton::new(("input-clear", clear.entity_id()), IconName::CircleX)
-                        .size(ControlSize::Sm)
-                        .tooltip(ely_core::i18n::text(cx, "input.clear", &[]))
-                        .on_click(move |_, window, cx| {
-                            clear.update(cx, |input, cx| input.set_text("", cx));
-                            window.focus(&clear.read(cx).focus().clone(), cx);
-                        }),
-                )
-            })
-    }
-}
-
-// A long diagnostic should leave room for the controls it describes.
-pub(super) fn panel_message(id: &'static str, message: Div) -> gpui::Stateful<Div> {
-    message
-        .id(id)
-        .max_h(gpui::relative(0.25))
-        .overflow_y_scroll()
-}
-
-pub(super) fn small_label(label: impl Into<SharedString>, color: Hsla) -> Div {
-    div()
-        .text_size(px(12.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(color)
-        .child(label.into())
-}
-
-pub(super) fn preview_card(cx: &App) -> Div {
-    let theme = cx.theme();
-    column()
-        .w(px(255.))
-        .p_3()
-        .gap_1()
-        .font_family(theme.font_family.clone())
-        .text_size(px(13.))
-        .text_color(theme.colors.fg)
+fn toolbar_panel_overlay() -> Div {
+    div().absolute().inset_0().occlude()
 }
 
 pub(super) fn wiki_preview_paragraph(markdown: &str) -> Option<MarkdownBlock> {
@@ -276,6 +88,7 @@ pub(super) fn preview_excerpt(
         },
         references::MarkdownLayout {
             size: TextSize::Sm,
+            body_px: None,
             base: None,
             image_radius: corner_radius(cx).into(),
         },
@@ -321,7 +134,16 @@ pub(super) fn icon_button(
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.mobile.is_some() {
-            return self.mobile_view(window, cx);
+            return div()
+                .size_full()
+                .key_context("Root")
+                .on_action(|_: &stwdiu_ui::primitives::FocusNext, window, cx| {
+                    stwdiu_ui::primitives::focus_next(window, cx);
+                })
+                .on_action(|_: &stwdiu_ui::primitives::FocusPrev, window, cx| {
+                    stwdiu_ui::primitives::focus_prev(window, cx);
+                })
+                .child(self.mobile_view(window, cx));
         }
         if !cx.has_active_drag() {
             self.outline_drop = None;
@@ -392,8 +214,18 @@ impl Render for Workspace {
             width - docked_width - 2. * PAGE_INSET
         };
         let settings_open = matches!(self.form, Some((_, Form::Settings)));
-        column()
-            .key_context("Stwdiu")
+        div()
+            .size_full()
+            .key_context("Root")
+            .on_action(|_: &stwdiu_ui::primitives::FocusNext, window, cx| {
+                stwdiu_ui::primitives::focus_next(window, cx);
+            })
+            .on_action(|_: &stwdiu_ui::primitives::FocusPrev, window, cx| {
+                stwdiu_ui::primitives::focus_prev(window, cx);
+            })
+            .child(
+                column()
+                    .key_context("Stwdiu")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::dispatch_shortcut))
             .when(settings_open, |root| {
@@ -654,7 +486,8 @@ impl Render for Workspace {
             .children(self.settings_picker_view(window, cx))
             .children(self.creation_picker_view(window, cx))
             .children(self.image_preview.clone())
-            .children(self.context_menu_view(window, cx))
+            .children(self.context_menu_view(window, cx)),
+        )
     }
 }
 

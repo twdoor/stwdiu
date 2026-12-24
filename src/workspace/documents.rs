@@ -1,12 +1,15 @@
+use stwdiu_ui::surfaces::{Cutout, PanelOrigin, content_opacity, scroll_edges, side_panel};
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::controls::IconButton;
+use stwdiu_ui::overlays::Tooltip;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use std::{collections::BTreeSet, ops::Range, path::Path};
 
-use ely_core::{
-    buttons::ButtonVariant,
-    forms::TextInput,
-    layout::Scrollbar,
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{ButtonVariant, Scrollbar, TextInput};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, Element, ElementId, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels,
@@ -14,17 +17,14 @@ use gpui::{
 };
 
 use crate::{
-    config::corner_radius,
     templates::{self, DEFAULT_STYLE, DocumentView},
 };
 
 use super::{
     Form, HoverTarget, LinkHover, Workspace,
-    edge_surface::{Cutout, PanelOrigin, content_opacity, scroll_edges, side_panel},
     markdown_view::ReadingMode,
     references,
-    tooltip::{IconButton, Tooltip},
-    view::{WRITING_TOOLS_HEIGHT, button, column, icon_button, row, small_label},
+    view::{WRITING_TOOLS_HEIGHT, button, icon_button},
 };
 use crate::vault::{
     Chapter, Kind, ManuscriptItem, Vault, body_without_title, file_title, word_count,
@@ -52,8 +52,9 @@ fn visible_text_range(
     input: &TextInput,
     field: Bounds<Pixels>,
     viewport: Bounds<Pixels>,
+    cx: &App,
 ) -> Range<usize> {
-    let at = |y| input.offset_for_point(point(field.left(), y));
+    let at = |y| input.offset_for_point(point(field.left(), y), cx);
     let start = at(viewport.top().max(field.top()));
     let end = at(viewport.bottom().min(field.bottom()));
     let text = input.text();
@@ -80,14 +81,6 @@ fn with_manuscript_shortcuts(
 pub(super) struct VisibleBlock {
     pub(super) child: AnyElement,
     pub(super) selected: bool,
-}
-
-impl IntoElement for VisibleBlock {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for VisibleBlock {
@@ -263,7 +256,7 @@ impl Workspace {
             } else {
                 ButtonVariant::Ghost
             };
-            let glyph = crate::plugins::ui::resolve_icon(view_def.icon.as_deref(), IconName::Puzzle);
+            let glyph = stwdiu_ui::icons::resolve_icon(view_def.icon.as_deref(), IconName::Puzzle);
             let label = view_def.name.clone();
             let full_id = view_def.full_id.clone();
             let toggle_id = SharedString::from(format!("plugin-panel-btn-{slot}-{}", view_def.full_id));
@@ -1236,7 +1229,7 @@ impl Workspace {
                     let input = hover_geometry.read(cx);
                     let target = hover_ranges.iter().find(|mention| {
                         input
-                            .bounds_for_range(mention.span.clone())
+                            .bounds_for_range(mention.span.clone(), cx)
                             .iter()
                             .any(|bounds| bounds.contains(&event.position))
                     });
@@ -1270,7 +1263,7 @@ impl Workspace {
                         let source = geometry.read(cx);
                         if let Some(mention) = hit_ranges.iter().find(|mention| {
                             source
-                                .bounds_for_range(mention.span.clone())
+                                .bounds_for_range(mention.span.clone(), cx)
                                 .iter()
                                 .any(|bounds| bounds.contains(&event.position))
                         }) {
@@ -1288,19 +1281,19 @@ impl Workspace {
                         move |_, _, window, cx| {
                             let input = entity.read(cx);
                             let viewport = scroll.bounds();
-                            let Some(field) = input.bounds() else { return };
+                            let Some(field) = input.bounds(cx) else { return };
                             if field.bottom() < viewport.top() || field.top() > viewport.bottom() {
                                 return;
                             }
                             let visible = (ranges.len() > 8)
-                                .then(|| visible_text_range(input, field, viewport));
+                                .then(|| visible_text_range(input, field, viewport, cx));
                             for mention in ranges.iter().filter(|mention| {
                                 visible.as_ref().is_none_or(|visible| {
                                     mention.span.end >= visible.start
                                         && mention.span.start <= visible.end
                                 })
                             }) {
-                                for bounds in input.bounds_for_range(mention.span.clone()) {
+                                for bounds in input.bounds_for_range(mention.span.clone(), cx) {
                                     if bounds.bottom() >= viewport.top()
                                         && bounds.top() <= viewport.bottom()
                                     {

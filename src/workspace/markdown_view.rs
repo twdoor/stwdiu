@@ -1,15 +1,14 @@
+use stwdiu_ui::layout::column;
 use std::{cell::Cell, ops::Range, path::Path, rc::Rc, sync::Arc};
 
 use anyhow::{Context as _, Result};
-use ely_core::{
-    forms::{Paste, TextInput},
-    theme::{ActiveTheme, TextSize},
-};
-use ely_documents::MarkdownBlock;
+use stwdiu_ui::controls::{Paste, TextInput};
+use stwdiu_ui::theme::{ActiveTheme, TextSize};
+use stwdiu_ui::markdown::MarkdownBlock;
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels, ScrollHandle,
-    SharedString, Stateful, Styled, Window, canvas, div, point, prelude::*, px,
+    AnyElement, App, Bounds, Context, Div, ElementId, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, ScrollHandle, SharedString, Stateful, Styled, Window, canvas, div,
+    point, prelude::*, px,
 };
 
 use crate::{
@@ -22,7 +21,6 @@ use super::{
     editor::Editor,
     external_link, references,
     template_view::{self, Sections},
-    view::column,
 };
 
 pub(super) const READING_TEXT_SIZE: TextSize = TextSize::Lg;
@@ -58,11 +56,12 @@ fn reveal_caret(
     padding: &Rc<Cell<(Pixels, Pixels)>>,
     mode: CaretReveal,
     window: &mut Window,
+    cx: &App,
 ) -> bool {
     if !input.focus().is_focused(window) {
         return false;
     }
-    let Some(caret) = input.caret_bounds() else {
+    let Some(caret) = input.caret_bounds(cx) else {
         return false;
     };
     reveal_visual_caret(caret, scroll, padding, mode, window)
@@ -133,74 +132,10 @@ fn reveal_visual_caret(
     true
 }
 
-// Ely sizes Markdown in rems. Scope the rem size to the rendered Markdown so that
-// its body matches the writing preference and its headings and code scale with it.
-struct ScaledMarkdown {
-    child: AnyElement,
-    rem: Pixels,
-}
-
-impl IntoElement for ScaledMarkdown {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
-impl Element for ScaledMarkdown {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let layout = window.with_rem_size(Some(self.rem), |window| {
-            self.child.request_layout(window, cx)
-        });
-        (layout, ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        window.with_rem_size(Some(self.rem), |window| self.child.prepaint(window, cx));
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        window.with_rem_size(Some(self.rem), |window| self.child.paint(window, cx));
-    }
-}
+// MarkdownRenderer takes explicit pixel sizing directly via `.body_px(...)`.
 
 // The live Markdown layer paints its own text, so pointer selection needs
-// the same word and line gestures that the source field gets from Ely.
+// the same word and line gestures that the source field gets from gpui-base.
 pub(super) fn click_selection(text: &str, at: usize, clicks: usize) -> Range<usize> {
     use unicode_segmentation::UnicodeSegmentation;
     let at = text.floor_char_boundary(at);
@@ -418,7 +353,7 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                    let offset = context_input.read(cx).offset_for_point(event.position);
+                    let offset = context_input.read(cx).offset_for_point(event.position, cx);
                     view.open_writing_menu(slot, &context_path, offset, event, window, cx);
                 }),
             )
@@ -432,7 +367,7 @@ impl Workspace {
                     |_, _, _| (),
                     move |_, _, window, cx| {
                         if let Some(mode) = reveal.get()
-                            && reveal_caret(input.read(cx), &scroll, &padding, mode, window)
+                            && reveal_caret(input.read(cx), &scroll, &padding, mode, window, cx)
                         {
                             reveal.set(None);
                         }
@@ -625,21 +560,21 @@ impl Workspace {
                 "{index}/{slot}/{}",
                 path.display()
             )));
-            let child = references::render_blocks(
+            references::render_blocks(
                 id,
                 blocks.to_vec(),
                 handlers.clone(),
                 references::MarkdownLayout {
                     size: READING_TEXT_SIZE,
+                    body_px: Some(font_size),
                     base: Some(base.clone()),
-                    // Image corners keep the configured pixel radius as Markdown scales its rem.
                     image_radius: px(self.appearance.layout.corner_radius).into(),
                 },
                 document.blocks[index].tasks.clone(),
                 cx,
             )
-            .into_any_element();
-            ScaledMarkdown { child, rem }
+            .body_px(font_size)
+            .into_any_element()
         };
         let active_block = active.and_then(|(_, caret)| document.active_block(caret));
         let anchor = self.panes[slot]
@@ -832,7 +767,7 @@ impl Workspace {
                         (from < to).then(|| {
                             let range = from - block.span.start..to - block.span.start;
                             if !mention.automatic {
-                                styles.push((range.clone(), ely_documents::Style::Link));
+                                styles.push((range.clone(), stwdiu_ui::markdown::Style::Link));
                             }
                             (range, mention.url())
                         })
@@ -846,10 +781,10 @@ impl Workspace {
                             && (external_link(&link.target) || link.target.starts_with('#'))
                     })
                 {
-                    styles.push((link.label_span.clone(), ely_documents::Style::Link));
+                    styles.push((link.label_span.clone(), stwdiu_ui::markdown::Style::Link));
                     links.push((link.label_span, link.target));
                 }
-                let inline = ely_documents::Inline {
+                let inline = stwdiu_ui::markdown::Inline {
                     text: raw,
                     styles,
                     links,
@@ -868,17 +803,16 @@ impl Workspace {
                         references::InlineRole::Paragraph,
                         references::InlineRole::Heading,
                     );
-                    let child = references::formatted_fragment(
+                    references::formatted_fragment(
                         id.into(),
                         &inline,
                         role,
                         &literal_handlers,
                         &colors,
-                        cx.theme().text_size(READING_TEXT_SIZE),
+                        gpui::Rems(f32::from(font_size) / 16.0),
                         cx.theme().underline_thickness(),
                         None,
-                    );
-                    ScaledMarkdown { child, rem }.into_any_element()
+                    )
                 }
             } else if let Some(rule) = style.scene_break
                 && matches!(block.nodes.as_slice(), [MarkdownBlock::Rule])
@@ -1144,7 +1078,7 @@ impl Workspace {
                 if let Some(replacement) = marker(input.text()) {
                     let selection = input.selection();
                     input.select(at..at + 1, cx);
-                    input.insert(replacement, cx);
+                    input.insert(replacement, window, cx);
                     input.select(selection, cx);
                 }
             });
@@ -1160,7 +1094,7 @@ impl Workspace {
     }
 }
 
-fn drop_cap_initial(paragraph: &ely_documents::Inline) -> Option<usize> {
+fn drop_cap_initial(paragraph: &stwdiu_ui::markdown::Inline) -> Option<usize> {
     static INITIAL: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r#"^[“‘"«‹']*\p{L}\p{M}*"#).unwrap());
     let end = INITIAL.find(&paragraph.text)?.end();
@@ -1170,9 +1104,9 @@ fn drop_cap_initial(paragraph: &ely_documents::Inline) -> Option<usize> {
             range.start < end
                 && matches!(
                     style,
-                    ely_documents::Style::Code
-                        | ely_documents::Style::Math
-                        | ely_documents::Style::Footnote
+                    stwdiu_ui::markdown::Style::Code
+                        | stwdiu_ui::markdown::Style::Math
+                        | stwdiu_ui::markdown::Style::Footnote
                 )
         }))
     .then_some(end)
@@ -1181,7 +1115,7 @@ fn drop_cap_initial(paragraph: &ely_documents::Inline) -> Option<usize> {
 #[test]
 fn drop_caps_keep_the_full_unicode_initial_and_skip_linked_openings() {
     let lead = "“E\u{301}";
-    let mut paragraph = ely_documents::Inline {
+    let mut paragraph = stwdiu_ui::markdown::Inline {
         text: format!("{lead}lan” and more"),
         ..Default::default()
     };
@@ -1208,7 +1142,7 @@ fn markdown_fragment_scrolls_to_an_explicit_heading_id(cx: &mut gpui::TestAppCon
             ),
         )
         .unwrap();
-    cx.update(ely_core::init_for_tests);
+    cx.update(stwdiu_ui::init_for_tests);
     let handle = cx.open_window(gpui::size(px(900.), px(600.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1244,7 +1178,7 @@ fn clicking_markdown_tasks_toggles_the_source_without_moving_the_caret(
     let page = vault.create(crate::vault::Kind::Text, "Tasks").unwrap();
     let source = "- [ ] Parent\n  - [X] Child\n\nAfter";
     vault.save(&page, source.into()).unwrap();
-    cx.update(ely_core::init_for_tests);
+    cx.update(stwdiu_ui::init_for_tests);
     let handle = cx.open_window(gpui::size(px(1040.), px(720.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1337,7 +1271,7 @@ End of the note."
         )
         .unwrap();
     let source = vault.editor_text(&page, &vault.entries[&page].text);
-    cx.update(ely_core::init_for_tests);
+    cx.update(stwdiu_ui::init_for_tests);
     let handle = cx.open_window(gpui::size(px(1040.), px(900.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1393,7 +1327,7 @@ fn rendered_formulas_match_the_writing_font_height(cx: &mut gpui::TestAppContext
             "Inline $\\rule{1em}{2em}$ math.\n\n$$\n\\rule{1em}{2em}\n$$\n\nEnd.".into(),
         )
         .unwrap();
-    cx.update(ely_core::init_for_tests);
+    cx.update(stwdiu_ui::init_for_tests);
     let handle = cx.open_window(gpui::size(px(1040.), px(720.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1450,7 +1384,7 @@ fn markdown_pastes_clipboard_images_as_rendered_vault_attachments(cx: &mut gpui:
     let config = tempfile::tempdir().unwrap();
     let mut vault = crate::vault::Vault::open(directory.path()).unwrap();
     let page = vault.create(crate::vault::Kind::Text, "Images").unwrap();
-    cx.update(ely_core::init_for_tests);
+    cx.update(stwdiu_ui::init_for_tests);
     let handle = cx.open_window(gpui::size(px(1040.), px(720.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),

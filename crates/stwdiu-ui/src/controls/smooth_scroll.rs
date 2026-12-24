@@ -25,10 +25,10 @@ struct WheelScroll {
 }
 
 #[derive(Default)]
-pub(super) struct SmoothScroll(Rc<RefCell<WheelScroll>>);
+pub struct SmoothScroll(Rc<RefCell<WheelScroll>>);
 
 impl SmoothScroll {
-    pub(super) fn capture_wheel(&self, scroll: &ScrollHandle) -> impl IntoElement + use<> {
+    pub fn capture_wheel(&self, scroll: &ScrollHandle) -> impl IntoElement + use<> {
         let scroll = scroll.clone();
         let state = self.0.clone();
         canvas(

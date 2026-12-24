@@ -1,10 +1,18 @@
+use stwdiu_ui::search::match_rank;
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::controls::IconButton;
+use stwdiu_ui::overlays::Tooltip;
+use stwdiu_ui::controls::Field;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use std::path::PathBuf;
 
-use ely_core::{
-    layout::Scrollbar,
-    primitives::{FocusScope, IconName},
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::Scrollbar;
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::primitives::FocusScope;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     App, ClickEvent, Context, Div, DragMoveEvent, FontWeight, IntoElement, Keystroke, MouseButton,
     Role, Window, canvas, div, prelude::*, px,
@@ -16,12 +24,9 @@ use super::{
     home::format_count,
     mobile::drag::{TouchDragItem, TouchDropTarget},
     outline_view::DragLabel,
-    search::match_rank,
-    tooltip::{IconButton, Tooltip},
-    view::{Field, button, column, icon, icon_button, row, small_label},
+    view::{button, icon_button},
 };
 use crate::{
-    config::corner_radius,
     outline::Outline,
     vault::{Chapter, word_count},
 };

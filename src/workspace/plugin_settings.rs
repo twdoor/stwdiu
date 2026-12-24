@@ -1,12 +1,17 @@
+use stwdiu_ui::icons::resolve_icon;
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::controls::IconButton;
+use stwdiu_ui::controls::Field;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::panel_message;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use std::collections::BTreeMap;
 
-use ely_core::{
-    buttons::{Button, ButtonVariant},
-    forms::{InputEvent, Switch, TextInput},
-    layout::Scrollbar,
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{Button, ButtonVariant, InputEvent, Scrollbar, Switch, TextInput};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     Axis, ClickEvent, Context, Div, Entity, FontWeight, ListAlignment, ListOffset, ListState, Role,
     Subscription, Window, div, list, prelude::*, px,
@@ -16,15 +21,12 @@ use super::{
     Workspace,
     context_menu::Action,
     settings::Tab,
-    tooltip::IconButton,
-    view::{Field, column, icon, panel_message, row, small_label},
 };
 use crate::{
-    config::{self, corner_radius},
+    config,
     plugins::{
         Plugin, PluginSource, SettingKind, SettingValue, ViewPlacement,
         catalog::{self, CatalogPlugin},
-        ui::resolve_icon,
     },
 };
 
@@ -811,8 +813,8 @@ impl Workspace {
                             .unwrap_or(&schema.default)
                             .display_string();
                         let input = cx.new(|cx| {
-                            let mut input = TextInput::new(window, cx).label(schema.label.clone());
-                            input.set_text(&value, cx);
+                            let mut input = TextInput::new(window, cx).label(schema.label.clone(), cx);
+                            input.set_text(&value, window, cx);
                             input
                         });
                         browser.inputs.insert(schema.key.clone(), input.clone());
@@ -1058,7 +1060,7 @@ impl Workspace {
                     })
                     .child(
                         Button::new(format!("plugin-uninstall-{id}"), "Uninstall")
-                            .icon(IconName::Trash2)
+                            .icon(IconName::Trash)
                             .size(ControlSize::Sm)
                             .variant(ButtonVariant::Ghost)
                             .disabled(self.plugin_installing.is_some())
@@ -1252,7 +1254,7 @@ pub(super) fn sample_catalog() -> catalog::PluginCatalog {
 #[gpui::test]
 fn plugin_browser_merges_and_filters_one_hundred_plugins(cx: &mut gpui::TestAppContext) {
     use gpui::{VisualTestContext, size};
-    cx.update(ely_core::init_for_tests);
+    cx.update(stwdiu_ui::init_for_tests);
     let config = tempfile::tempdir().unwrap();
     let vault = tempfile::tempdir().unwrap();
     for (root, id) in [
@@ -1357,9 +1359,9 @@ default = "Hello"
     click(&mut app, "plugins-installed");
     assert!(app.debug_bounds("plugin-empty").is_some());
     handle
-        .update(cx, |view, _, cx| {
+        .update(cx, |view, window, cx| {
             view.form_input
-                .update(cx, |input, cx| input.set_text("", cx));
+                .update(cx, |input, cx| input.set_text("", window, cx));
         })
         .unwrap();
     app.run_until_parked();

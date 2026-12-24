@@ -1,10 +1,14 @@
+use crate::workspace::file_query;
+use stwdiu_ui::search::match_rank;
+use stwdiu_ui::controls::Field;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use std::path::PathBuf;
 
-use ely_core::{
-    forms::{InputEvent, TextInput},
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{InputEvent, TextInput};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AppContext, Context, Div, Entity, Keystroke, ScrollHandle, Subscription, Window, div,
     prelude::*, px,
@@ -12,10 +16,10 @@ use gpui::{
 
 use super::{
     Form, Workspace,
-    search::{file_query, match_rank},
-    view::{Field, button, column, kind_icon, row, small_label},
+    view::{button, kind_icon},
 };
-use crate::{config::corner_radius, vault::Vault};
+use crate::vault::Vault;
+use stwdiu_ui::theme::corner_radius;
 
 pub(super) struct SplitPicker {
     pub input: Entity<TextInput>,
@@ -27,7 +31,7 @@ pub(super) struct SplitPicker {
 impl Workspace {
     pub(super) fn start_split_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("Find a document by title or path"));
+            cx.new(|cx| TextInput::new(window, cx).placeholder("Find a document by title or path", window, cx));
         let subscription = cx.subscribe(&input, |view, input, event, cx| {
             if *event == InputEvent::Changed {
                 for pane in &mut view.panes {

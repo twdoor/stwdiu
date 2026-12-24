@@ -1,35 +1,36 @@
 use std::time::{Duration, Instant};
 
-use ely_core::theme::ActiveTheme;
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ContentMask, Div, Element, ElementId, GlobalElementId,
     HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseDownEvent, Pixels, Point,
-    Rems, ScrollHandle, Styled, Window, anchored, canvas, div, fill, linear_color_stop,
-    linear_gradient, point, prelude::*, px, size,
+    ScrollHandle, Styled, Window, anchored, canvas, div, fill, linear_color_stop, linear_gradient,
+    point, prelude::*, px, size,
 };
 
-use crate::config::corner_radius;
+use crate::layout::column;
+use crate::theme::ActiveTheme;
+pub use crate::theme::page_radius;
 
 const ENTER: Duration = Duration::from_millis(140);
 const EXIT: Duration = Duration::from_millis(105);
 
-pub(super) fn progress(start: Instant, now: Instant) -> f32 {
+pub fn progress(start: Instant, now: Instant) -> f32 {
     (now.saturating_duration_since(start).as_secs_f32() / ENTER.as_secs_f32()).min(1.)
 }
 
-pub(super) fn exit_fraction(start: Instant, now: Instant) -> f32 {
+pub fn exit_fraction(start: Instant, now: Instant) -> f32 {
     let t = (now.saturating_duration_since(start).as_secs_f32() / EXIT.as_secs_f32()).min(1.);
     t * t * (3. - 2. * t)
 }
 
-pub(super) fn ease(t: f32) -> f32 {
+pub fn ease(t: f32) -> f32 {
     // Respond to the first frame of input, then settle without overshooting.
     1. - (1. - t).powi(3)
 }
 
 /// Retarget from the current frame when a gesture reverses in flight.
 #[derive(Default)]
-pub(super) struct Reveal {
+pub struct Reveal {
     pub open: bool,
     transition: Option<(Instant, f32)>,
 }
@@ -72,13 +73,13 @@ impl Reveal {
     }
 }
 
-pub(super) fn content_opacity(amount: f32) -> f32 {
+pub fn content_opacity(amount: f32) -> f32 {
     // Let the paper open before lettering comes into focus.
     ((amount - 0.32) / 0.68).clamp(0., 1.)
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub(super) enum PanelOrigin {
+pub enum PanelOrigin {
     Left,
     #[default]
     Right,
@@ -114,13 +115,41 @@ impl PanelOrigin {
     }
 }
 
-pub(super) fn page_radius(cx: &App) -> Rems {
-    corner_radius(cx) * 2.
+pub fn toolbar_panel(cx: &App) -> Div {
+    column().relative().min_h_0().px(page_radius(cx)).pb_2()
+}
+
+pub fn paper(cx: &App) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(page_radius(cx))
+        .bg(cx.theme().colors.sunken)
+        .shadow(paper_shadows(cx).into())
+}
+
+pub fn pane_surface(background: Div, content: impl IntoElement, dim: f32, cx: &App) -> Div {
+    column()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .child(background)
+        .child(content)
+        .when(dim > 0., |page| {
+            page.child(
+                div().absolute().inset_0().rounded(page_radius(cx)).bg(cx
+                    .theme()
+                    .colors
+                    .sunken
+                    .opacity(0.65 * dim)),
+            )
+        })
 }
 
 // Paint only where more content follows, using the final scroll position for this frame.
 // In the editor the top edge follows the toolbar without shifting the text.
-pub(super) fn scroll_edges(
+pub fn scroll_edges(
     scroll: &ScrollHandle,
     paper: Hsla,
     top_inset: Pixels,
@@ -155,7 +184,7 @@ pub(super) fn scroll_edges(
     .inset_0()
 }
 
-pub(super) fn side_panel(cx: &App) -> Div {
+pub fn side_panel(cx: &App) -> Div {
     div()
         .relative()
         .flex()
@@ -167,7 +196,7 @@ pub(super) fn side_panel(cx: &App) -> Div {
 
 /// A cutout owns its background and reveals its contents without resizing the child.
 /// An existing hover or toolbar transition can also drive it in reverse.
-pub(super) struct Cutout {
+pub struct Cutout {
     origin: PanelOrigin,
     id: Option<ElementId>,
     amount: f32,
@@ -258,14 +287,6 @@ impl Cutout {
             shared_gutter: false,
             content: content.into_any_element(),
         }
-    }
-}
-
-impl IntoElement for Cutout {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 
@@ -366,7 +387,7 @@ impl Element for Cutout {
 }
 
 // A page casts the same shadow onto the desk and into the holes in the sheet.
-pub(super) fn paper_shadows(cx: &App) -> [BoxShadow; 2] {
+pub fn paper_shadows(cx: &App) -> [BoxShadow; 2] {
     let strength = if cx.theme().is_dark() { 1. } else { 0.46 };
     [
         BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.40 * strength)).blur_radius(px(5.5)),

@@ -1,11 +1,11 @@
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
 use std::{cell::RefCell, rc::Rc};
 
-use ely_core::{
-    forms::{InputEvent, TextInput},
-    layout::Scrollbar,
-    primitives::IconName,
-    theme::{ActiveTheme, Elevation},
-};
+use stwdiu_ui::controls::{InputEvent, Scrollbar, TextInput};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, Elevation};
 use gpui::{
     AnyElement, App, Axis, Bounds, Context, DispatchPhase, Div, Entity, FontWeight, LongPressEvent,
     MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString,
@@ -16,12 +16,12 @@ use serde_json::json;
 use super::{
     Workspace,
     plugin_links::{LinkMode, PluginLinks},
-    view::{column, icon, icon_button, row},
+    view::icon_button,
 };
 use crate::{
-    config::corner_radius,
-    plugins::ui::{KanbanCardSpec, KanbanColumnSpec, UiNode, UiTone},
+    plugins::ui::{KanbanCardSpec, KanbanColumnSpec, StwdiuNode, UiTone},
 };
+use stwdiu_ui::theme::corner_radius;
 
 struct Board {
     links: PluginLinks,
@@ -588,7 +588,7 @@ impl Workspace {
                 r.child(icon_button(
                     edit.board.key("remove"),
                     "Delete empty list",
-                    IconName::Trash2,
+                    IconName::Trash,
                     cx,
                     move |view, window, cx| view.submit_kanban_edit(slot, true, window, cx),
                 ))
@@ -948,10 +948,10 @@ impl Workspace {
         slot: usize,
         plugin: &str,
         prefix: &str,
-        node: &UiNode,
+        node: &StwdiuNode,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let UiNode::Kanban {
+        let StwdiuNode::Kanban {
             id,
             columns,
             on_change,
@@ -1132,7 +1132,7 @@ impl Workspace {
                             .items_center()
                             .justify_center()
                             .child(icon(
-                                IconName::Trash2,
+                                IconName::Trash,
                                 if hot { colors.surface } else { colors.danger },
                             )),
                     )

@@ -1,20 +1,22 @@
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::icons::resolve_icon;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use ely_core::{
-    buttons::{Button, ButtonVariant},
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
-use ely_documents::{Inline, MarkdownBlock, Style};
+use stwdiu_ui::controls::{Button, ButtonVariant};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use stwdiu_ui::markdown::{Inline, MarkdownBlock, Style};
 use gpui::{
     AnyElement, App, Context, ElementId, FontWeight, IntoElement, MouseButton, ParentElement,
     SharedString, Styled, Window, div, prelude::*, px, relative,
 };
 
 use crate::{
-    config::corner_radius,
-    plugins::ui::resolve_icon,
     templates::{SectionLayout, SectionStyle, SectionTone, TemplateField, TemplateFieldKind},
 };
 
@@ -22,8 +24,6 @@ use super::{
     Form, Workspace,
     markdown_view::READING_TEXT_SIZE,
     references::{self, InlineRole, ReferenceHandlers},
-    responsive,
-    view::{column, icon, row, small_label},
 };
 
 #[derive(Default)]
@@ -516,7 +516,7 @@ pub(super) fn field_grid(
         );
     }
     Some(
-        responsive::grid(
+        stwdiu_ui::layout::grid(
             SharedString::from(format!("{id}/grid")),
             u16::from(columns.clamp(1, 4)),
             px(164.),
@@ -824,7 +824,7 @@ impl Workspace {
         {
             editor.input.update(cx, |input, cx| {
                 input.select(line_start..line_end, cx);
-                input.insert(&replacement, cx);
+                input.insert_deferred(&replacement, cx);
             });
             return true;
         }

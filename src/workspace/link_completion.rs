@@ -1,10 +1,13 @@
+use stwdiu_ui::layout::preview_card;
+use stwdiu_ui::layout::row;
 use std::{
     cell::Cell,
     ops::Range,
     path::{Path, PathBuf},
 };
 
-use ely_core::{forms::TextInput, theme::ActiveTheme};
+use stwdiu_ui::controls::TextInput;
+use stwdiu_ui::theme::ActiveTheme;
 use gpui::{
     Anchor, AnyElement, App, Context, Entity, Keystroke, Pixels, Point, ScrollHandle, WeakEntity,
     Window, anchored, point, prelude::*, px,
@@ -14,7 +17,6 @@ use pulldown_cmark::{Event, Tag};
 use super::{
     Form, Workspace,
     plugin_links::PluginLinks,
-    view::{preview_card, row},
     visual_text::VisualText,
 };
 
@@ -229,7 +231,7 @@ impl Workspace {
         true
     }
 
-    fn complete_link(&mut self, to: &Path, window: &Window, cx: &mut Context<Self>) {
+    fn complete_link(&mut self, to: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.focused_link_editor(window, cx) else {
             return;
         };
@@ -247,7 +249,7 @@ impl Workspace {
         match replacement {
             Ok(link) => input.update(cx, |input, cx| {
                 input.select(span, cx);
-                input.insert(&link, cx);
+                input.insert(&link, window, cx);
             }),
             Err(error) => self.set_status(error, cx),
         }
@@ -273,7 +275,7 @@ impl Workspace {
         let position = editor
             .visual
             .and_then(|visual| visual.caret(draft.span.start))
-            .or_else(|| field.caret_bounds())?;
+            .or_else(|| field.caret_bounds(cx))?;
         let vault = self.vault.as_ref()?;
         let colors = &cx.theme().colors;
         let card =
@@ -343,7 +345,7 @@ impl Workspace {
                 anchored()
                     .anchor(anchor)
                     .position(point(x, y))
-                    .child(super::edge_surface::Cutout::floating(
+                    .child(stwdiu_ui::surfaces::Cutout::floating(
                         "link-completion-cutout",
                         card,
                     ))
@@ -351,7 +353,7 @@ impl Workspace {
             );
         }
         Some(
-            super::edge_surface::Cutout::anchored(
+            stwdiu_ui::surfaces::Cutout::anchored(
                 window,
                 "link-completion-cutout",
                 point(position.left(), position.bottom() + px(4.)),

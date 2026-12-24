@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
 };
 
-use ely_core::forms::{InputEvent, TextInput, Undo};
+use stwdiu_ui::controls::{InputEvent, TextInput, Undo};
 use gpui::{App, AppContext, Context, Entity, KeyDownEvent, Keystroke, Subscription, Window};
 
 use super::activity::writing_words;
@@ -136,7 +136,7 @@ impl Editor {
                 let position = input.cursor().saturating_sub(text_title_end(input.text()))
                     + text_title_end(&text);
                 let caret = text.floor_char_boundary(position.min(text.len()));
-                input.set_text(text, cx);
+                input.set_text_deferred(text, cx);
                 input.select(caret..caret, cx);
             });
             self.pairs.get_mut().ignore_edit(self.input.read(cx));
@@ -424,29 +424,35 @@ impl Workspace {
             );
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
-                .multi_line(4, usize::MAX)
-                .label(if wiki {
-                    "Wiki entry editor"
-                } else {
-                    "Markdown editor"
-                })
-                .placeholder("Start writing…")
-                .highlighter(if view.live() {
-                    ely_documents::markdown_highlights
-                } else {
-                    super::live::raw_markdown_highlights
-                });
-            input.set_text(text, cx);
+                .multi_line(4, usize::MAX, window, cx)
+                .label(
+                    if wiki {
+                        "Wiki entry editor"
+                    } else {
+                        "Markdown editor"
+                    },
+                    cx,
+                )
+                .placeholder("Start writing…", window, cx)
+                .highlighter(
+                    if view.live() {
+                        stwdiu_ui::markdown::markdown_highlights
+                    } else {
+                        super::live::raw_markdown_highlights
+                    },
+                    cx,
+                );
+            input.set_text(text, window, cx);
             input.select(caret..caret, cx);
             input
         });
-        let subscription = cx.subscribe(&input, move |view, input, event, cx| {
+        let subscription = cx.subscribe_in(&input, window, move |view, input, event, window, cx| {
             let Some((slot, event_path)) =
                 view.panes.iter().enumerate().find_map(|(slot, pane)| {
                     let path = pane
                         .editors
                         .iter()
-                        .find_map(|(path, editor)| (editor.input == input).then(|| path.clone()))?;
+                        .find_map(|(path, editor)| (editor.input == *input).then(|| path.clone()))?;
                     Some((slot, path))
                 })
             else {
@@ -466,7 +472,7 @@ impl Workspace {
                         editor.pairs.get_mut().changed(field);
                     }
                     if smart_typography {
-                        editor.pairs.get_mut().after_change(&input, true, cx);
+                        editor.pairs.get_mut().after_change(input, true, window, cx);
                     } else {
                         editor.pairs.get_mut().ignore_edit(input.read(cx));
                     }
@@ -595,6 +601,7 @@ impl Workspace {
                     &editor.input,
                     self.appearance.layout.auto_pairs,
                     self.appearance.layout.smart_typography,
+                    window,
                     cx,
                 )
             {
@@ -1241,7 +1248,7 @@ impl Workspace {
         };
         match progress {
             None | Some(EnterSequence { stage: 2, .. }) => {
-                input.update(cx, |input, cx| input.insert(PARAGRAPH_BREAK, cx));
+                input.update(cx, |input, cx| input.insert(PARAGRAPH_BREAK, window, cx));
                 self.panes[slot].enter = Some(EnterSequence {
                     stage: 1,
                     start: selection.start,
@@ -1254,7 +1261,7 @@ impl Workspace {
                     .focus()
                     .clone()
                     .dispatch_action(&Undo, window, cx);
-                input.update(cx, |input, cx| input.insert(PAGE_BREAK, cx));
+                input.update(cx, |input, cx| input.insert(PAGE_BREAK, window, cx));
                 self.panes[slot].enter = Some(EnterSequence {
                     stage: 2,
                     start: sequence.start,

@@ -111,7 +111,7 @@ impl Workspace {
                 },
                 move |view, markup, window, cx| {
                     view.phone_mut().links_open = false;
-                    Self::insert_image_link(&input, &markup, cx);
+                    Self::insert_image_link(&input, &markup, window, cx);
                     view.focus_pane(0, window, cx);
                 },
             );

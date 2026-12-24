@@ -1,7 +1,7 @@
 use std::ops::Range;
 
-use ely_core::forms::TextInput;
-use gpui::{App, Entity, Keystroke};
+use stwdiu_ui::controls::TextInput;
+use gpui::{App, Entity, Keystroke, Window};
 
 #[derive(Default)]
 pub(super) struct Pairs {
@@ -75,6 +75,7 @@ impl Pairs {
         &mut self,
         input: &Entity<TextInput>,
         smart_typography: bool,
+        window: &mut Window,
         cx: &mut App,
     ) {
         let field = input.read(cx);
@@ -128,7 +129,7 @@ impl Pairs {
             };
             if let Some((range, text)) = replacement {
                 let end = range.start + text.len();
-                self.replace(input, range, text, end..end, cx);
+                self.replace(input, range, text, end..end, window, cx);
             }
             return;
         }
@@ -137,7 +138,7 @@ impl Pairs {
         let converted = convert_smart_slice(source, prev.start, at);
         if converted != inserted {
             let end = prev.start + converted.len();
-            self.replace(input, prev.start..at, &converted, end..end, cx);
+            self.replace(input, prev.start..at, &converted, end..end, window, cx);
         }
     }
 
@@ -147,6 +148,7 @@ impl Pairs {
         input: &Entity<TextInput>,
         auto_pairs: bool,
         smart_typography: bool,
+        window: &mut Window,
         cx: &mut App,
     ) -> bool {
         if !auto_pairs && !smart_typography {
@@ -175,7 +177,7 @@ impl Pairs {
                     && source[pair.open..at].contains('\n')
             })
         {
-            self.replace(input, selection, "\n", at + 1..at + 1, cx);
+            self.replace(input, selection, "\n", at + 1..at + 1, window, cx);
             return true;
         }
 
@@ -196,6 +198,7 @@ impl Pairs {
                         pair.open..at + close_len,
                         "",
                         pair.open..pair.open,
+                        window,
                         cx,
                     );
                     return true;
@@ -204,13 +207,13 @@ impl Pairs {
                     && let Some((indent, count)) = line_pair(source, pair)
                 {
                     if matches!(pair.opener, '*' | '_') {
-                        self.replace(input, at..at + count, "", at..at, cx);
+                        self.replace(input, at..at + count, "", at..at, window, cx);
                         return false;
                     }
                     let line = format!("\n{indent}");
                     let body = at + line.len();
                     self.pending[index].multiline = true;
-                    self.replace(input, at..at, &line.repeat(2), body..body, cx);
+                    self.replace(input, at..at, &line.repeat(2), body..body, window, cx);
                     return true;
                 }
             }
@@ -224,7 +227,7 @@ impl Pairs {
                     .trim_matches([' ', '\t', '>'])
                     .is_empty()
             {
-                self.replace(input, at..at + close_len, " ", at + 1..at + 1, cx);
+                self.replace(input, at..at + close_len, " ", at + 1..at + 1, window, cx);
                 return true;
             }
             if typed.is_some_and(|ch| ch == pair.closer || ch == pair.typed_closer)
@@ -248,13 +251,13 @@ impl Pairs {
             if typed_char == '-' && selection.is_empty() && should_em_dash(source, at) {
                 let start = at - 1;
                 let end = start + '—'.len_utf8();
-                self.replace(input, start..at, "—", end..end, cx);
+                self.replace(input, start..at, "—", end..end, window, cx);
                 return true;
             }
             if typed_char == '.' && selection.is_empty() && source[..at].ends_with("..") {
                 let start = at - 2;
                 let end = start + '…'.len_utf8();
-                self.replace(input, start..at, "…", end..end, cx);
+                self.replace(input, start..at, "…", end..end, window, cx);
                 return true;
             }
             if matches!(typed_char, '"' | '\'') {
@@ -268,7 +271,7 @@ impl Pairs {
                         || (can_open(source, at, typed_char, pending.is_some())
                             && is_opening_quote(source, at)))
                 {
-                    self.insert_pair(input, selection, open_q, close_q, typed_char, cx);
+                    self.insert_pair(input, selection, open_q, close_q, typed_char, window, cx);
                     return true;
                 }
                 let ch = if selection.is_empty() && is_opening_quote(source, at) {
@@ -279,7 +282,7 @@ impl Pairs {
                 let mut buf = [0u8; 4];
                 let s = ch.encode_utf8(&mut buf);
                 let end = at + s.len();
-                self.replace(input, selection, s, end..end, cx);
+                self.replace(input, selection, s, end..end, window, cx);
                 return true;
             }
         }
@@ -301,10 +304,11 @@ impl Pairs {
             return false;
         }
 
-        self.insert_pair(input, selection, typed_char, closer, closer, cx);
+        self.insert_pair(input, selection, typed_char, closer, closer, window, cx);
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn insert_pair(
         &mut self,
         input: &Entity<TextInput>,
@@ -312,6 +316,7 @@ impl Pairs {
         opener: char,
         closer: char,
         typed_closer: char,
+        window: &mut Window,
         cx: &mut App,
     ) {
         let at = selection.start;
@@ -322,11 +327,25 @@ impl Pairs {
             // TextInput normalizes inserted line endings. Insert just the delimiters
             // around existing CRLF text so the selected content stays intact.
             let end = selection.end;
-            self.replace(input, end..end, &closer.to_string(), end..end, cx);
-            self.replace(input, at..at, &opener.to_string(), at + open_len..close, cx);
+            self.replace(input, end..end, &closer.to_string(), end..end, window, cx);
+            self.replace(
+                input,
+                at..at,
+                &opener.to_string(),
+                at + open_len..close,
+                window,
+                cx,
+            );
         } else {
             let replacement = format!("{opener}{selected}{closer}");
-            self.replace(input, selection, &replacement, at + open_len..close, cx);
+            self.replace(
+                input,
+                selection,
+                &replacement,
+                at + open_len..close,
+                window,
+                cx,
+            );
         }
         self.pending.push(Pair {
             open: at,
@@ -345,11 +364,12 @@ impl Pairs {
         replaced: Range<usize>,
         text: &str,
         selection: Range<usize>,
+        window: &mut Window,
         cx: &mut App,
     ) {
         input.update(cx, |input, cx| {
             input.select(replaced.clone(), cx);
-            input.insert(text, cx);
+            input.insert(text, window, cx);
             input.select(selection, cx);
         });
         self.shift(replaced, text.len());

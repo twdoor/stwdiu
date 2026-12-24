@@ -1,4 +1,11 @@
-use ely_core::{layout::ScrollArea, primitives::IconName, theme::ActiveTheme};
+use stwdiu_ui::surfaces::{Reveal, scroll_edges};
+use stwdiu_ui::overlays::Tooltip;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::controls::ScrollArea;
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::ActiveTheme;
 use gpui::{
     ClickEvent, Context, Div, FontWeight, MouseButton, ScrollHandle, SharedString, Window, div,
     prelude::*, px,
@@ -6,12 +13,11 @@ use gpui::{
 
 use super::{
     Form, Page, Workspace,
-    edge_surface::{Reveal, scroll_edges},
     home::{Catalog, Collection, CollectionId},
-    tooltip::Tooltip,
-    view::{column, display_name, icon, icon_button, kind_icon, row},
+    view::{display_name, icon_button, kind_icon},
 };
-use crate::{config::corner_radius, vault::Vault};
+use crate::vault::Vault;
+use stwdiu_ui::theme::corner_radius;
 
 #[derive(Default)]
 pub(super) struct Sidebar {
@@ -367,7 +373,7 @@ impl Workspace {
                 view_id: view_def.id.clone(),
             };
             let selected = active == &page || active_doc_view == Some(view_def.full_id.as_str());
-            let glyph = crate::plugins::ui::resolve_icon(view_def.icon.as_deref(), IconName::Puzzle);
+            let glyph = stwdiu_ui::icons::resolve_icon(view_def.icon.as_deref(), IconName::Puzzle);
             let selector = format!("project-plugin-view/{}", view_def.full_id);
             let full_id = view_def.full_id.clone();
             let tip = if view_def.description.is_empty() {

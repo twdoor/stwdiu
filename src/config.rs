@@ -9,18 +9,13 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use chrono::{Days, NaiveDate};
-use ely_core::theme::{ActiveTheme, Mode, Palette, Radius, Theme};
-use gpui::{App, Hsla, Rems, rgb};
+use stwdiu_ui::theme::{ActiveTheme, Mode, Palette, Theme};
+use gpui::{App, Hsla, rgb};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 const DEFAULT: &str = include_str!("../config/config.toml");
-const ELY_MEDIUM_RADIUS_PX: f32 = 6.0;
 pub const MAX_CORNER_RADIUS: f32 = 12.0;
-
-pub fn corner_radius(cx: &App) -> Rems {
-    cx.theme().radius(Radius::Md)
-}
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Appearance {
@@ -366,14 +361,15 @@ impl Appearance {
     pub fn apply(&self, previous: Option<&Self>, cx: &mut App) {
         cx.set_reduce_motion(self.layout.reduce_motion);
         let (mode, mut palette) = match self.mode {
-            ColorMode::Light => (Mode::Light, Palette::light(false)),
-            ColorMode::Dark => (Mode::Dark, Palette::dark(false)),
+            ColorMode::Light => (Mode::Light, Palette::light()),
+            ColorMode::Dark => (Mode::Dark, Palette::dark()),
         };
         let colors = &self.colors;
         palette.bg = colors.background.into();
         palette.surface = colors.surface.into();
         palette.overlay = palette.surface;
         palette.sunken = colors.sidebar.into();
+        palette.sidebar = colors.sidebar.into();
         palette.fg = colors.text_primary.into();
         palette.tooltip_bg = palette.overlay;
         palette.tooltip_fg = palette.fg;
@@ -381,9 +377,11 @@ impl Appearance {
         palette.fg_subtle = palette.fg_muted;
         palette.accent = colors.accent_primary.into();
         palette.accent_hover = palette.accent;
+        palette.accent_active = palette.accent;
         palette.link = palette.accent;
         palette.focus = palette.accent;
         palette.selection = palette.accent.opacity(0.22);
+        palette.text_selection = palette.accent.opacity(0.25);
         palette.hover = palette.accent.opacity(0.09);
         palette.active = palette.accent.opacity(0.15);
         palette.on_accent = colors.accent_text.into();
@@ -402,10 +400,10 @@ impl Appearance {
         }
         Theme::update(cx, |theme| {
             theme.colors = palette;
-            theme.radius_scale = self.layout.corner_radius / ELY_MEDIUM_RADIUS_PX;
+            theme.radius_px = self.layout.corner_radius;
             theme.font_family = font_family;
             // Keep the text editor's caret steady even when panel motion is enabled.
-            theme.reduced_motion = true;
+            theme.steady_caret = true;
         });
     }
 }

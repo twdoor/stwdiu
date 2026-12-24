@@ -1,12 +1,16 @@
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::controls::IconButton;
+use stwdiu_ui::overlays::Tooltip;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
-use ely_core::{
-    buttons::ButtonVariant,
-    layout::ScrollArea,
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{ButtonVariant, ScrollArea};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, Div, FontWeight, IntoElement, MouseButton,
     Render, SharedString, Window, div, prelude::*, px, rgb,
@@ -16,10 +20,9 @@ use super::{
     Form, Workspace, context_menu,
     cover::{BOOK_HEIGHT, BOOK_WIDTH, Book, Cover},
     home::home_title,
-    tooltip::{IconButton, Tooltip},
-    view::{button, column, display_name, icon, row, small_label},
+    view::{button, display_name},
 };
-use crate::config::{Shelf, corner_radius};
+use crate::config::Shelf;
 
 const COVER_COLORS: [(&str, u32); 6] = [
     ("Rose", 0xc36a78),

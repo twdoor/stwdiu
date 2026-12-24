@@ -6,7 +6,6 @@ mod cover;
 mod creation;
 mod documents;
 mod drop_cap;
-mod edge_surface;
 mod editor;
 mod export_view;
 mod files;
@@ -32,16 +31,12 @@ mod plugin_settings;
 mod plugin_ui;
 mod plugin_whiteboard;
 mod references;
-mod responsive;
-mod search;
 mod settings;
 mod settings_picker;
 mod shortcuts;
 mod sidebar;
-mod smooth_scroll;
 mod split_picker;
 mod template_view;
-mod tooltip;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod update_settings;
 mod view;
@@ -63,7 +58,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
-use ely_core::forms::{InputEvent, TextInput};
+use stwdiu_ui::controls::{InputEvent, TextInput};
 use gpui::{
     AppContext, Context, Entity, FocusHandle, KeyBinding, Keystroke, NoAction, PathPromptOptions,
     ScrollHandle, Subscription, Task, Window,
@@ -77,7 +72,12 @@ use crate::{
 };
 use creation::CreationFields;
 use editor::{ChapterHistory, Editor, EnterSequence};
-use search::SearchPanel;
+use stwdiu_ui::search::SearchPanel;
+
+// Match both pasted Windows paths and the forward slashes used in vault links.
+pub(super) fn file_query(input: &str) -> String {
+    crate::vault::portable_path(std::path::Path::new(input.trim())).to_lowercase()
+}
 
 const AUTOSAVE: Duration = Duration::from_millis(550);
 
@@ -255,14 +255,14 @@ struct Pane {
     enter: Option<EnterSequence>,
     chapter_history: ChapterHistory,
     manuscript_panel: manuscript_panel::ManuscriptPanel,
-    links_reveal: edge_surface::Reveal,
+    links_reveal: stwdiu_ui::surfaces::Reveal,
     panel: Option<documents::SidePanel>,
     last_right_panel: Option<documents::SidePanel>,
     doc_plugin_history: plugin_ui::DocPluginHistory,
     scroll: ScrollHandle,
     markdown_anchor: Option<(PathBuf, String)>,
     markdown: visual_text::DocumentCache,
-    smooth_scroll: smooth_scroll::SmoothScroll,
+    smooth_scroll: stwdiu_ui::controls::SmoothScroll,
     writing_padding: Rc<Cell<(gpui::Pixels, gpui::Pixels)>>,
     outline_closed: HashSet<usize>,
     wiki_closed: HashSet<PathBuf>,
@@ -414,7 +414,7 @@ pub struct Workspace {
     _theme_watch: Task<()>,
     _font_catalog: Task<()>,
     settings_picker: Option<settings_picker::SettingsPicker>,
-    font_choices: Vec<ely_core::forms::Choice>,
+    font_choices: Vec<stwdiu_ui::controls::Choice>,
     dictionaries: Vec<crate::spellcheck::DictionaryInfo>,
     spellchecker: Option<Rc<crate::spellcheck::Spellchecker>>,
     spellcheck_loaded_langs: Vec<String>,
@@ -533,13 +533,13 @@ impl Workspace {
         let search_panel = SearchPanel::new(cx.focus_handle());
         let form_input = cx.new(|cx| TextInput::new(window, cx));
         let wiki_search = std::array::from_fn(|_| {
-            cx.new(|cx| TextInput::new(window, cx).placeholder("Search wiki"))
+            cx.new(|cx| TextInput::new(window, cx).placeholder("Search wiki", window, cx))
         });
 
         cx.bind_keys([KeyBinding::new(
             "enter",
             NoAction,
-            Some("StwdiuManuscript > ElyInput"),
+            Some("StwdiuManuscript > Input"),
         )]);
         let weak_keys = cx.weak_entity();
         let owner = window.window_handle();
@@ -598,7 +598,7 @@ impl Workspace {
                 view.font_choices = names
                     .into_iter()
                     .filter(|name| !name.starts_with('.'))
-                    .map(|name| ely_core::forms::Choice::new(name.clone(), name))
+                    .map(|name| stwdiu_ui::controls::Choice::new(name.clone(), name))
                     .collect();
                 if matches!(view.form, Some((_, Form::Settings))) {
                     cx.notify();
@@ -1481,7 +1481,7 @@ impl Workspace {
         self.find_bar = None;
         self.panes = std::array::from_fn(|_| Pane::default());
         for input in &self.wiki_search {
-            input.update(cx, |input, cx| input.set_text("", cx));
+            input.update(cx, |input, cx| input.set_text("", window, cx));
         }
         self.close_form(window, cx);
     }
@@ -1720,7 +1720,7 @@ impl Workspace {
         }
         self.panes[0].picker = None;
         self.panes[1] = Pane::default();
-        self.wiki_search[1].update(cx, |input, cx| input.set_text("", cx));
+        self.wiki_search[1].update(cx, |input, cx| input.set_text("", window, cx));
         self.split = false;
         self.split_resize = None;
         self.form = None;
@@ -2261,12 +2261,12 @@ impl Workspace {
             _ => String::new(),
         };
         self.form_input = cx.new(|cx| {
-            let mut input = TextInput::new(window, cx).placeholder(placeholder);
+            let mut input = TextInput::new(window, cx).placeholder(placeholder, window, cx);
             if form.multiline() {
-                input = input.multi_line(2, usize::MAX);
+                input = input.multi_line(2, usize::MAX, window, cx);
             }
             let len = initial.len();
-            input.set_text(initial, cx);
+            input.set_text(initial, window, cx);
             input.select(
                 if matches!(
                     form,
@@ -2377,7 +2377,7 @@ impl Workspace {
         }
         if let Some((slot, form)) = self.form.take() {
             let started = cx.background_executor().now();
-            let from = edge_surface::ease(edge_surface::progress(self.form_opened_at, started));
+            let from = stwdiu_ui::surfaces::ease(stwdiu_ui::surfaces::progress(self.form_opened_at, started));
             self.closing_form = (self.mobile.is_none()
                 && chapters.is_none()
                 && form.can_retract()
@@ -2613,7 +2613,7 @@ impl Workspace {
         if self.form == Some((slot, Form::RenameDocument)) {
             self.pending_document = Some(path);
             self.form_input.update(cx, |input, cx| {
-                input.set_text(title, cx);
+                input.set_text(title, window, cx);
                 input.select(0..title.len(), cx);
             });
         }
@@ -2963,7 +2963,7 @@ impl Workspace {
         let Some(vault) = &self.vault else {
             return Vec::new();
         };
-        let query = search::file_query(query);
+        let query = file_query(query);
         let current = self.panes[slot].document();
         let editor = self.panes[slot].editor();
         let mut excluded = HashSet::new();
@@ -3014,9 +3014,9 @@ impl Workspace {
                 allowed && !vault.exported_copies.contains(*path) && !excluded.contains(*path)
             })
             .filter_map(|(path, entry)| {
-                let rank = search::match_rank(&entry.title, &query)
+                let rank = stwdiu_ui::search::match_rank(&entry.title, &query)
                     .into_iter()
-                    .chain(search::match_rank(
+                    .chain(stwdiu_ui::search::match_rank(
                         &crate::vault::portable_path(path),
                         &query,
                     ))
@@ -3073,7 +3073,7 @@ impl Workspace {
                 .link_with_selection(&editor.path, &path, label)
             {
                 Ok(link) => {
-                    input.update(cx, |input, cx| input.insert(&link, cx));
+                    input.update(cx, |input, cx| input.insert(&link, window, cx));
                     self.status = None;
                     self.close_form(window, cx);
                     if let Some(phone) = self.mobile.as_mut() {

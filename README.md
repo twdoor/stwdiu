@@ -65,7 +65,7 @@ The [full reference](REFERENCE.md) covers file formats, shortcuts, v2 Lua plugin
 
 ## Build from source
 
-Stwdiu uses Rust 1.95 or later, GPUI, and Ely.
+Stwdiu uses Rust 1.100 or later, GPUI, and `gpui-base` (via `stwdiu-ui`).
 
 **Android preview** — Open a vault with the system folder picker and resume writing from the overview. Edit manuscript chapters in place, work with linked outlines and wikis, import desktop templates, and keep a second document open. The [Android guide](android/README.md) covers shared history, storage, recovery and building an ARM64 phone APK.
 

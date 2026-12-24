@@ -23,14 +23,14 @@ fn android_main(app: AndroidApp) {
         return;
     };
     Application::with_platform(platform.into_rc())
-        .with_assets(ely_core::Assets)
+        .with_assets(stwdiu_ui::Assets)
         .run(move |cx| {
-            if let Err(error) = ely_core::init(cx) {
+            if let Err(error) = stwdiu_ui::init(cx) {
                 log::error!("Start Stwdiu: {error:#}");
                 cx.quit();
                 return;
             }
-            if let Err(error) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            let open = cx.open_window(WindowOptions::default(), move |window, cx| {
                 let mut seen = storage::hardware_keyboard_epoch();
                 let workspace = cx.new(|cx| {
                     stwdiu::Workspace::mobile(
@@ -54,9 +54,13 @@ fn android_main(app: AndroidApp) {
                 })
                 .detach();
                 workspace
-            }) {
-                log::error!("Open Stwdiu: {error:#}");
-                cx.quit();
-            }
+            });
+            cx.spawn(async move |cx| {
+                if let Err(error) = open.await {
+                    log::error!("Open Stwdiu: {error:#}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 }

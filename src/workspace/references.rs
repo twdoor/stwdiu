@@ -1,10 +1,8 @@
 use std::{ops::Range, rc::Rc, sync::Arc};
 
-use ely_core::{
-    forms::Checkbox,
-    theme::{ActiveTheme, Palette, TextSize},
-};
-use ely_documents::{Inline, Latex, MarkdownBlock, MarkdownRenderer, Style};
+use stwdiu_ui::controls::Checkbox;
+use stwdiu_ui::theme::{ActiveTheme, Palette, TextSize};
+use stwdiu_ui::markdown::{Inline, Latex, MarkdownBlock, MarkdownRenderer, Style};
 use gpui::prelude::*;
 use gpui::{
     AbsoluteLength, AnyElement, App, Bounds, ElementId, FontStyle, FontWeight, HighlightStyle,
@@ -63,10 +61,9 @@ pub(super) struct ReferenceHandlers {
     pub(super) active_caret: Option<usize>,
     pub(super) find: Option<FindHighlights>,
 }
-const REFERENCE_BLOCK: &str = "stwdiu-reference-block";
-
-pub(super) struct MarkdownLayout {
+    pub(super) struct MarkdownLayout {
     pub(super) size: TextSize,
+    pub(super) body_px: Option<Pixels>,
     pub(super) base: Option<Arc<std::path::Path>>,
     pub(super) image_radius: AbsoluteLength,
 }
@@ -77,16 +74,9 @@ struct Drawing {
     colors: Palette,
     body_size: Rems,
     rule: Pixels,
-    replacements: Vec<Replacement>,
-}
-
-enum Replacement {
-    Block(MarkdownBlock),
-    List {
-        start: Option<u64>,
-        depth: usize,
-        items: Vec<ListItem>,
-    },
+    math_scale: f32,
+    pointable: bool,
+    tasks: std::cell::RefCell<std::vec::IntoIter<usize>>,
 }
 
 struct ListItem {
@@ -95,7 +85,7 @@ struct ListItem {
     blocks: Vec<MarkdownBlock>,
 }
 
-/// Keep Ely's block layout and customize its heading, text and list drawing.
+/// Draw Markdown blocks directly through `MarkdownRenderer`'s paragraph, heading, list, and image hooks.
 pub(super) fn render_blocks(
     id: impl Into<ElementId>,
     mut blocks: Vec<MarkdownBlock>,
@@ -106,28 +96,22 @@ pub(super) fn render_blocks(
 ) -> MarkdownRenderer {
     let theme = cx.theme();
     let math_scale = math_font_scale(cx, &theme.font_family);
-    let mut replacements = Vec::new();
-    substitute(
-        &mut blocks,
-        &mut replacements,
-        handlers.point.is_some()
-            || handlers.visual.is_some()
-            || handlers.spellcheck.is_some()
-            || handlers.find.is_some(),
-        math_scale,
-        &mut tasks.into_iter(),
-        0,
-        false,
-    );
+    prepare_math_blocks(&mut blocks, math_scale);
+    let pointable = handlers.point.is_some()
+        || handlers.visual.is_some()
+        || handlers.spellcheck.is_some()
+        || handlers.find.is_some();
     Rc::new(Drawing {
         body_size: theme.text_size(layout.size),
         colors: theme.colors.clone(),
         rule: theme.underline_thickness(),
-        replacements,
+        math_scale,
+        pointable,
+        tasks: std::cell::RefCell::new(tasks.into_iter()),
         layout,
         handlers,
     })
-    .render(id.into(), Rc::from(blocks))
+    .render(id.into(), Rc::from(blocks), 0)
 }
 
 impl Drawing {
@@ -136,80 +120,114 @@ impl Drawing {
         let mut renderer = MarkdownRenderer::blocks(id, blocks)
             .text_size(self.layout.size)
             .on_link(move |url, window, cx| follow(url, window, cx));
+        if let Some(body_px) = self.layout.body_px {
+            renderer = renderer.body_px(body_px);
+        }
         if let Some(base) = &self.layout.base {
             renderer = renderer.base(base.clone());
         }
         renderer
     }
 
-    fn render(self: &Rc<Self>, id: ElementId, blocks: Rc<[MarkdownBlock]>) -> MarkdownRenderer {
-        let renderer = self.renderer(id, blocks);
-        if self.replacements.is_empty() {
-            return renderer;
-        }
-        let drawing = self.clone();
-        renderer.code(move |id, language, text| {
-            if language.as_deref() == Some(REFERENCE_BLOCK)
-                && let Some(replacement) = text
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|index| drawing.replacements.get(index))
-            {
-                return match replacement {
-                    Replacement::Block(MarkdownBlock::Paragraph(inline)) => {
-                        drawing.inline(id, inline, None)
-                    }
-                    Replacement::Block(MarkdownBlock::Heading(level, inline)) => {
-                        drawing.inline(id, inline, Some(*level))
-                    }
-                    Replacement::List {
-                        start,
-                        depth,
-                        items,
-                    } => drawing.list(id, *start, *depth, items),
-                    Replacement::Block(block @ MarkdownBlock::Image { alt, url, link, .. }) => {
-                        let picture = MarkdownPicture {
-                            id: id.clone(),
-                            alt: alt.clone(),
-                            url: url.clone(),
-                            base: drawing.layout.base.clone(),
-                            radius: drawing.layout.image_radius,
+    fn render(
+        self: &Rc<Self>,
+        id: ElementId,
+        blocks: Rc<[MarkdownBlock]>,
+        depth: usize,
+    ) -> MarkdownRenderer {
+        let drawing_p = self.clone();
+        let drawing_h = self.clone();
+        let drawing_l = self.clone();
+        let drawing_i = self.clone();
+        self.renderer(id, blocks)
+            .paragraph(move |id, inline| {
+                if inline.styles.iter().any(|(_, style)| *style == Style::Math) {
+                    let mut inline = inline.clone();
+                    for (range, style) in &mut inline.styles {
+                        if *style == Style::Link
+                            && inline
+                                .links
+                                .iter()
+                                .any(|(link, url)| link == range && is_automatic_mention(url))
+                        {
+                            *style = Style::Underline;
                         }
+                    }
+                    scale_inline_math(&mut inline, drawing_p.math_scale);
+                    return drawing_p
+                        .renderer(id, Rc::from([MarkdownBlock::Paragraph(inline)]))
                         .into_any_element();
-                        if let Some(draw) = &drawing.handlers.image {
-                            draw(id, block, picture)
-                        } else if let Some(address) = link {
-                            let address = address.clone();
-                            let follow = drawing.handlers.follow.clone();
-                            div()
-                                .id(id)
-                                .role(gpui::Role::Link)
-                                .aria_label(alt.clone())
-                                .tab_index(0)
-                                .cursor_pointer()
-                                .child(picture)
-                                .on_click(move |_, window, cx| follow(&address, window, cx))
-                                .into_any_element()
-                        } else {
-                            picture
+                }
+                if !drawing_p.pointable && inline.links.is_empty() {
+                    return drawing_p
+                        .renderer(id, Rc::from([MarkdownBlock::Paragraph(inline.clone())]))
+                        .into_any_element();
+                }
+                drawing_p.inline(id, inline, None)
+            })
+            .heading(move |id, level, inline| {
+                if inline.styles.iter().any(|(_, style)| *style == Style::Math) {
+                    let mut inline = inline.clone();
+                    for (range, style) in &mut inline.styles {
+                        if *style == Style::Link
+                            && inline
+                                .links
+                                .iter()
+                                .any(|(link, url)| link == range && is_automatic_mention(url))
+                        {
+                            *style = Style::Underline;
                         }
                     }
-                    Replacement::Block(block) => drawing
+                    scale_inline_math(&mut inline, drawing_h.math_scale);
+                    return drawing_h
+                        .renderer(id, Rc::from([MarkdownBlock::Heading(level, inline)]))
+                        .into_any_element();
+                }
+                drawing_h.inline(id, inline, Some(level))
+            })
+            .list(move |id, start, items| {
+                let converted: Vec<ListItem> = items
+                    .iter()
+                    .map(|(checked, blocks)| ListItem {
+                        checked: *checked,
+                        marker: checked.and_then(|_| drawing_l.tasks.borrow_mut().next()),
+                        blocks: blocks.clone(),
+                    })
+                    .collect();
+                drawing_l.list(id, start, depth, &converted)
+            })
+            .image(move |id, block| {
+                let MarkdownBlock::Image { alt, url, link, .. } = block else {
+                    return drawing_i
                         .renderer(id, Rc::from([block.clone()]))
-                        .into_any_element(),
+                        .into_any_element();
                 };
-            }
-            drawing
-                .renderer(
-                    id,
-                    Rc::from([MarkdownBlock::Code {
-                        language: language.map(|name| name.to_string()),
-                        text: text.to_string(),
-                        from: 0,
-                    }]),
-                )
-                .into_any_element()
-        })
+                let picture = MarkdownPicture {
+                    id: id.clone(),
+                    alt: alt.clone(),
+                    url: url.clone(),
+                    base: drawing_i.layout.base.clone(),
+                    radius: drawing_i.layout.image_radius,
+                }
+                .into_any_element();
+                if let Some(draw) = &drawing_i.handlers.image {
+                    draw(id, block, picture)
+                } else if let Some(address) = link {
+                    let address = address.clone();
+                    let follow = drawing_i.handlers.follow.clone();
+                    div()
+                        .id(id)
+                        .role(gpui::Role::Link)
+                        .aria_label(alt.clone())
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .child(picture)
+                        .on_click(move |_, window, cx| follow(&address, window, cx))
+                        .into_any_element()
+                } else {
+                    picture
+                }
+            })
     }
 
     fn inline(&self, id: ElementId, inline: &Inline, heading: Option<u8>) -> AnyElement {
@@ -293,6 +311,7 @@ impl Drawing {
                             self.render(
                                 (item_id.clone(), format!("body-{part}")).into(),
                                 Rc::from([block.clone()]),
+                                depth + 1,
                             )
                         }),
                     ))
@@ -301,133 +320,35 @@ impl Drawing {
     }
 }
 
-fn substitute(
-    blocks: &mut [MarkdownBlock],
-    replacements: &mut Vec<Replacement>,
-    pointable: bool,
-    math_scale: f32,
-    tasks: &mut impl Iterator<Item = usize>,
-    depth: usize,
-    inside_task_list: bool,
-) {
+fn prepare_math_blocks(blocks: &mut [MarkdownBlock], math_scale: f32) {
     for block in blocks {
-        let is_heading = matches!(block, MarkdownBlock::Heading(..));
-        let replacement = match block {
-            MarkdownBlock::Heading(_, inline) | MarkdownBlock::Paragraph(inline) => {
-                if inline.styles.iter().any(|(_, style)| *style == Style::Math) {
-                    // Keep Ely's formula layout for inline math.
-                    for (range, style) in &mut inline.styles {
-                        if *style == Style::Link
-                            && inline
-                                .links
-                                .iter()
-                                .any(|(link, url)| link == range && is_automatic_mention(url))
-                        {
-                            *style = Style::Underline;
-                        }
-                    }
-                    scale_inline_math(inline, math_scale);
-                    continue;
-                }
-                if !is_heading && !pointable && inline.links.is_empty() {
-                    continue;
-                }
-                Replacement::Block(block.clone())
-            }
+        match block {
             MarkdownBlock::Math(tex) => {
                 if let Some(scaled) = scaled_tex(tex, math_scale) {
                     *tex = scaled;
                 }
-                continue;
             }
             MarkdownBlock::Code { language, text, .. } if language.as_deref() == Some("math") => {
                 let tex = scaled_tex(text, math_scale).unwrap_or_else(|| std::mem::take(text));
                 *block = MarkdownBlock::Math(tex);
-                continue;
             }
-            MarkdownBlock::Code { language, .. }
-                if language.as_deref() == Some(REFERENCE_BLOCK) =>
-            {
-                Replacement::Block(block.clone())
-            }
-            MarkdownBlock::Image { .. } => Replacement::Block(block.clone()),
             MarkdownBlock::Quote(body)
             | MarkdownBlock::Footnote { body, .. }
             | MarkdownBlock::Alert { body, .. } => {
-                substitute(
-                    body,
-                    replacements,
-                    pointable,
-                    math_scale,
-                    tasks,
-                    depth,
-                    inside_task_list,
-                );
-                continue;
+                prepare_math_blocks(body, math_scale);
             }
-            MarkdownBlock::List { start, items } => {
-                if !inside_task_list && items.iter().all(|(checked, _)| checked.is_none()) {
-                    for (_, body) in items {
-                        substitute(
-                            body,
-                            replacements,
-                            pointable,
-                            math_scale,
-                            tasks,
-                            depth + 1,
-                            false,
-                        );
-                    }
-                    continue;
-                }
-                let items = std::mem::take(items)
-                    .into_iter()
-                    .map(|(checked, mut blocks)| {
-                        let marker = checked.and_then(|_| tasks.next());
-                        substitute(
-                            &mut blocks,
-                            replacements,
-                            pointable,
-                            math_scale,
-                            tasks,
-                            depth + 1,
-                            true,
-                        );
-                        ListItem {
-                            checked,
-                            marker,
-                            blocks,
-                        }
-                    })
-                    .collect();
-                Replacement::List {
-                    start: *start,
-                    depth,
-                    items,
+            MarkdownBlock::List { items, .. } => {
+                for (_, body) in items {
+                    prepare_math_blocks(body, math_scale);
                 }
             }
             MarkdownBlock::Table { head, rows, .. } => {
                 for cell in head.iter_mut().chain(rows.iter_mut().flatten()) {
-                    substitute(
-                        cell,
-                        replacements,
-                        pointable,
-                        math_scale,
-                        tasks,
-                        depth,
-                        inside_task_list,
-                    );
+                    prepare_math_blocks(cell, math_scale);
                 }
-                continue;
             }
-            _ => continue,
-        };
-        *block = MarkdownBlock::Code {
-            language: Some(REFERENCE_BLOCK.to_owned()),
-            text: replacements.len().to_string(),
-            from: 0,
-        };
-        replacements.push(replacement);
+            _ => {}
+        }
     }
 }
 
@@ -444,7 +365,7 @@ fn math_font_scale(cx: &App, family: &gpui::SharedString) -> f32 {
 }
 
 fn scaled_tex(tex: &str, scale: f32) -> Option<String> {
-    // Ely already passes the writing size to RaTeX. Scale the formula's ink to match the prose.
+    // MarkdownRenderer already passes the writing size to RaTeX. Scale the formula's ink to match the prose.
     // RaTeX's font-size wrapper preserves display style and all relative script sizes.
     let scaled = format!("\\htmlStyle{{font-size:{scale:.3}em}}{{{tex}\n}}");
     Latex::parse("scaled-formula", &scaled).ok()?;
@@ -484,8 +405,8 @@ fn scale_inline_math(inline: &mut Inline, scale: f32) {
 #[test]
 fn scaling_inline_math_keeps_neighboring_styles_and_formula_links() {
     let source = "[$x$](https://example.com) then $y$ and **bold**";
-    let tree = ely_documents::markdown_tree(source);
-    let reader = ely_documents::MarkdownReader::joined(source, &tree);
+    let tree = stwdiu_ui::markdown::markdown_tree(source);
+    let reader = stwdiu_ui::markdown::MarkdownReader::joined(source, &tree);
     let mut blocks = Vec::new();
     reader.block(&tree.children().unwrap()[0], &mut blocks);
     let [MarkdownBlock::Paragraph(inline)] = blocks.as_mut_slice() else {

@@ -1,10 +1,11 @@
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
 use std::ops::Range;
 
-use ely_core::{
-    forms::{Copy, Cut, Paste},
-    primitives::IconName,
-    theme::ActiveTheme,
-};
+use stwdiu_ui::controls::{Copy, Cut, Paste};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::ActiveTheme;
 use gpui::{App, Context, Div, Keystroke, MouseButton, Role, Window, prelude::*, px};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -15,7 +16,6 @@ use crate::{
     vault::{body_without_title, file_title},
     workspace::{
         markdown_view::{CaretReveal, click_selection},
-        view::{column, icon, row},
     },
 };
 
@@ -93,7 +93,7 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .h(px(if compact { 34. } else { 36. }))
-                        .rounded(crate::config::corner_radius(cx))
+                        .rounded(stwdiu_ui::theme::corner_radius(cx))
                         .justify_center()
                         .text_color(color)
                         .text_size(px(13.))
@@ -185,7 +185,7 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .px_2p5()
                 .py_1()
-                .rounded(crate::config::corner_radius(cx))
+                .rounded(stwdiu_ui::theme::corner_radius(cx))
                 .bg(if accent {
                     colors.accent.opacity(0.16)
                 } else {
@@ -221,11 +221,11 @@ impl Workspace {
                     suggestion,
                     true,
                 )
-                .on_click(cx.listener(move |_, _, _, cx| {
+                .on_click(cx.listener(move |_, _, window, cx| {
                     let end = range.start + replacement.len();
                     input.update(cx, |field, cx| {
                         field.select(range.clone(), cx);
-                        field.insert(&replacement, cx);
+                        field.insert(&replacement, window, cx);
                         field.select(end..end, cx);
                     });
                     cx.notify();
@@ -373,7 +373,7 @@ impl Workspace {
                 };
                 editor.input.update(cx, |input, cx| {
                     input.select(range, cx);
-                    input.insert(&replacement, cx);
+                    input.insert(&replacement, window, cx);
                 });
                 true
             }

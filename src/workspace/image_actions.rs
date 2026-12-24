@@ -6,8 +6,8 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
-use ely_core::primitives::IconName;
-use ely_documents::MarkdownBlock;
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::markdown::MarkdownBlock;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, ElementId, IntoElement, MouseButton, ParentElement,
     Pixels, Point, Stateful, Styled, WeakEntity, Window, div, prelude::*,
@@ -23,8 +23,7 @@ use super::{
     references::DrawImage,
 };
 
-mod viewer;
-pub(super) use viewer::ImageViewer;
+pub(super) use stwdiu_ui::overlays::ImageViewer;
 
 #[derive(Clone)]
 struct ImagePreview {
@@ -226,7 +225,38 @@ impl Workspace {
         self.clear_hover(preview.slot);
         self.context_menu = None;
         let owner = cx.weak_entity();
-        self.image_preview = Some(cx.new(|cx| ImageViewer::new(preview, owner, window, cx)));
+        let file = preview.file.clone();
+        let url = preview.url.clone();
+        let alt = preview.alt.clone();
+        let loader: stwdiu_ui::overlays::ImageLoader = Rc::new(move |window, cx| {
+            crate::workspace::markdown_images::load_picture(
+                "image-preview-picture".into(),
+                file.clone(),
+                url.trim(),
+                window,
+                cx,
+            )
+            .map(|res| {
+                res.map(|(img, svg)| {
+                    let size = crate::workspace::markdown_images::picture_size(&img, svg);
+                    (img, size)
+                })
+                .map_err(|_| ())
+            })
+        });
+        self.image_preview = Some(cx.new(|cx| {
+            ImageViewer::new(
+                alt,
+                loader,
+                move |window, cx| {
+                    let _ = owner.update(cx, |workspace, cx| {
+                        workspace.close_image_preview(window, cx);
+                    });
+                },
+                window,
+                cx,
+            )
+        }));
         cx.notify();
     }
 
@@ -341,7 +371,7 @@ impl Workspace {
                 let expected = preview.file.clone();
                 let slot = preview.slot;
                 actions.push(
-                    Action::new("Remove cover", IconName::Trash2, move |view, window, cx| {
+                    Action::new("Remove cover", IconName::Trash, move |view, window, cx| {
                         if let Err(error) =
                             view.remove_image_cover(&remove, expected.as_deref(), window, cx)
                         {
@@ -388,7 +418,7 @@ impl Workspace {
                 };
                 let selection = shifted(selection.start)..shifted(selection.end);
                 input.select(range, cx);
-                input.insert(text, cx);
+                input.insert(text, window, cx);
                 input.select(selection, cx);
             });
         } else {
@@ -508,7 +538,7 @@ fn inline_image_actions(image: InlineImage) -> [Action; 3] {
                 if view.form == Some((edit.slot, Form::ImageAlt)) {
                     view.pending_image_edit = Some(edit.clone());
                     view.form_input.update(cx, |input, cx| {
-                        input.set_text(edit.alt.clone(), cx);
+                        input.set_text(edit.alt.clone(), window, cx);
                         input.select(0..edit.alt.len(), cx);
                     });
                 }
@@ -517,7 +547,7 @@ fn inline_image_actions(image: InlineImage) -> [Action; 3] {
         Action::new("Replace image", IconName::Image, move |view, window, cx| {
             view.replace_inline_image(replace.clone(), window, cx);
         }),
-        Action::new("Remove image", IconName::Trash2, move |view, window, cx| {
+        Action::new("Remove image", IconName::Trash, move |view, window, cx| {
             if let Err(error) = view.change_inline_image(&image, None, window, cx) {
                 view.set_status(error, cx);
             }

@@ -1,11 +1,15 @@
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::controls::IconButton;
+use stwdiu_ui::controls::Field;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use std::{collections::HashMap, fs, path::PathBuf, sync::Arc};
 
-use ely_core::{
-    buttons::{Button, ButtonVariant},
-    forms::{InputEvent, TextInput},
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{Button, ButtonVariant, InputEvent, TextInput};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, App, AppContext, AvailableSpace, Bounds, Context, Entity, FontStyle, FontWeight,
     Keystroke, ParentElement, Role, SharedString, Styled, Subscription, TextRun, Window, canvas,
@@ -13,7 +17,6 @@ use gpui::{
 };
 
 use crate::{
-    config::corner_radius,
     export::{
         ExportDocument, ExportFormat, ExportTemplate, FontCatalog, FontRole, FootnoteStyle,
         LayoutDocument, PageSize, ResolvedFontFamily, assemble_document, export_bytes,
@@ -25,8 +28,6 @@ use crate::{
 
 use super::{
     Page, Workspace,
-    tooltip::IconButton,
-    view::{Field, column, icon, row, small_label},
 };
 
 pub(super) struct ExportState {
@@ -214,10 +215,10 @@ impl Workspace {
                 .unwrap_or_else(|| "paper".into())
         };
 
-        let author_input = cx.new(|cx| TextInput::new(window, cx).placeholder("Author (optional)"));
+        let author_input = cx.new(|cx| TextInput::new(window, cx).placeholder("Author (optional)", window, cx));
         let subtitle_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("Subtitle (optional)"));
-        let font_search = cx.new(|cx| TextInput::new(window, cx).placeholder("Filter fonts"));
+            cx.new(|cx| TextInput::new(window, cx).placeholder("Subtitle (optional)", window, cx));
+        let font_search = cx.new(|cx| TextInput::new(window, cx).placeholder("Filter fonts", window, cx));
 
         let s1 = cx.subscribe(&author_input, move |view, _, event: &InputEvent, cx| {
             if *event == InputEvent::Changed {

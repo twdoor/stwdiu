@@ -1,8 +1,15 @@
-use ely_core::{
-    forms::{Choice, ColorPicker, ColorSwatch, hex, marked_row},
-    primitives::{FocusRing, FocusScope, IconName},
-    theme::{ActiveTheme, ControlSize, IconSize},
-};
+use stwdiu_ui::surfaces::Cutout;
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::overlays::Tooltip;
+use stwdiu_ui::controls::Field;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
+use stwdiu_ui::controls::{Choice, ColorPicker, ColorSwatch, marked_row};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::primitives::{FocusRing, FocusScope};
+use stwdiu_ui::theme::{ActiveTheme, ControlSize, IconSize, hex};
 use gpui::{
     AnyElement, App, ClickEvent, Context, FocusHandle, IntoElement, Keystroke, Pixels, Point, Role,
     ScrollHandle, Window, div, point, prelude::*, px,
@@ -10,11 +17,8 @@ use gpui::{
 
 use super::{
     DictionaryTarget, Workspace,
-    edge_surface::Cutout,
-    tooltip::Tooltip,
-    view::{Field, column, icon, row, small_label},
 };
-use crate::config::{Preference, corner_radius};
+use crate::config::Preference;
 
 fn is_dictionary_preference(preference: Preference) -> bool {
     matches!(
@@ -70,7 +74,7 @@ impl Workspace {
                 let previous = window.focused(cx).unwrap_or_else(|| view.focus.clone());
                 if is_searchable_picker(preference) {
                     view.form_input.update(cx, |input, cx| {
-                        input.set_text("", cx);
+                        input.set_text("", window, cx);
                         input.set_placeholder(
                             if preference == Preference::Theme {
                                 "Search themes"
@@ -79,6 +83,7 @@ impl Workspace {
                             } else {
                                 "Search or download language"
                             },
+                            window,
                             cx,
                         );
                     });

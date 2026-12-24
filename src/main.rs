@@ -47,15 +47,15 @@ fn main() {
     }
 
     gpui_platform::application()
-        .with_assets(ely_core::Assets)
+        .with_assets(stwdiu_ui::Assets)
         .run(move |cx: &mut App| {
-            if let Err(error) = ely_core::init(cx) {
+            if let Err(error) = stwdiu_ui::init(cx) {
                 eprintln!("Start Stwdiu: {error:#}");
                 cx.quit();
                 return;
             }
             let bounds = Bounds::centered(None, size(px(1240.), px(810.)), cx);
-            let window = cx.open_window(
+            let open = cx.open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
                         title: Some("Stwdiu".into()),
@@ -68,17 +68,20 @@ fn main() {
                 },
                 move |window, cx| cx.new(|cx| Workspace::new(vault, window, cx)),
             );
-            if let Err(error) = window {
-                eprintln!("Open Stwdiu: {error:#}");
-                cx.quit();
-                return;
-            }
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
             })
             .detach();
-            cx.activate(true);
+            cx.spawn(async move |cx| {
+                if let Err(error) = open.await {
+                    eprintln!("Open Stwdiu: {error:#}");
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
         });
 }

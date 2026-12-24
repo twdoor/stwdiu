@@ -1,23 +1,25 @@
-use ely_core::{
-    primitives::{FocusScope, IconName},
-    theme::{ActiveTheme, ControlSize},
-};
+use std::{rc::Rc, sync::Arc};
+
 use gpui::{
-    Bounds, Context, CursorStyle, FocusHandle, IntoElement, Keystroke, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PinchEvent, Pixels, Point, Render, ScrollEvent, Size, WeakEntity, Window,
-    black, div, img, point, prelude::*, px, size,
+    App, Bounds, Context, CursorStyle, FocusHandle, IntoElement, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, PinchEvent, Pixels, Point, Render, RenderImage, Role,
+    ScrollEvent, SharedString, Size, Window, black, div, img, point, prelude::*, px, size,
 };
 
-use super::{ImagePreview, Workspace};
-use crate::workspace::{
-    edge_surface::page_radius,
-    markdown_images::{load_picture, picture_size},
-    tooltip::IconButton,
-    view::row,
-};
+use crate::controls::IconButton;
+use crate::icons::IconName;
+use crate::layout::row;
+use crate::primitives::FocusScope;
+use crate::theme::{ActiveTheme, ControlSize, page_radius};
 
 const STEP: f32 = 1.25;
 const MAX_ZOOM: f32 = 16.;
+
+/// Returns `None` while loading, `Some(Err(()))` on failure, or the image and its natural size.
+pub type ImageLoader =
+    Rc<dyn Fn(&mut Window, &mut App) -> Option<Result<(Arc<RenderImage>, Size<Pixels>), ()>>>;
+
+type CloseCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Default)]
 struct Transform {
@@ -77,35 +79,37 @@ impl Transform {
 }
 
 pub struct ImageViewer {
-    owner: WeakEntity<Workspace>,
     focus: FocusHandle,
-    preview: ImagePreview,
+    alt: SharedString,
+    loader: ImageLoader,
+    on_close: CloseCallback,
     transform: Transform,
     drag: Option<Point<Pixels>>,
 }
 
 impl ImageViewer {
-    pub(super) fn new(
-        preview: ImagePreview,
-        owner: WeakEntity<Workspace>,
+    pub fn new(
+        alt: impl Into<SharedString>,
+        loader: ImageLoader,
+        on_close: impl Fn(&mut Window, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let alt = alt.into();
         Self {
-            owner,
             focus,
-            preview,
+            alt: if alt.is_empty() { "Image".into() } else { alt },
+            loader,
+            on_close: Rc::new(on_close),
             transform: Default::default(),
             drag: None,
         }
     }
 
     fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = self.owner.update(cx, |workspace, cx| {
-            workspace.close_image_preview(window, cx);
-        });
+        (self.on_close)(window, cx);
     }
 
     fn zoom(&mut self, factor: f32, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -207,26 +211,15 @@ impl ImageViewer {
 
 impl Render for ImageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let picture = load_picture(
-            "image-preview-picture".into(),
-            self.preview.file.clone(),
-            self.preview.url.trim(),
-            window,
-            cx,
-        );
-        let label = if self.preview.alt.is_empty() {
-            "Image"
-        } else {
-            &self.preview.alt
-        };
+        let picture = (self.loader)(window, cx);
         let layer = div()
             .id("image-preview")
             .debug_selector(|| "image-preview".into())
             .size_full()
             .overflow_hidden()
             .relative()
-            .role(gpui::Role::Dialog)
-            .aria_label(label.to_owned())
+            .role(Role::Dialog)
+            .aria_label(self.alt.clone())
             .occlude()
             .bg(black().opacity(0.88))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
@@ -258,12 +251,12 @@ impl Render for ImageViewer {
                 }),
             );
         let layer = match picture {
-            Some(Ok((image, svg))) => {
+            Some(Ok((image, original))) => {
                 let t = &mut self.transform;
                 let viewport = window.viewport_size();
-                if t.viewport != viewport {
+                if t.viewport != viewport || t.original != original {
                     t.viewport = viewport;
-                    t.original = picture_size(&image, svg);
+                    t.original = original;
                     self.drag = None;
                     if let Some(scale) = t.scale {
                         t.set_zoom(scale, viewport.center());

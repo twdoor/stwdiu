@@ -1,6 +1,11 @@
+use stwdiu_ui::surfaces::{page_radius, paper_shadows};
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
-use ely_core::{primitives::IconName, theme::ActiveTheme};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::ActiveTheme;
 use gpui::{
     AnyElement, Bounds, Context, DispatchPhase, LongPressEvent, Pixels, Point, ScrollEvent,
     ScrollHandle, Task, TouchDragEvent, TouchPhase, Window, canvas, div, point, prelude::*, px,
@@ -10,10 +15,8 @@ use super::Workspace;
 use crate::{
     outline::OutlineDrop,
     workspace::{
-        edge_surface::{page_radius, paper_shadows},
         library::LibraryMenu,
         outline_view::outline_drop_placement,
-        view::{column, icon, row},
     },
 };
 

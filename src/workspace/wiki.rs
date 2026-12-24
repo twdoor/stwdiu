@@ -1,30 +1,31 @@
+use stwdiu_ui::search::match_rank;
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::controls::IconButton;
+use stwdiu_ui::controls::Field;
+use stwdiu_ui::layout::column;
+use stwdiu_ui::layout::icon;
+use stwdiu_ui::layout::row;
+use stwdiu_ui::layout::small_label;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
 
-use ely_core::{
-    buttons::Button,
-    forms::TextInput,
-    layout::ScrollArea,
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
-};
+use stwdiu_ui::controls::{Button, ScrollArea, TextInput};
+use stwdiu_ui::icons::IconName;
+use stwdiu_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, Context, IntoElement, MouseButton, ObjectFit, ParentElement, SharedString, Styled,
     Window, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative,
 };
 
 use crate::{
-    config::corner_radius,
     templates::{self, DEFAULT_STYLE},
 };
 
 use super::{
     Form, Page, Workspace,
     markdown_view::ReadingMode,
-    search::match_rank,
-    tooltip::IconButton,
-    view::{Field, button, column, display_name, icon, icon_button, row, small_label},
+    view::{button, display_name, icon_button},
 };
 use crate::vault::{Kind, Vault, wiki_fact_name, wiki_facts, wiki_root};
 
@@ -1303,7 +1304,7 @@ impl Workspace {
         backwards: bool,
         cx: &mut Context<Self>,
     ) {
-        use ely_documents::{markdown_tree, mdast::Node};
+        use stwdiu_ui::markdown::{markdown_tree, mdast::Node};
 
         let field = input.read(cx);
         let cursor = field.cursor();
@@ -1348,7 +1349,7 @@ fn wiki_cover_picker_persists_the_attachment_behind_the_entry_heading(
             "# Village\n\n*Tags: place*\n\n- **Population:** 12\n\nWiki body.\n".into(),
         )
         .unwrap();
-    cx.update(ely_core::init_for_tests);
+    cx.update(stwdiu_ui::init_for_tests);
     let handle = cx.open_window(gpui::size(px(1100.), px(760.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1378,12 +1379,12 @@ fn wiki_cover_picker_persists_the_attachment_behind_the_entry_heading(
     app.simulate_click(heading.center(), gpui::Modifiers::default());
     assert!(app.debug_bounds("image-preview").is_none());
     handle
-        .update(cx, |view, _, cx| {
+        .update(cx, |view, window, cx| {
             let input = view.panes[0].editor().unwrap().input.clone();
             let end = input.read(cx).text().len();
             input.update(cx, |input, cx| {
                 input.select(end..end, cx);
-                input.insert("More prose.", cx);
+                input.insert("More prose.", window, cx);
             });
             assert!(view.save_pane(0, cx));
         })

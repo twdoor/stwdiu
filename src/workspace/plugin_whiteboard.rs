@@ -1,10 +1,10 @@
+use stwdiu_ui::theme::corner_radius;
+use stwdiu_ui::overlays::Tooltip;
 use std::{collections::HashSet, rc::Rc};
 
-use ely_core::{
-    forms::{InputEvent, TextInput},
-    primitives::{Icon, IconName},
-    theme::{ActiveTheme, Elevation, HUE_NAMES, IconSize, Palette},
-};
+use stwdiu_ui::controls::{InputEvent, TextInput};
+use stwdiu_ui::icons::{Icon, IconName};
+use stwdiu_ui::theme::{ActiveTheme, Elevation, HUE_NAMES, IconSize, Palette};
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, ElementId, Entity, FocusHandle, Hsla,
     IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -15,10 +15,8 @@ use gpui::{
 
 use super::{
     plugin_links::{LinkMode, PluginLinks},
-    tooltip::Tooltip,
 };
 use crate::{
-    config::corner_radius,
     plugins::ui::{WhiteboardBoardSpec, WhiteboardLinkSpec, WhiteboardShapeSpec},
 };
 
@@ -3154,7 +3152,7 @@ impl RenderOnce for WhiteboardView {
                     compact_bar,
                     "wb-delete",
                     "Delete (Del)",
-                    IconName::Trash2,
+                    IconName::Trash,
                     colors.danger,
                     colors.hover,
                     move |window, cx| {
