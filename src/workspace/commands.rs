@@ -17,6 +17,7 @@ use crate::{
 
 use super::{
     Form, Workspace,
+    edge_surface::page_radius,
     search::{file_query, match_rank},
     settings::Tab,
     tooltip::{IconButton, Tooltip},
@@ -724,14 +725,19 @@ impl Workspace {
         let control = if sheet {
             ControlSize::Lg
         } else {
-            ControlSize::Sm
+            ControlSize::Md
         };
-        let header = row()
-            .flex_shrink_0()
-            .px_3()
-            .py_2()
+        let panel_width = self.appearance.layout.writing_width.clamp(620., 760.);
+        let header_controls = row()
+            .w_full()
             .gap_2()
-            .child(div().flex_1().min_w_0().child(Field::new(&self.form_input)))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Field::new(&self.form_input)
+                        .icon(IconName::Search)
+                        .clearable(),
+                ),
+            )
             .when(self.vault.is_some(), |bar| {
                 bar.child(
                     div()
@@ -764,8 +770,8 @@ impl Workspace {
                 .id("command-results")
                 .role(Role::ListBox)
                 .min_h_0()
-                .when(sheet, |list| list.flex_1())
-                .p_2()
+                .when(sheet, |list| list.flex_1().p_2())
+                .when(!sheet, |list| list.px_2().pt_1().pb_2())
                 .overflow_y_scroll()
                 .track_scroll(&self.search_panel.scroll)
                 .when(results.is_empty(), |list| {
@@ -786,7 +792,7 @@ impl Workspace {
                 .flex_1()
                 .min_h_0()
                 .bg(colors.surface)
-                .child(header)
+                .child(header_controls.flex_shrink_0().px_3().py_2())
                 .child(list)
                 .when(!self.mobile_compact(), |panel| {
                     panel.child(
@@ -804,18 +810,23 @@ impl Workspace {
                 });
         }
 
+        let header = row()
+            .w_full()
+            .max_w(px(panel_width))
+            .px(page_radius(cx))
+            .child(header_controls.px_2());
         let panel = toolbar_panel(cx)
             .w_full()
-            .max_w(px(self.appearance.layout.writing_width.clamp(620., 760.)))
+            .max_w(px(panel_width))
             .id("command-panel")
             .debug_selector(|| "command-panel".into())
             .role(Role::Dialog)
             .aria_label("Command panel")
             .occlude()
-            .child(header)
             .child(list)
             .child(footer);
-        self.toolbar_dialog(
+        self.toolbar_search_dialog(
+            header,
             panel,
             Some(FocusScope::new(&self.search_panel.focus).trap()),
             cx,

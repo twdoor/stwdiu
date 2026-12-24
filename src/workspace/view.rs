@@ -106,6 +106,7 @@ pub(super) struct Field {
     state: Entity<TextInput>,
     size: ControlSize,
     clearable: bool,
+    leading_icon: Option<IconName>,
 }
 
 impl Field {
@@ -114,6 +115,7 @@ impl Field {
             state: state.clone(),
             size: ControlSize::Md,
             clearable: false,
+            leading_icon: None,
         }
     }
 
@@ -129,6 +131,11 @@ impl Field {
 
     pub(super) fn clearable(mut self) -> Self {
         self.clearable = true;
+        self
+    }
+
+    pub(super) fn icon(mut self, icon: IconName) -> Self {
+        self.leading_icon = Some(icon);
         self
     }
 }
@@ -174,6 +181,23 @@ impl RenderOnce for Field {
             })
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&focus, cx)
+            })
+            .when_some(self.leading_icon, |field, glyph| {
+                field.child(
+                    icon(
+                        glyph,
+                        if disabled {
+                            colors.fg_disabled
+                        } else {
+                            colors.fg_muted
+                        },
+                    )
+                    .size(if self.size == ControlSize::Sm {
+                        IconSize::Sm
+                    } else {
+                        IconSize::Md
+                    }),
+                )
             })
             .child(div().min_w_0().flex_1().child(self.state))
             .when(can_clear, |field| {
@@ -640,6 +664,14 @@ impl Workspace {
             .filter(|&(slot, form)| form.is_popup() && !self.is_chapter_form(slot, form))
     }
 
+    fn toolbar_search_popup(&self) -> bool {
+        !self.platform().sheet_forms
+            && matches!(
+                self.toolbar_popup(),
+                Some((_, Form::Commands | Form::VaultSearch))
+            )
+    }
+
     fn toolbar_amount(&self, cx: &App) -> f32 {
         if self.toolbar_popup().is_none() {
             return 0.;
@@ -682,6 +714,56 @@ impl Workspace {
             .map(|layer| match scope {
                 Some(scope) => layer.child(scope.flex().flex_col().min_h_0().child(popup)),
                 None => layer.child(popup),
+            })
+    }
+
+    // Host a search bar directly in the toolbar band so the active input
+    // replaces the toolbar search trigger instead of stacking a second bar.
+    pub(super) fn toolbar_search_dialog(
+        &self,
+        header: Div,
+        panel: impl IntoElement + Styled,
+        scope: Option<FocusScope>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let amount = self.toolbar_amount(cx);
+        let top_bar = row()
+            .w_full()
+            .h(px(TOOLBAR_HEIGHT))
+            .flex_shrink_0()
+            .justify_center()
+            .child(
+                header
+                    .debug_selector(|| "toolbar-search-bar".into())
+                    .opacity(amount)
+                    .when(self.form.is_some(), |bar| bar.occlude()),
+            );
+        let popup = self.grow_from_toolbar(panel, cx);
+        column()
+            .absolute()
+            .inset_0()
+            .pb_3()
+            .px_5()
+            .when(self.form.is_some(), |layer| {
+                layer.child(toolbar_panel_overlay().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        view.dismiss_popup(window, cx);
+                    }),
+                ))
+            })
+            .map(|layer| match scope {
+                Some(scope) => layer.child(
+                    scope
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        .child(top_bar)
+                        .child(popup),
+                ),
+                None => layer.child(top_bar).child(popup),
             })
     }
 
@@ -817,131 +899,149 @@ impl Workspace {
                 )
                 .size(ControlSize::Lg),
             );
+        let search_fade = if self.toolbar_search_popup() {
+            1. - self.toolbar_amount(cx)
+        } else {
+            1.
+        };
         row()
             .h(px(TOOLBAR_HEIGHT))
             .px_4()
-            .gap_3()
             .flex_shrink_0()
-            .child(
-                row()
-                    .gap_1()
-                    .min_w_0()
-                    .flex_1()
-                    .when(self.vault.is_none(), |bar| {
-                        bar.gap_2()
-                            .child(icon(IconName::BookOpen, colors.accent).size(IconSize::Lg))
-                            .child(
-                                div()
-                                    .text_size(px(18.))
-                                    .font_family(cx.theme().font_family.clone())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Stwdiu"),
-                            )
-                    })
-                    .when_some(self.vault.as_ref(), |bar, vault| {
-                        bar.child(
-                            div().debug_selector(|| "toggle-sidebar".into()).child(
-                                icon_button(
-                                    "toggle-sidebar",
-                                    self.action_hint(
-                                        &Action::Sidebar,
-                                        if visible {
-                                            "Hide sidebar"
-                                        } else {
-                                            "Show sidebar"
-                                        },
-                                    ),
-                                    IconName::PanelLeft,
-                                    cx,
-                                    |view, window, cx| view.toggle_sidebar(window, cx),
-                                )
-                                .size(ControlSize::Lg),
-                            ),
+            .when(search_fade > 0., |bar| {
+                bar.child(
+                    row()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_3()
+                        .opacity(search_fade)
+                        .child(
+                            row()
+                                .gap_1()
+                                .min_w_0()
+                                .flex_1()
+                                .when(self.vault.is_none(), |bar| {
+                                    bar.gap_2()
+                                        .child(
+                                            icon(IconName::BookOpen, colors.accent)
+                                                .size(IconSize::Lg),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(18.))
+                                                .font_family(cx.theme().font_family.clone())
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .child("Stwdiu"),
+                                        )
+                                })
+                                .when_some(self.vault.as_ref(), |bar, vault| {
+                                    bar.child(
+                                        div().debug_selector(|| "toggle-sidebar".into()).child(
+                                            icon_button(
+                                                "toggle-sidebar",
+                                                self.action_hint(
+                                                    &Action::Sidebar,
+                                                    if visible {
+                                                        "Hide sidebar"
+                                                    } else {
+                                                        "Show sidebar"
+                                                    },
+                                                ),
+                                                IconName::PanelLeft,
+                                                cx,
+                                                |view, window, cx| view.toggle_sidebar(window, cx),
+                                            )
+                                            .size(ControlSize::Lg),
+                                        ),
+                                    )
+                                    .child(
+                                        button(
+                                            "library",
+                                            "Library",
+                                            IconName::Library,
+                                            cx,
+                                            |view, window, cx| view.close_vault(window, cx),
+                                        )
+                                        .size(ControlSize::Md),
+                                    )
+                                    .child(icon(IconName::ChevronRight, colors.fg_muted))
+                                    .child(
+                                        div()
+                                            .id("vault-home")
+                                            .role(gpui::Role::Button)
+                                            .tab_index(0)
+                                            .min_w_0()
+                                            .truncate()
+                                            .cursor_pointer()
+                                            .px_1()
+                                            .py_1()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .hover(|style| style.text_color(colors.accent))
+                                            .focus_visible(|style| style.text_color(colors.accent))
+                                            .child(display_name(&vault.root))
+                                            .on_click(cx.listener(|view, _, window, cx| {
+                                                view.vault_home_only(window, cx)
+                                            })),
+                                    )
+                                }),
                         )
                         .child(
-                            button(
-                                "library",
-                                "Library",
-                                IconName::Library,
-                                cx,
-                                |view, window, cx| view.close_vault(window, cx),
-                            )
-                            .size(ControlSize::Md),
-                        )
-                        .child(icon(IconName::ChevronRight, colors.fg_muted))
-                        .child(
-                            div()
-                                .id("vault-home")
+                            row()
+                                .id("command-panel-toggle")
+                                .debug_selector(|| "command-panel-toggle".into())
                                 .role(gpui::Role::Button)
                                 .tab_index(0)
-                                .min_w_0()
-                                .truncate()
+                                .aria_label(
+                                    self.action_hint(&Action::Palette, "Search files and commands"),
+                                )
                                 .cursor_pointer()
-                                .px_1()
-                                .py_1()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .hover(|style| style.text_color(colors.accent))
-                                .focus_visible(|style| style.text_color(colors.accent))
-                                .child(display_name(&vault.root))
+                                .rounded(corner_radius(cx))
+                                .gap_2()
+                                .px_2()
+                                .h(px(32.))
+                                .text_size(px(13.))
+                                .text_color(colors.fg_muted)
+                                .when(!compact, |search| {
+                                    search.w(px((width * 0.31).min(410.))).bg(colors.surface)
+                                })
+                                .hover(|style| style.bg(colors.hover).text_color(colors.fg))
+                                .focus_visible(|style| style.bg(colors.active))
+                                .child(icon(IconName::Search, colors.fg_muted).size(IconSize::Md))
+                                .when(!compact, |search| {
+                                    search
+                                        .child(div().flex_1().min_w_0().truncate().child(
+                                            if self.vault.is_none() {
+                                                "Search commands"
+                                            } else if width < 1040. {
+                                                "Search"
+                                            } else {
+                                                "Search files and commands"
+                                            },
+                                        ))
+                                        .when_some(
+                                            self.action_shortcut(&Action::Palette),
+                                            |search, key| {
+                                                search.child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .px_1()
+                                                        .rounded(px(4.))
+                                                        .bg(colors.bg)
+                                                        .child(key.to_owned()),
+                                                )
+                                            },
+                                        )
+                                })
                                 .on_click(cx.listener(|view, _, window, cx| {
-                                    view.vault_home_only(window, cx)
+                                    view.toggle_command_panel(window, cx)
                                 })),
                         )
-                    }),
-            )
-            .child(
-                row()
-                    .id("command-panel-toggle")
-                    .debug_selector(|| "command-panel-toggle".into())
-                    .role(gpui::Role::Button)
-                    .tab_index(0)
-                    .aria_label(self.action_hint(&Action::Palette, "Search files and commands"))
-                    .cursor_pointer()
-                    .rounded(corner_radius(cx))
-                    .gap_2()
-                    .px_2()
-                    .h(px(32.))
-                    .text_size(px(13.))
-                    .text_color(colors.fg_muted)
-                    .when(!compact, |search| {
-                        search.w(px((width * 0.31).min(410.))).bg(colors.surface)
-                    })
-                    .hover(|style| style.bg(colors.hover).text_color(colors.fg))
-                    .focus_visible(|style| style.bg(colors.active))
-                    .child(icon(IconName::Search, colors.fg_muted).size(IconSize::Md))
-                    .when(!compact, |search| {
-                        search
-                            .child(div().flex_1().min_w_0().truncate().child(
-                                if self.vault.is_none() {
-                                    "Search commands"
-                                } else if width < 1040. {
-                                    "Search"
-                                } else {
-                                    "Search files and commands"
-                                },
-                            ))
-                            .when_some(
-                                self.action_shortcut(&Action::Palette),
-                                |search, key| {
-                                    search.child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .px_1()
-                                            .rounded(px(4.))
-                                            .bg(colors.bg)
-                                            .child(key.to_owned()),
-                                    )
-                                },
-                            )
-                    })
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.toggle_command_panel(window, cx)),
-                    ),
-            )
-            .child(if compact {
-                tools
-            } else {
-                tools.flex_1().min_w_0()
+                        .child(if compact {
+                            tools
+                        } else {
+                            tools.flex_1().min_w_0()
+                        }),
+                )
             })
     }
 

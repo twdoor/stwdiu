@@ -1820,6 +1820,71 @@ fn command_panel_filters_and_runs_commands_with_mouse_and_keyboard(cx: &mut Test
 }
 
 #[gpui::test]
+fn search_dialogs_reuse_the_toolbar_band_without_duplicating_the_search_bar(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let path = vault.create(Kind::Text, "Draft").unwrap();
+    vault
+        .save_editor_text(&path, "Searchable prose.".into())
+        .unwrap();
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    let toolbar_height = px(super::view::TOOLBAR_HEIGHT);
+
+    assert!(app.debug_bounds("command-panel-toggle").is_some());
+    assert!(app.debug_bounds("toolbar-search-bar").is_none());
+
+    for (form, panel_selector) in [
+        (Form::Commands, "command-panel"),
+        (Form::VaultSearch, "vault-search-panel"),
+    ] {
+        handle
+            .update(cx, |view, window, cx| view.show_form(0, form, window, cx))
+            .unwrap();
+        cx.dispatcher.advance_clock(Duration::from_millis(200));
+        app.update(|window, cx| window.simulate_next_frame(cx));
+
+        assert!(
+            app.debug_bounds("command-panel-toggle").is_none(),
+            "{form:?} should hide the duplicate toolbar search trigger"
+        );
+        let search_bar = app.debug_bounds("toolbar-search-bar").unwrap();
+        let panel = app.debug_bounds(panel_selector).unwrap();
+        assert!(
+            search_bar.top() >= px(0.) && search_bar.bottom() <= toolbar_height,
+            "{form:?} search bar should sit inside the toolbar band: {search_bar:?}"
+        );
+        assert_eq!(panel.top(), toolbar_height);
+        assert_eq!(search_bar.left(), panel.left());
+        assert_eq!(search_bar.right(), panel.right());
+
+        // Clicking outside the centered search bar in the toolbar band dismisses the popup.
+        app.simulate_click(
+            gpui::point(px(12.), toolbar_height / 2.),
+            gpui::Modifiers::default(),
+        );
+        handle
+            .update(cx, |view, _, _| assert!(view.form.is_none()))
+            .unwrap();
+        cx.dispatcher.advance_clock(Duration::from_millis(200));
+        app.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(app.debug_bounds("command-panel-toggle").is_some());
+        assert!(app.debug_bounds("toolbar-search-bar").is_none());
+    }
+}
+
+#[gpui::test]
 fn clicking_outside_an_outline_title_cancels_the_edit(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();

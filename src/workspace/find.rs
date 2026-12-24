@@ -24,6 +24,7 @@ use crate::{
 
 use super::{
     Workspace,
+    edge_surface::page_radius,
     markdown_view::CaretReveal,
     references::FindHighlights,
     tooltip::IconButton,
@@ -1157,6 +1158,10 @@ impl Workspace {
                     )
             }));
 
+        let field = Field::new(&self.form_input)
+            .icon(IconName::Search)
+            .clearable();
+        let field = if sheet { field.large() } else { field };
         let header_controls = row()
             .flex_shrink_0()
             .gap_2()
@@ -1170,12 +1175,7 @@ impl Workspace {
                         })),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Field::new(&self.form_input).large().clearable()),
-            )
+            .child(div().flex_1().min_w_0().child(field))
             .child(
                 IconButton::new("vault-search-case", IconName::CaseSensitive)
                     .size(ControlSize::Md)
@@ -1211,31 +1211,52 @@ impl Workspace {
                         view.vault_search.reset();
                         cx.notify();
                     })),
-            );
+            )
+            .when(!sheet, |r| {
+                r.child(
+                    IconButton::new("close-vault-search", IconName::X)
+                        .size(ControlSize::Md)
+                        .tooltip("Close vault search")
+                        .on_click(cx.listener(|view, _, window, cx| view.close_form(window, cx))),
+                )
+            });
 
-        let panel = if sheet {
-            column().flex_1().min_h_0().p_3().bg(colors.surface)
-        } else {
-            toolbar_panel(cx).w_full().max_w(px(620.)).occlude()
-        };
         let summary = if results.error.is_some() {
             panel_message("vault-search-error", small_label(summary, colors.danger))
                 .into_any_element()
         } else {
             small_label(summary, colors.fg_muted).into_any_element()
         };
-        let panel = panel
+        if sheet {
+            return column()
+                .flex_1()
+                .min_h_0()
+                .p_3()
+                .bg(colors.surface)
+                .gap_3()
+                .debug_selector(|| "vault-search-panel".into())
+                .child(header_controls)
+                .child(summary)
+                .child(list)
+                .into_any_element();
+        }
+
+        let header = header_controls
+            .w_full()
+            .max_w(px(620.))
+            .px(page_radius(cx));
+        let panel = toolbar_panel(cx)
+            .w_full()
+            .max_w(px(620.))
+            .occlude()
+            .pt_2()
+            .pb_3()
             .gap_3()
             .debug_selector(|| "vault-search-panel".into())
-            .child(header_controls)
             .child(summary)
             .child(list);
-        if sheet {
-            panel.into_any_element()
-        } else {
-            self.toolbar_dialog(panel, Some(FocusScope::new(&self.focus)), cx)
-                .into_any_element()
-        }
+        self.toolbar_search_dialog(header, panel, Some(FocusScope::new(&self.focus)), cx)
+            .into_any_element()
     }
 }
 
