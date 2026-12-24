@@ -338,6 +338,23 @@ pub(super) enum DictionaryTarget {
     InstallOnly,
 }
 
+type PluginInputMeta =
+    BTreeMap<String, Rc<std::cell::RefCell<(usize, String, String, String)>>>;
+type PluginBlockCache = std::cell::RefCell<
+    BTreeMap<
+        (PathBuf, usize, String, String),
+        (
+            Rc<()>,
+            Option<Rc<()>>,
+            Option<u64>,
+            Result<crate::plugins::ui::UiNode, String>,
+        ),
+    >,
+>;
+type PluginDiagnosticsMap = std::cell::RefCell<
+    BTreeMap<(String, Option<PathBuf>), Vec<crate::plugins::runtime::PluginDiagnostic>>,
+>;
+
 pub struct Workspace {
     mobile: Option<mobile::Mobile>,
     config_dir: PathBuf,
@@ -358,26 +375,14 @@ pub struct Workspace {
     kanban_edit: [Option<plugin_kanban::Edit>; 2],
     plugin_link_input: Option<link_completion::PluginInput>,
     plugin_inputs: BTreeMap<String, Entity<TextInput>>,
-    plugin_input_meta: BTreeMap<String, std::rc::Rc<std::cell::RefCell<(usize, String, String, String)>>>,
+    plugin_input_meta: PluginInputMeta,
     plugin_input_subs: BTreeMap<String, Subscription>,
-    plugin_block_cache: std::cell::RefCell<
-        BTreeMap<
-            (PathBuf, usize, String, String),
-            (
-                Rc<()>,
-                Option<Rc<()>>,
-                Option<u64>,
-                Result<crate::plugins::ui::UiNode, String>,
-            ),
-        >,
-    >,
+    plugin_block_cache: PluginBlockCache,
     plugin_view_cache: std::cell::RefCell<
         BTreeMap<plugin_ui::PluginViewCacheKey, plugin_ui::CachedPluginView>,
     >,
     plugin_kanban_scrolls: std::cell::RefCell<BTreeMap<String, ScrollHandle>>,
-    plugin_diagnostics: std::cell::RefCell<
-        BTreeMap<(String, Option<PathBuf>), Vec<crate::plugins::runtime::PluginDiagnostic>>,
-    >,
+    plugin_diagnostics: PluginDiagnosticsMap,
     plugin_browser: plugin_settings::Browser,
     official_plugins_enabled: bool,
     plugin_catalog: Option<crate::plugins::catalog::PluginCatalog>,

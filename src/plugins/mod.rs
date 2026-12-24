@@ -1,5 +1,7 @@
 pub(crate) mod catalog;
 pub(crate) mod runtime;
+#[cfg(test)]
+pub(crate) mod test_fixtures;
 pub(crate) mod ui;
 
 use std::{

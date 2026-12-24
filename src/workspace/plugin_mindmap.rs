@@ -394,6 +394,7 @@ impl RenderOnce for MindMapView {
         let can_fit = toolbar_map.pan.is_some()
             && toolbar_size.width > px(0.)
             && toolbar_size.height > px(0.);
+        type ToolbarAction = Box<dyn Fn(&mut Window, &mut App)>;
         let pill_btn = |btn_id: &'static str,
                         selector: &'static str,
                         label: &'static str,
@@ -401,7 +402,7 @@ impl RenderOnce for MindMapView {
                         enabled: bool,
                         active_focus: &FocusHandle,
                         refocus: bool,
-                        action: Box<dyn Fn(&mut Window, &mut App)>| {
+                        action: ToolbarAction| {
             let fg = if enabled {
                 colors.fg
             } else {

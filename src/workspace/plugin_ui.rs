@@ -67,6 +67,12 @@ impl DocPluginHistory {
     }
 }
 
+type ViewCacheProbe = (
+    Option<std::rc::Rc<()>>,
+    Option<PathBuf>,
+    Option<(u64, std::ops::Range<usize>, usize)>,
+);
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct PluginViewCacheKey {
     slot: usize,
@@ -823,7 +829,7 @@ impl Workspace {
         slot: usize,
         plugin_id: &str,
         effects: Vec<PluginEffect>,
-        mut window: Option<&mut Window>,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         enum VaultWrite {
@@ -1018,7 +1024,7 @@ impl Workspace {
                     }
                     cx.notify();
                 };
-                if let Some(win) = window.as_deref_mut() {
+                if let Some(win) = window {
                     self.mutate_vault(win, cx, apply_batch, run_deferred);
                 } else {
                     // OnSave hooks fire with `window: None` right after `sync_mobile`.
@@ -1054,7 +1060,7 @@ impl Workspace {
             }
         }
 
-        if let Some(win) = window.as_deref_mut() {
+        if let Some(win) = window {
             for (target, beside) in deferred_opens {
                 if self
                     .vault
@@ -1079,15 +1085,7 @@ impl Workspace {
         }
     }
 
-    fn plugin_view_cache_probe(
-        &self,
-        slot: usize,
-        cx: &App,
-    ) -> (
-        Option<std::rc::Rc<()>>,
-        Option<PathBuf>,
-        Option<(u64, std::ops::Range<usize>, usize)>,
-    ) {
+    fn plugin_view_cache_probe(&self, slot: usize, cx: &App) -> ViewCacheProbe {
         let vault_rev = self.vault.as_ref().map(|v| v.content_revision.clone());
         let editor = self.panes[slot].editor();
         let doc_path = editor

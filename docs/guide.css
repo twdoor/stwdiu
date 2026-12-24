@@ -83,7 +83,7 @@ article p + p { margin-top: 1rem }
 article strong, article th { color: var(--ink); font-weight: 650 }
 article a { color: var(--accent) }
 article a:hover { text-decoration-thickness: 2px }
-article ol { padding-left: 1.5rem }
+article ol, article ul { padding-left: 1.5rem }
 article li { padding-left: .35rem; margin-bottom: .65rem }
 article li::marker { color: var(--accent); font-weight: 600 }
 article img { margin: 1.8rem auto; border-radius: .75rem }

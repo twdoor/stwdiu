@@ -30,7 +30,10 @@ Updates require a compatible signing key. A local debug build usually cannot ins
 ## Organize and customize
 
 - In the library, use **New shelf** to group vaults. The menu on a book lets you assign a shelf, pick a cover image or choose a color.
-- **Settings** includes writing preferences, appearance and keyboard shortcuts. Under **Writing**, choose **Import template folder** and select a desktop plugin folder containing `plugin.toml`, `starter.md` and an optional `style.toml`. Stwdiu validates and copies those files. Reimport a folder with the same template ID to update it. The original folder stays untouched.
+- **Settings** includes writing preferences, spellcheck dictionaries, appearance, plugins, and keyboard shortcuts.
+- Under **Settings → Plugins**, turn on the **Official catalog** to browse, install, update, and uninstall signed v2 plugins (check permissions and `min_app_version` before installing). Use **Import plugin folder** to copy a local v1 or v2 plugin folder including `plugin.toml`, Markdown templates, Lua scripts, CSS, and themes. Reimport a folder with the same ID to update it. The original folder stays untouched. Vault-local plugins inside `.twome/plugins/` stay paused until you trust the vault on this device.
+- Standalone plugin page views open directly inside the mobile navigation stack with Back/Forward/Refresh. Template-backed interactive views run natively by touch: **Kanban** supports long-press drag-and-drop and tap-to-edit cards, **Whiteboard** supports touch drawing, panning, selection, and inline text editing, and **Mind Map** includes a floating bottom touch toolbar (**Add child**, **Add sibling**, **Edit**, **Delete**, **Fit**).
+- Multilingual spellcheck downloads install Hunspell dictionaries directly as raw binary files (preserving non-UTF-8 encodings such as ISO-8859-1) under device storage.
 - Open **Toggle sidebar** from the Command panel for project navigation. Use **Split view** inside a document to choose a second document. Wide screens show both panes. Tap a pane to edit it. On narrow screens, use the switch button to move between the two histories. Choose **Switch to single pane** to close the other document.
 
 ## Find a file or run a command
@@ -66,7 +69,7 @@ If a standalone text reopens without an index, Stwdiu loads it when you request 
 
 ## Shared vault history
 
-Stwdiu uses the same per-device records in `.twome` as desktop. Opening or refreshing a linked vault reads other devices’ recent documents, cursor positions, activity, goals and covers. Each device writes its own record. A folder sync app must include hidden files for these records and wiki category defaults to travel with the vault. Library shelves, app preferences and imported template plugins are local to the device.
+Stwdiu uses the same per-device records in `.twome` as desktop. Opening or refreshing a linked vault reads other devices’ recent documents, cursor positions, activity, goals and covers, and syncs `.twome/spellcheck.toml`, `.twome/dictionary.txt` (union-merging words on conflict), `.twome/plugins.toml`, and `.twome/plugin-data/*.json`. Each device writes its own session record. A folder sync app must include hidden files for these records and wiki category defaults to travel with the vault. Library shelves, app preferences, vault plugin trust, and imported global plugins are local to the device.
 
 ## Conflicts and recovery
 

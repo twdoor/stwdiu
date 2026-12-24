@@ -1,3 +1,9 @@
+type MobileExportTarget = (
+    Option<(Arc<dyn VaultProvider>, String)>,
+    PathBuf,
+    PathBuf,
+);
+
 pub(super) mod drag;
 mod library;
 mod links;
@@ -1402,13 +1408,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(in crate::workspace) fn mobile_export_target(
-        &self,
-    ) -> Option<(
-        Option<(Arc<dyn VaultProvider>, String)>,
-        PathBuf,
-        PathBuf,
-    )> {
+    pub(in crate::workspace) fn mobile_export_target(&self) -> Option<MobileExportTarget> {
         let phone = self.mobile.as_ref()?;
         let id = phone.library.current.id()?;
         let vault_root = self.vault.as_ref()?.root.clone();

@@ -65,6 +65,7 @@
             <h2>Personalization</h2>
             <a href="#shortcuts">Keyboard shortcuts</a>
             <a href="#appearance">Appearance</a>
+            <a href="#plugins">Plugins</a>
             <a href="#templates">Local templates</a>
           </div>
         </nav>
@@ -137,11 +138,13 @@
         <p>In a manuscript, press <kbd>Enter</kbd> for a paragraph, <kbd>Shift+Enter</kbd> for a single line break, or <kbd>Enter</kbd> twice for a scene break. Press <kbd>Backspace</kbd> immediately to undo the shortcut. In a regular text, one Enter starts a new line and two start a paragraph.</p>
         <h3>Rename a document</h3>
         <p>Double-click the title at the top of an open document or a chapter heading in the manuscript. Stwdiu saves the new title inside the Markdown and keeps the filename stable. A chapter rename also updates its linked outline rows and manuscript labels.</p>
+        <h3>Spellcheck and export</h3>
+        <p>Turn on multilingual spellcheck in <strong>Settings → Writing</strong> and choose a default language plus optional extra languages per device or per vault. Download additional Hunspell dictionaries in Settings. Use <strong>Export</strong> on any document or manuscript to preview and export print-ready PDF or EPUB files.</p>
       </section>
 
       <section id="navigation">
         <h2>Search and split view</h2>
-        <p>Press <kbd>Ctrl+Space</kbd> to open the Command panel. Type part of a title or path to find a document. Start with <code>&gt;</code> to search commands only. For example, type <code>&gt; split chapter</code> while drafting a manuscript.</p>
+        <p>Press <kbd>Ctrl+Space</kbd> to open the Command panel. Type part of a title or path to find a document. Start with <code>&gt;</code> to search commands only. For example, type <code>&gt; split chapter</code> while drafting a manuscript. Use <kbd>Ctrl+F</kbd> or <kbd>Ctrl+H</kbd> to find and replace inside the active document, or open <strong>Search vault</strong> to search prose across every file.</p>
         <p>Select <strong>Split</strong> in the top bar and choose a file to open beside your draft. You can also Ctrl-click a search result or an internal link. Drag the divider to adjust the panes, then choose <strong>Single pane</strong> to return.</p>
         <p>Below 900 pixels wide, the active file fills the window. Use the switch button in the top bar to see the other file. Widen the window to restore the split.</p>
         <img src="assets/split.webp" loading="lazy" width="2360" height="1280" alt="The Lake Orin wiki entry open beside the first chapter of The Far Shore">
@@ -242,6 +245,16 @@ flowchart LR
         <p>On Windows, settings live in <code>%APPDATA%\twome\config.toml</code>. On Linux, settings live in <code>$XDG_CONFIG_HOME/twome/config.toml</code>, usually <code>~/.config/twome/config.toml</code>. An optional <code>theme.toml</code> beside it overrides matching settings. Changes reload while Stwdiu runs.</p>
       </section>
 
+      <section id="plugins">
+        <h2>Plugins</h2>
+        <p>Extend Stwdiu with custom templates, commands, side panels, live Markdown blocks, themes, export styles, and interactive boards. Open <strong>Settings → Plugins</strong> and turn on the <strong>Official catalog</strong> to browse and install signed plugins such as Kanban, Canvas (whiteboard and mind map), Writing Sprints, Theme Pack, and Export Styles.</p>
+        <ul>
+          <li><strong>Permissions and safety</strong>: Scripts run in a sandboxed Lua 5.4 runtime with declared permissions (<code>vault.read</code>, <code>vault.write</code>, <code>editor.write</code>). The plugin list shows source, status, and write access before you install.</li>
+          <li><strong>Global vs vault plugins</strong>: Global plugins live in your config <code>plugins/</code> folder. Vault plugins inside <code>.twome/plugins/</code> stay paused until you explicitly trust that vault on your device; you can revoke trust anytime from the plugin menu.</li>
+          <li><strong>Interactive tools</strong>: Open standalone views or template-backed Kanban boards, whiteboards, and mind maps from the collapsible <strong>Tools</strong> section in the sidebar or the Command panel (press <kbd>Ctrl+Enter</kbd> to open a view beside your draft).</li>
+        </ul>
+      </section>
+
       <section id="templates">
         <h2>Local templates</h2>
         <p>Use a template to give each research note the same sections. In your Stwdiu config directory, create a folder called <code>plugins/research-note</code>. Save these two UTF-8 files directly inside it.</p>
@@ -271,6 +284,7 @@ layout = "fields"
 tone = "accent"</code></pre>
         <p>Section names must match the headings exactly. Starter changes apply to new documents. On a device without the plugin, existing notes appear in <strong>Texts</strong> and still open in the editor.</p>
         <p>If the command is missing, check the plugin folder and the error message at the bottom of the window. Compare your files with the <a href="https://github.com/twdoor/stwdiu/tree/main/examples/plugins/character-sheet">character sheet example</a>.</p>
+        <p>For v2 plugins with Lua scripts, conditional template blocks (<code>{{#if key}}...{{else}}...{{/if}}</code>), themes, export styles, and interactive views, see the <a href="https://github.com/twdoor/stwdiu/blob/main/REFERENCE.md">plugin reference</a>.</p>
       </section>
       <a class="text-link" href="#top">Back to the top</a>
     </article>

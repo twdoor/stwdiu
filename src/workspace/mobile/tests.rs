@@ -4036,17 +4036,11 @@ end
 }
 
 #[gpui::test]
-#[ignore = "uses the sibling stwdiu-plugins checkout"]
 fn kanban_template_uses_mobile_provider_autosave(cx: &mut TestAppContext) {
     cx.update(ely_core::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/kanban");
-    let plugin_dir = files.path().join("config/plugins/kanban");
-    fs::create_dir_all(&plugin_dir).unwrap();
-    for file in ["plugin.toml", "main.lua", "board.md"] {
-        fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
-    }
+    crate::plugins::test_fixtures::install_kanban_fixture(&files.path().join("config"));
     let handle = open_story(cx, files.path(), &provider);
     let key = handle
         .update(cx, |view, _, _| {
@@ -4121,7 +4115,6 @@ fn kanban_template_uses_mobile_provider_autosave(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "uses the sibling stwdiu-plugins checkout"]
 fn kanban_template_tap_completion_and_follow(cx: &mut TestAppContext) {
     cx.update(ely_core::init_for_tests);
     let files = tempfile::tempdir().unwrap();
@@ -4131,12 +4124,7 @@ fn kanban_template_tap_completion_and_follow(cx: &mut TestAppContext) {
         path.into(),
         "<!-- twome: template official.kanban.board -->\n# Outline\n\n## To do\n".into(),
     );
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/kanban");
-    let plugin_dir = files.path().join("config/plugins/kanban");
-    fs::create_dir_all(&plugin_dir).unwrap();
-    for file in ["plugin.toml", "main.lua", "board.md"] {
-        fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
-    }
+    crate::plugins::test_fixtures::install_kanban_fixture(&files.path().join("config"));
     let handle = open_story(cx, files.path(), &provider);
     let mut app = VisualTestContext::from_window(handle.into(), cx);
     app.run_until_parked();
@@ -4181,18 +4169,12 @@ fn kanban_template_tap_completion_and_follow(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "uses the sibling stwdiu-plugins checkout"]
 fn whiteboard_touch_draw_move_and_edit(cx: &mut TestAppContext) {
     use gpui::{TouchPhase, point};
     cx.update(ely_core::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/canvas");
-    let plugin_dir = files.path().join("config/plugins/canvas");
-    fs::create_dir_all(&plugin_dir).unwrap();
-    for file in ["plugin.toml", "main.lua", "whiteboard.md", "mindmap.md"] {
-        fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
-    }
+    crate::plugins::test_fixtures::install_canvas_fixture(&files.path().join("config"));
     let handle = open_story(cx, files.path(), &provider);
     let key = handle
         .update(cx, |view, _, _| {
@@ -4277,17 +4259,10 @@ fn whiteboard_touch_draw_move_and_edit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "uses the sibling stwdiu-plugins checkout"]
 fn sprint_panel_opens_and_closes_on_mobile(cx: &mut TestAppContext) {
     cx.update(ely_core::init_for_tests);
     let files = tempfile::tempdir().unwrap();
-    let source =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/writing-sprints");
-    let plugin_dir = files.path().join("config/plugins/writing-sprints");
-    fs::create_dir_all(&plugin_dir).unwrap();
-    for file in ["plugin.toml", "main.lua"] {
-        fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
-    }
+    crate::plugins::test_fixtures::install_writing_sprints_fixture(&files.path().join("config"));
     let (handle, _) = open_local_draft(cx, files.path());
     let mut app = VisualTestContext::from_window(handle.into(), cx);
     app.run_until_parked();
@@ -4306,17 +4281,11 @@ fn sprint_panel_opens_and_closes_on_mobile(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "uses the sibling stwdiu-plugins checkout"]
 fn mindmap_fits_phone_and_renames_inside_topic(cx: &mut TestAppContext) {
     cx.update(ely_core::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/canvas");
-    let plugin_dir = files.path().join("config/plugins/canvas");
-    fs::create_dir_all(&plugin_dir).unwrap();
-    for file in ["plugin.toml", "main.lua", "whiteboard.md", "mindmap.md"] {
-        fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
-    }
+    crate::plugins::test_fixtures::install_canvas_fixture(&files.path().join("config"));
     let handle = open_story(cx, files.path(), &provider);
     let key = handle
         .update(cx, |view, _, _| {

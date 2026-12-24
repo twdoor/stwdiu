@@ -1359,4 +1359,155 @@ end
         state.borrow_mut().clear();
         assert!(rt.exec_command("big_value", &input).is_err());
     }
+
+    #[test]
+    fn vault_document_text_json_time_and_write_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(dir.path()).unwrap();
+        let note_path = vault
+            .create_file(
+                Path::new("Texts/Alpha.md"),
+                "# Alpha\n\n## Intro\n\nHello world! Second sentence? #plot [[Beta]]".into(),
+            )
+            .unwrap();
+        vault
+            .create_file(
+                Path::new("Texts/Beta.md"),
+                "<!-- twome: template demo.tpl -->\n# Beta\n\nTemplate words here.".into(),
+            )
+            .unwrap();
+        let ms_path = vault.create(Kind::Manuscript, "Book").unwrap();
+        vault
+            .save(
+                &ms_path,
+                "# Book\n\n## Chapters\n- [Alpha](../Texts/Alpha.md)\n".into(),
+            )
+            .unwrap();
+
+        let doc = DocumentSnapshot {
+            path: "Texts/Alpha.md".into(),
+            title: "Alpha".into(),
+            kind: Kind::Text,
+            text: "# Alpha\n\n## Intro\n\nHello world! Second sentence? #plot [[Beta]]".into(),
+            words: 6,
+            selection: Some("Hello world".into()),
+            selection_range: Some((19, 30)),
+            cursor: Some(30),
+            template_id: None,
+            tags: vec!["plot".into()],
+        };
+        let rt = make_runtime(
+            vec![Permission::VaultRead, Permission::VaultWrite],
+            r##"
+function test_all()
+    assert(type(stwdiu.vault.name()) == "string")
+    assert(#stwdiu.vault.list({ folder = "Texts" }) == 2)
+    assert(#stwdiu.vault.list({ kind = "manuscript" }) == 1)
+    assert(#stwdiu.vault.list({ template = "demo.tpl" }) == 1)
+    assert(#stwdiu.vault.list({ tag = "PLOT" }) == 1)
+
+    local d = stwdiu.vault.read("Texts/Alpha.md")
+    assert(d and d.title == "Alpha")
+    local wl = stwdiu.vault.wikilink("Texts/Beta.md")
+    assert(type(wl) == "string" and wl:find("Beta", 1, true))
+    assert(#stwdiu.vault.search("Second", 10) == 1)
+    local links = stwdiu.vault.links("Texts/Alpha.md")
+    assert(links and links.outgoing and links.incoming)
+    local ch = stwdiu.vault.chapters("Manuscripts/Book.md")
+    assert(ch and #ch == 1 and ch[1].title == "Alpha")
+    local st = stwdiu.vault.stats()
+    assert(st.documents >= 3 and st.total_words >= st.plain_words)
+
+    assert(stwdiu.document.cursor == 30)
+    assert(stwdiu.document.selection_range.start == 19)
+    assert(stwdiu.document.selection_range.finish == 30)
+    assert(#stwdiu.document.headings == 2 and stwdiu.document.headings[2].text == "Intro")
+
+    assert(stwdiu.text.word_count("one two three") == 3)
+    assert(stwdiu.text.sentence_count("One. Two! Three?") == 3)
+    assert(stwdiu.text.reading_minutes("word word word", 200) >= 0.0)
+    local freqs = stwdiu.text.word_frequencies("castle road castle stone castle", 4, 2)
+    assert(freqs[1].word == "castle" and freqs[1].count == 3)
+    assert(stwdiu.text.slugify("Hello, World!") == "hello-world")
+    assert(stwdiu.text.trim("  hi  ") == "hi")
+    assert(#stwdiu.text.split_lines("a\nb\nc") == 3)
+
+    local enc = stwdiu.json.encode({ ok = true, n = 42 })
+    local dec = stwdiu.json.decode(enc)
+    assert(dec.ok == true and dec.n == 42)
+
+    assert(type(stwdiu.time.date()) == "string")
+    assert(type(stwdiu.time.time()) == "string")
+    assert(type(stwdiu.time.datetime()) == "string")
+    assert(type(stwdiu.time.timestamp()) == "number")
+
+    stwdiu.vault.create("Texts/New.md", "# New\n", true)
+    stwdiu.vault.write("Texts/Alpha.md", "# Updated\n")
+    return "ok"
+end
+function bad_traversal()
+    stwdiu.vault.create("../escape.md", "nope")
+end
+function bad_ext()
+    stwdiu.vault.write("Texts/run.sh", "echo hi")
+end
+"##,
+        );
+        let state = RefCell::new(BTreeMap::new());
+        let settings = BTreeMap::new();
+        let input = CallInput {
+            vault: Some(&vault),
+            document: Some(&doc),
+            settings: &settings,
+            state: &state,
+        };
+        let out = rt.exec_command("test_all", &input).unwrap();
+        assert_eq!(out.value.as_deref(), Some("ok"));
+        assert!(out.effects.iter().any(|e| matches!(
+            e,
+            PluginEffect::CreateDocument { path, open: true, .. } if path == "Texts/New.md"
+        )));
+        assert!(out.effects.iter().any(|e| matches!(
+            e,
+            PluginEffect::WriteDocument { path, .. } if path == "Texts/Alpha.md"
+        )));
+        assert!(rt.exec_command("bad_traversal", &input).is_err());
+        assert!(rt.exec_command("bad_ext", &input).is_err());
+        let _ = note_path;
+    }
+
+    #[test]
+    fn sandbox_globals_and_max_effects_enforced() {
+        let rt = make_runtime(
+            vec![],
+            r#"
+function check_sandbox()
+    assert(coroutine == nil)
+    assert(print == nil)
+    assert(warn == nil)
+    assert(string.dump == nil)
+    assert(os == nil and io == nil and package == nil and debug == nil)
+    return "clean"
+end
+function flood_effects()
+    for i = 1, 70 do
+        stwdiu.app.notify("n" .. i)
+    end
+end
+"#,
+        );
+        let state = RefCell::new(BTreeMap::new());
+        let settings = BTreeMap::new();
+        let input = CallInput {
+            vault: None,
+            document: None,
+            settings: &settings,
+            state: &state,
+        };
+        assert_eq!(
+            rt.exec_command("check_sandbox", &input).unwrap().value.as_deref(),
+            Some("clean")
+        );
+        assert!(rt.exec_command("flood_effects", &input).is_err());
+    }
 }

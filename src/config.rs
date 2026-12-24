@@ -997,14 +997,14 @@ pub fn apply_plugin_theme(
         if let Some(mode) = mode_str {
             document["appearance"]["mode"] = toml_edit::value(mode);
         }
-        let is_dark = match mode_str.or_else(|| {
-            document["appearance"]
-                .get("mode")
-                .and_then(toml_edit::Item::as_str)
-        }) {
-            Some("light") => false,
-            _ => true,
-        };
+        let is_dark = !matches!(
+            mode_str.or_else(|| {
+                document["appearance"]
+                    .get("mode")
+                    .and_then(toml_edit::Item::as_str)
+            }),
+            Some("light")
+        );
         let base_scheme = if is_dark { &dark_scheme } else { &light_scheme };
         document["appearance"]["colors"] = base_scheme["appearance"]["colors"].clone();
         if let Some(colors) = appearance.get("colors").and_then(Value::as_table) {

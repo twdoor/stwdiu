@@ -1410,4 +1410,55 @@ mod tests {
         let cd_empty = eval_node(r#"return ui.countdown()"#).unwrap();
         assert!(matches!(cd_empty, UiNode::Countdown { seconds: 0, duration: 1, running: false, .. }));
     }
+
+    #[test]
+    fn all_builders_depth_limit_and_countdown_helper() {
+        let tree = eval_node(
+            r#"
+            return ui.column({
+                ui.row({ ui.badge("New", "accent"), ui.muted("Sub"), ui.divider() }, { wrap = true }),
+                ui.grid(2, {
+                    ui.stat("Words", "1200", { detail = "+200", tone = "success" }),
+                    ui.progress(50, 100, { label = "Goal", tone = "success" }),
+                }),
+                ui.kv({ { key = "POV", value = "Mira" } }),
+                ui.table({ "A", "B" }, { { "1", "2" } }),
+                ui.bar_chart({ { label = "Ch1", value = 10, max = 20 } }),
+                ui.callout("Watch tone", { title = "Note", tone = "warning" }),
+                ui.markdown("**Bold** text"),
+                ui.code("local x = 1", "lua"),
+                ui.button("Run", "run_it", { tone = "accent" }),
+                ui.link("Open", "Texts/Alpha.md"),
+                ui.input("q", "", "search", { placeholder = "Find..." }),
+                ui.toggle("Enabled", true, "toggle_it"),
+                ui.tabs("a", { { id = "a", label = "A" }, { id = "b", label = "B" } }, "tab_it"),
+                ui.timeline({ { title = "Beat 1", date = "Day 1", path = "Texts/Alpha.md" } }),
+                ui.card({ title = "Timer" }, { ui.countdown({ seconds = 10, duration = 60, running = true }) }),
+            })
+        "#,
+        )
+        .unwrap();
+        assert!(tree.has_running_countdown());
+        assert!(!eval_node(r#"return ui.countdown({ seconds = 10, duration = 60, running = false })"#)
+            .unwrap()
+            .has_running_countdown());
+
+        // Deeply nested columns exceed MAX_UI_DEPTH (32).
+        let deep = r#"
+            local node = ui.text("leaf")
+            for i = 1, 40 do
+                node = ui.column({ node })
+            end
+            return node
+        "#;
+        assert!(eval_node(deep).is_err());
+
+        // Oversized bar_chart / tabs / timeline / kv hit MAX_UI_NODES.
+        let big_kv = r#"
+            local items = {}
+            for i = 1, 2100 do items[i] = { key = "k" .. i, value = "v" } end
+            return ui.kv(items)
+        "#;
+        assert!(eval_node(big_kv).is_err());
+    }
 }

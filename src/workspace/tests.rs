@@ -7060,7 +7060,6 @@ end
 }
 
 #[gpui::test]
-#[ignore = "uses the sibling stwdiu-plugins checkout"]
 fn kanban_template_native_edit_and_drag(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
@@ -7069,12 +7068,7 @@ fn kanban_template_native_edit_and_drag(cx: &mut TestAppContext) {
     let docks = vault.create(Kind::Text, "North Docks").unwrap();
     vault.create(Kind::Text, "South Gate").unwrap();
     drop(vault);
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins/kanban");
-    let plugin_dir = config.path().join("plugins/kanban");
-    fs::create_dir_all(&plugin_dir).unwrap();
-    for file in ["plugin.toml", "main.lua", "board.md"] {
-        fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
-    }
+    crate::plugins::test_fixtures::install_kanban_fixture(config.path());
     cx.update(ely_core::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
@@ -7509,7 +7503,6 @@ end
 }
 
 #[gpui::test]
-#[ignore = "uses the sibling stwdiu-plugins checkout"]
 fn official_canvas_and_sprints_work_in_workspace(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
@@ -7520,21 +7513,9 @@ fn official_canvas_and_sprints_work_in_workspace(cx: &mut TestAppContext) {
         .save(&draft, "# Prologue\n\nOne two three four.".into())
         .unwrap();
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stwdiu-plugins/plugins");
-    for (slug, files) in [
-        ("kanban", &["plugin.toml", "main.lua", "board.md"][..]),
-        (
-            "canvas",
-            &["plugin.toml", "main.lua", "whiteboard.md", "mindmap.md"][..],
-        ),
-        ("writing-sprints", &["plugin.toml", "main.lua"][..]),
-    ] {
-        let dir = config.path().join("plugins").join(slug);
-        fs::create_dir_all(&dir).unwrap();
-        for file in files {
-            fs::copy(root.join(slug).join(file), dir.join(file)).unwrap();
-        }
-    }
+    crate::plugins::test_fixtures::install_kanban_fixture(config.path());
+    crate::plugins::test_fixtures::install_canvas_fixture(config.path());
+    crate::plugins::test_fixtures::install_writing_sprints_fixture(config.path());
 
     cx.update(ely_core::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {

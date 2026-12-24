@@ -212,6 +212,7 @@ name = "My Addon"
 description = "Commands, custom views, templates, and blocks"
 author = "Your Name"
 plugin_version = "1.0.0"
+min_app_version = "0.9.0"
 icon = "sparkles"
 entry = "main.lua"
 permissions = ["vault.read", "vault.write", "editor.write"]
@@ -234,6 +235,8 @@ id = "transform"
 name = "Transform selection"
 context = "selection"   # always | vault | document | editor | selection
 handler = "transform_selection"
+# Static insert commands require editor.write in permissions:
+# insert = "---\n"
 
 [[views]]
 id = "board"
@@ -271,20 +274,22 @@ max = 20000
 
 #### Sandboxed Lua API (`stwdiu`)
 
-Scripts execute in a sandboxed Lua 5.4 VM (16 MiB memory cap, execution instruction/time guard, no `os`/`io`/`package`/`debug`/`ffi`). Capabilities are explicitly declared in `permissions`:
+Scripts execute in a sandboxed Lua 5.4 VM (16 MiB memory cap, execution instruction/time guard, no `os`/`io`/`package`/`debug`/`ffi`/`coroutine`/`print`/`warn`/`string.dump`, text chunks only). Limits per call/plugin: `stwdiu.state` persists to `.twome/plugin-data/<id>.json` (max `256` keys, `128`-byte keys, `512` KiB serialized JSON), at most `64` host effects per call, and declarative UI trees cap at depth `32` and `2,000` nodes. Capabilities are explicitly declared in `permissions`:
 
 | Namespace | Key functions |
 | --- | --- |
 | `stwdiu.plugin` | `id`, `name`, `version` |
 | `stwdiu.settings` | `get(key)`, `all()` |
 | `stwdiu.state` | `get(key, default)`, `set(key, value)`, `all()` |
-| `stwdiu.document` | `path`, `title`, `kind`, `text`, `words`, `selection`, `selection_range`, `cursor`, `template_id`, `tags`, `headings` |
-| `stwdiu.vault` | `name()`, `list(filter?)`, `read(path)`, `wikilink(path)`, `search(query, limit?)`, `links(path)`, `chapters(path)`, `stats()` (`vault.read`); `create(path, content, open?)`, `write(path, content)` (`vault.write`, `.md` files inside vault only) |
+| `stwdiu.document` | `path`, `title`, `kind`, `text`, `words`, `selection`, `selection_range` (`{ start, finish }`), `cursor`, `template_id`, `tags`, `headings` (`{ level, text, line }[]`) |
+| `stwdiu.vault` | `name()`, `list({ kind?, folder?, template?, tag? }?)`, `read(path)`, `wikilink(path)`, `search(query, limit?)`, `links(path)`, `chapters(path)`, `stats()` (`vault.read`); `create(path, content, open?)`, `write(path, content)` (`vault.write`, `.md` files inside vault only) |
 | `stwdiu.editor` | `insert(text)`, `replace_selection(text)`, `set_text(text)` (`editor.write`) |
-| `stwdiu.app` | `notify(msg)`, `open(path, beside?)`, `open_view(id)`, `set_diagnostics(list)` |
+| `stwdiu.app` | `notify(msg)`, `open(path, beside?)`, `open_view(id)`, `set_diagnostics({ line?, severity, message }[])` (scoped per plugin and document, styled by `severity` tone) |
 | `stwdiu.text` | `word_count(s)`, `sentence_count(s)`, `reading_minutes(s, wpm?)`, `word_frequencies(s, min_len?, limit?)`, `slugify(s)`, `trim(s)`, `split_lines(s)` |
 | `stwdiu.time` / `stwdiu.json` | `date()`, `time()`, `datetime()`, `timestamp()`, `encode(val)`, `decode(str)` |
 | `stwdiu.ui` | Declarative native UI builders: `column`, `row`, `grid`, `card`, `heading`, `text`, `muted`, `badge`, `stat`, `progress`, `kv`, `table`, `bar_chart`, `callout`, `markdown`, `code`, `divider`, `button`, `link`, `input`, `toggle`, `tabs`, `timeline`, `kanban`, `whiteboard`, `mindmap`, `countdown`. Interactive controls invoke `on_action(action, payload)`. |
+
+Vault-local plugins in `<vault>/.twome/plugins/` stay paused until you explicitly trust the vault on this device. Trust is stored strictly in device-local `plugins.toml` (never auto-trusted from a synced `.twome/plugins.toml`) and can be reviewed or revoked anytime from **Settings → Plugins**.
 
 ### Documents with interactive views
 
@@ -319,11 +324,24 @@ In a template view, pass inline links through unchanged in Kanban titles and not
 | `toggle_card`, `delete_card` | `card` |
 | `move_card` | `card`, destination `column`, zero-based `index` after removing the source card |
 
+`stwdiu.ui.whiteboard(board, { id = stwdiu.document.path, on_change = "draw", height? })` renders an infinite zoomable canvas with sticky notes, shapes, freehand strokes, connectors, inline editing, snap guides, and undo/redo. `board` is `{ shapes = { { key, kind, x, y, w, h, hue?, width?, label?, text?, points?, hidden?, locked? } }, links = { { key, from, to, label?, elbow? } } }`. Non-finite coordinates and oversized point arrays are clamped/dropped by the host. When `on_change` is provided, every committed change sends the updated board JSON string to `on_action(action, payload)`.
+
+`stwdiu.ui.mindmap(root, { id = stwdiu.document.path, selected?, viewport?, on_select?, on_add?, on_remove?, on_rename?, on_viewport?, height? })` renders an interactive branching tree where `root` is `{ key, text, children = { ... } }` and `viewport` is `{ x, y, zoom }`. Actions invoke `on_action`: `on_select` passes the topic `key` (or `""` to clear), `on_add` passes the parent topic `key`, `on_remove` passes the topic `key`, `on_rename` passes JSON `{ "key": "...", "text": "..." }`, and `on_viewport` passes JSON `{ "x", "y", "zoom" }`.
+
 `stwdiu.ui.countdown({ seconds = remaining, duration = total, running = true, label = "Writing" })` displays seconds left and requests a redraw every second while visible. Compute the remaining seconds from `stwdiu.time.timestamp()` in the view handler so closing the panel does not reset a session. Negative values display overtime. The plugin owns the start, pause and finish actions.
 
-### Template variables and rich `style.toml` layouts
+### Template variables, conditionals, and rich `style.toml` layouts
 
-Template `starter.md` files support built-in placeholders (`{{title}}`, `{{date}}`, `{{time}}`, `{{datetime}}`, `{{vault}}`) as well as any custom field `{{key}}` defined under `[[templates.fields]]`.
+Template `starter.md` files support built-in placeholders (`{{title}}`, `{{date}}`, `{{time}}`, `{{datetime}}`, `{{vault}}`), custom fields `{{key}}` defined under `[[templates.fields]]`, and conditional blocks/inline expressions:
+
+```markdown
+{{#if notes}}
+## Revision Notes
+{{notes}}
+{{else}}
+No revision notes yet.
+{{/if}}
+```
 
 In `style.toml`, both v1 and v2 templates support:
 

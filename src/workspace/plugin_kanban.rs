@@ -970,7 +970,7 @@ impl Workspace {
             }
             scrolls
                 .entry(board_key.clone())
-                .or_insert_with(ScrollHandle::new)
+                .or_default()
                 .clone()
         };
         let board = Rc::new(Board {
