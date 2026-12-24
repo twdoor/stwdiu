@@ -30,7 +30,7 @@ use super::{
     edge_surface::page_radius,
     plugin_whiteboard::WhiteboardView,
     responsive,
-    view::{Field, button, column, icon, icon_button, row, small_label},
+    view::{Field, column, icon, icon_button, row, small_label},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -537,20 +537,7 @@ impl Workspace {
                 self.plugins.bump_revision();
                 self.plugin_block_cache.borrow_mut().clear();
                 self.apply_plugin_effects(slot, out.effects, Some(window), cx);
-                if let Page::PluginView {
-                    plugin_id: pid,
-                    view_id: vid,
-                } = self.panes[slot].page.clone()
-                {
-                    self.prepare_plugin_view_inputs(slot, &pid, &vid, window, cx);
-                } else if let Some(view) = self.panes[slot].document()
-                    .and_then(|path| self.document_plugin_view(path)).cloned()
-                {
-                    self.prepare_plugin_view_inputs(slot, &view.plugin_id, &view.id, window, cx);
-                }
-                if let Some(SidePanel::Plugin(pid, vid)) = self.panes[slot].panel.clone() {
-                    self.prepare_plugin_view_inputs(slot, &pid, &vid, window, cx);
-                }
+                self.prepare_all_plugin_view_inputs(window, cx);
                 cx.notify();
             }
             Err(err) => self.set_status(err, cx),
@@ -850,6 +837,75 @@ impl Workspace {
             .map_err(|err| format!("{err:#}"))
     }
 
+    pub(super) fn clear_plugin_inputs(&mut self) {
+        self.plugin_inputs.clear();
+        self.plugin_input_meta.clear();
+        self.plugin_input_subs.clear();
+    }
+
+    pub(super) fn prepare_all_plugin_view_inputs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut active_keys = std::collections::BTreeSet::new();
+        for slot in 0..2 {
+            let page_target = match self.panes[slot].page.clone() {
+                Page::PluginView { plugin_id, view_id } => Some((plugin_id, view_id)),
+                _ => self.panes[slot]
+                    .document()
+                    .and_then(|path| self.document_plugin_view(path))
+                    .map(|view| (view.plugin_id.clone(), view.id.clone())),
+            };
+            if let Some((pid, vid)) = page_target
+                && let Ok(tree) = self.evaluate_plugin_view_with_effects(slot, &pid, &vid, cx)
+            {
+                self.sync_plugin_inputs_for_tree(slot, &pid, &tree, window, cx, Some(&mut active_keys));
+            }
+            if let Some(SidePanel::Plugin(pid, vid)) = self.panes[slot].panel.clone()
+                && let Ok(tree) = self.evaluate_plugin_view_with_effects(slot, &pid, &vid, cx)
+            {
+                self.sync_plugin_inputs_for_tree(slot, &pid, &tree, window, cx, Some(&mut active_keys));
+            }
+        }
+        self.plugin_inputs.retain(|k, _| active_keys.contains(k));
+        self.plugin_input_meta.retain(|k, _| active_keys.contains(k));
+        self.plugin_input_subs.retain(|k, _| active_keys.contains(k));
+    }
+
+    fn evaluate_plugin_view_with_effects(
+        &mut self,
+        slot: usize,
+        plugin_id: &str,
+        view_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<UiNode, String> {
+        let doc = self.build_document_snapshot(slot, None, cx);
+        let outcome = {
+            let Some((plugin, view)) = self.plugins.view_by_parts(plugin_id, view_id) else {
+                return Err(format!("Plugin view '{plugin_id}:{view_id}' is unavailable."));
+            };
+            let settings = self.plugins.effective_settings(plugin);
+            let input = CallInput {
+                vault: self.vault.as_ref(),
+                document: doc.as_ref(),
+                settings: &settings,
+                state: &plugin.state,
+            };
+            plugin.render_view(view, &input).map_err(|err| format!("{err:#}"))
+        };
+        let out = outcome?;
+        if out.state_changed {
+            self.persist_plugin_state(plugin_id, cx);
+        }
+        for effect in out.effects {
+            if let PluginEffect::Diagnostics(diags) = effect {
+                self.plugin_diagnostics = diags;
+            }
+        }
+        Ok(out.value)
+    }
+
     pub(super) fn sync_plugin_inputs_for_tree(
         &mut self,
         slot: usize,
@@ -857,39 +913,80 @@ impl Workspace {
         node: &UiNode,
         window: &mut Window,
         cx: &mut Context<Self>,
+        mut keep: Option<&mut std::collections::BTreeSet<String>>,
     ) {
         let mut specs = Vec::new();
         collect_text_inputs(node, &mut specs);
         for (id, placeholder, value, action) in specs {
             let key = format!("{slot}:{plugin_id}:{id}");
+            if let Some(set) = keep.as_deref_mut() {
+                set.insert(key.clone());
+            }
+            let ph = placeholder.unwrap_or_default();
             if let Some(existing) = self.plugin_inputs.get(&key).cloned() {
+                if let Some(meta) = self.plugin_input_meta.get(&key) {
+                    let mut m = meta.borrow_mut();
+                    m.0 = slot;
+                    m.1 = action;
+                    m.2 = ph.clone();
+                }
                 if !existing.read(cx).focus().is_focused(window)
                     && existing.read(cx).text() != value
                 {
+                    if let Some(meta) = self.plugin_input_meta.get(&key) {
+                        meta.borrow_mut().3 = value.clone();
+                    }
                     existing.update(cx, |input, cx| {
                         input.set_text(&value, cx);
                     });
                 }
             } else {
-                let ph = placeholder.unwrap_or_default();
                 let val = value.clone();
+                let ph_init = ph.clone();
                 let entity = cx.new(|cx| {
-                    let mut input = TextInput::new(window, cx).placeholder(ph);
+                    let mut input = TextInput::new(window, cx).placeholder(ph_init);
                     if !val.is_empty() {
                         input.set_text(&val, cx);
                     }
                     input
                 });
+                let meta = std::rc::Rc::new(std::cell::RefCell::new((
+                    slot,
+                    action,
+                    ph,
+                    value,
+                )));
+                let meta_sub = meta.clone();
                 let pid = plugin_id.to_owned();
-                let act = action.clone();
                 let ent_clone = entity.clone();
-                let sub = cx.subscribe_in(&entity, window, move |view, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Changed | InputEvent::Submit) {
+                let sub = cx.subscribe_in(
+                    &entity,
+                    window,
+                    move |view, _, event: &InputEvent, window, cx| {
+                        if !matches!(event, InputEvent::Changed | InputEvent::Submit) {
+                            return;
+                        }
                         let current = ent_clone.read(cx).text().to_owned();
-                        view.dispatch_plugin_action(slot, &pid, &act, Some(current), window, cx);
-                    }
-                });
+                        let (cur_slot, act, skip_dup) = {
+                            let mut m = meta_sub.borrow_mut();
+                            let dup = *event == InputEvent::Submit && m.3 == current;
+                            m.3 = current.clone();
+                            (m.0, m.1.clone(), dup)
+                        };
+                        if !skip_dup {
+                            view.dispatch_plugin_action(
+                                cur_slot,
+                                &pid,
+                                &act,
+                                Some(current),
+                                window,
+                                cx,
+                            );
+                        }
+                    },
+                );
                 self.plugin_inputs.insert(key.clone(), entity);
+                self.plugin_input_meta.insert(key.clone(), meta);
                 self.plugin_input_subs.insert(key, sub);
             }
         }
@@ -903,8 +1000,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(tree) = self.evaluate_plugin_view(slot, plugin_id, view_id, cx) {
-            self.sync_plugin_inputs_for_tree(slot, plugin_id, &tree, window, cx);
+        if let Ok(tree) = self.evaluate_plugin_view_with_effects(slot, plugin_id, view_id, cx) {
+            self.sync_plugin_inputs_for_tree(slot, plugin_id, &tree, window, cx, None);
         }
     }
 
@@ -1122,9 +1219,10 @@ impl Workspace {
                                         "Refresh view",
                                         IconName::RefreshCw,
                                         cx,
-                                        move |view, _, cx| {
+                                        move |view, window, cx| {
                                             let _ = &pid_refresh;
                                             view.plugins.bump_revision();
+                                            view.prepare_all_plugin_view_inputs(window, cx);
                                             cx.notify();
                                         },
                                     )),
@@ -1257,8 +1355,14 @@ impl Workspace {
                     settings: &settings,
                     state: &plugin.state,
                 };
-                let evaluated = plugin
-                    .render_block(block, source, &input)
+                let evaluated = plugin.render_block(block, source, &input);
+                if let Ok(out) = &evaluated
+                    && out.state_changed
+                    && let Some(vault) = &self.vault
+                {
+                    let _ = plugin.save_state(&vault.root);
+                }
+                let evaluated = evaluated
                     .map(|out| out.value)
                     .map_err(|err| format!("{err:#}"));
                 let mut cache = self.plugin_block_cache.borrow_mut();
@@ -1350,19 +1454,23 @@ impl Workspace {
                 gap,
                 wrap,
                 children,
-            } => row()
-                .min_w_0()
-                .gap(px(gap.unwrap_or(8.)))
-                .when(*wrap, |r| r.flex_wrap())
-                .children(children.iter().enumerate().map(|(i, child)| {
-                    let element = self.render_ui_node(slot, plugin_id, child, &format!("{id_prefix}-r{i}"), cx);
-                    if matches!(child, UiNode::TextInput { .. }) {
-                        div().flex_1().min_w(px(130.)).child(element).into_any_element()
-                    } else {
-                        element
-                    }
-                }))
-                .into_any_element(),
+            } => {
+                let fills = children.iter().any(UiNode::has_full_bleed);
+                row()
+                    .min_w_0()
+                    .when(fills, |r| r.flex_1().min_h_0().w_full())
+                    .gap(px(gap.unwrap_or(8.)))
+                    .when(*wrap, |r| r.flex_wrap())
+                    .children(children.iter().enumerate().map(|(i, child)| {
+                        let element = self.render_ui_node(slot, plugin_id, child, &format!("{id_prefix}-r{i}"), cx);
+                        if matches!(child, UiNode::TextInput { .. }) {
+                            div().flex_1().min_w(px(130.)).child(element).into_any_element()
+                        } else {
+                            element
+                        }
+                    }))
+                    .into_any_element()
+            }
 
             UiNode::Grid {
                 columns,
@@ -1370,9 +1478,11 @@ impl Workspace {
                 children,
             } => {
                 let gap = px(gap.unwrap_or(10.));
+                let fills = children.iter().any(UiNode::has_full_bleed);
                 let cells =
                     div()
                         .gap_y(gap)
+                        .when(fills, |d| d.flex_1().min_h_0())
                         .children(children.iter().enumerate().map(|(i, child)| {
                             div().min_w_0().child(self.render_ui_node(
                                 slot,
@@ -1400,6 +1510,7 @@ impl Workspace {
                 tone,
                 children,
             } => {
+                let fills = children.iter().any(UiNode::has_full_bleed);
                 let tint = tone_color(*tone);
                 let icon_tint = if *tone == UiTone::Neutral {
                     colors.fg_muted
@@ -1413,6 +1524,7 @@ impl Workspace {
                 let has_header = title.is_some() || badge.is_some() || icon_name.is_some();
                 column()
                     .min_w_0()
+                    .when(fills, |c| c.flex_1().min_h_0())
                     .gap_3()
                     .p_4()
                     .rounded(corner_radius(cx))
@@ -1542,11 +1654,7 @@ impl Workspace {
                 detail,
                 tone,
             } => {
-                let value_color = match tone {
-                    UiTone::Warning => colors.warning,
-                    UiTone::Danger => colors.danger,
-                    _ => colors.fg,
-                };
+                let value_color = text_tone(*tone);
                 column()
                     .min_w_0()
                     .gap_0p5()
@@ -1579,11 +1687,17 @@ impl Workspace {
                 label,
                 tone,
             } => {
-                let pct = (*value / *max).clamp(0., 1.);
+                let pct = if max.is_finite() && value.is_finite() && *max > 0. {
+                    (*value / *max).clamp(0., 1.)
+                } else {
+                    0.
+                };
                 let tint = match tone {
+                    UiTone::Success => colors.success,
                     UiTone::Warning => colors.warning,
                     UiTone::Danger => colors.danger,
-                    _ => colors.accent,
+                    UiTone::Muted => colors.fg_muted,
+                    UiTone::Neutral | UiTone::Accent => colors.accent,
                 };
                 let pct_label = format!("{}%", (pct * 100.0).round() as u32);
                 column()
@@ -1627,6 +1741,7 @@ impl Workspace {
                     .min_w_0()
                     .children(items.iter().enumerate().map(|(index, item)| {
                         row()
+                            .min_w_0()
                             .justify_between()
                             .gap_3()
                             .py_1p5()
@@ -1635,20 +1750,19 @@ impl Workspace {
                             })
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(px(12.5))
                                     .text_color(colors.fg_muted)
                                     .child(item.label.clone()),
                             )
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(match item.tone {
-                                        UiTone::Warning => colors.warning,
-                                        UiTone::Danger => colors.danger,
-                                        UiTone::Muted => colors.fg_muted,
-                                        _ => colors.fg,
-                                    })
+                                    .text_color(text_tone(item.tone))
                                     .child(item.value.clone()),
                             )
                     }))
@@ -1705,19 +1819,31 @@ impl Workspace {
             UiNode::BarChart { items } => {
                 let global_max = items
                     .iter()
-                    .map(|item| item.max.unwrap_or(item.value))
+                    .filter_map(|item| {
+                        let m = item.max.unwrap_or(item.value);
+                        (m.is_finite() && m > 0.).then_some(m)
+                    })
                     .fold(0.0_f32, f32::max)
                     .max(1.0);
                 column()
                     .min_w_0()
                     .gap_2p5()
                     .children(items.iter().map(|item| {
-                        let max_val = item.max.unwrap_or(global_max).max(1.0);
-                        let frac = (item.value / max_val).clamp(0., 1.);
+                        let max_val = item
+                            .max
+                            .filter(|m| m.is_finite() && *m > 0.)
+                            .unwrap_or(global_max);
+                        let frac = if item.value.is_finite() && max_val > 0. {
+                            (item.value / max_val).clamp(0., 1.)
+                        } else {
+                            0.
+                        };
                         let tint = match item.tone {
+                            UiTone::Success => colors.success,
                             UiTone::Warning => colors.warning,
                             UiTone::Danger => colors.danger,
-                            _ => colors.accent,
+                            UiTone::Muted => colors.fg_muted,
+                            UiTone::Neutral | UiTone::Accent => colors.accent,
                         };
                         let right = item.detail.clone().unwrap_or_else(|| {
                             if item.value.fract().abs() < 1e-5 {
@@ -1810,31 +1936,57 @@ impl Workspace {
                     .into_any_element()
             }
 
-            UiNode::Markdown { source } => column()
-                .min_w_0()
-                .gap_1()
-                .children(source.lines().map(|line| {
-                    let trimmed = line.trim_start();
-                    if let Some(h) = trimmed.strip_prefix("### ") {
-                        div()
-                            .text_size(px(14.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(h.to_owned())
-                    } else if let Some(h) = trimmed.strip_prefix("## ") {
-                        div()
-                            .text_size(px(16.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(h.to_owned())
-                    } else if let Some(h) = trimmed.strip_prefix("# ") {
-                        div()
-                            .text_size(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(h.to_owned())
-                    } else {
-                        div().text_size(px(13.5)).child(line.to_owned())
+            UiNode::Markdown { source } => {
+                let (clean, _) = super::markdown_syntax::Syntax::read(source).finish();
+                let tree = ely_documents::markdown_tree(&clean);
+                let reader = ely_documents::MarkdownReader::joined(&clean, &tree);
+                let mut blocks = Vec::new();
+                if let Some(children) = tree.children() {
+                    for child in children {
+                        reader.block(child, &mut blocks);
                     }
-                }))
-                .into_any_element(),
+                }
+                let ws_follow = cx.weak_entity();
+                let from_doc = self.panes[slot]
+                    .document()
+                    .map(Path::to_owned)
+                    .unwrap_or_default();
+                let renderer = super::references::render_blocks(
+                    SharedString::from(format!("{id_prefix}-md")),
+                    blocks,
+                    super::references::ReferenceHandlers {
+                        follow: std::rc::Rc::new(move |target, window, cx| {
+                            let _ = ws_follow.update(cx, |view, cx| {
+                                view.follow_target(
+                                    slot,
+                                    &from_doc,
+                                    target,
+                                    false,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                        hold: None,
+                        hover: std::rc::Rc::new(|_, _, _| {}),
+                        point: None,
+                        visual: None,
+                        toggle_task: None,
+                        image: None,
+                        spellcheck: None,
+                        active_caret: None,
+                        find: None,
+                    },
+                    super::references::MarkdownLayout {
+                        size: ely_core::theme::TextSize::Sm,
+                        base: None,
+                        image_radius: corner_radius(cx).into(),
+                    },
+                    Vec::new(),
+                    cx,
+                );
+                div().min_w_0().w_full().child(renderer).into_any_element()
+            }
 
             UiNode::Code { language, text } => column()
                 .min_w_0()
@@ -1876,7 +2028,7 @@ impl Workspace {
                 let variant = if *tone == UiTone::Danger {
                     ButtonVariant::Danger
                 } else if *tone == UiTone::Accent && !*subtle {
-                    ButtonVariant::Subtle
+                    ButtonVariant::Primary
                 } else if *subtle {
                     ButtonVariant::Ghost
                 } else {
@@ -1886,7 +2038,7 @@ impl Workspace {
                 let act = action.clone();
                 let pay = payload.clone();
                 let mut btn = Button::new(SharedString::from(id_prefix.to_owned()), label.clone())
-                    .size(if self.mobile.is_some() { ControlSize::Lg } else { ControlSize::Sm })
+                    .size(if self.touch_ui() { ControlSize::Lg } else { ControlSize::Sm })
                     .variant(variant)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.dispatch_plugin_action(slot, &pid, &act, pay.clone(), window, cx);
@@ -1935,7 +2087,22 @@ impl Workspace {
                     })
                     .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
                         let split = open_beside || event.modifiers().secondary(cx);
-                        view.open_link(slot, target.clone(), split, window, cx);
+                        if view
+                            .vault
+                            .as_ref()
+                            .is_some_and(|v| v.entries.contains_key(&target))
+                        {
+                            if view.mobile.is_some() && !split {
+                                view.follow_mobile(target.clone(), window, cx);
+                            } else {
+                                view.open_link(slot, target.clone(), split, window, cx);
+                            }
+                        } else {
+                            view.set_notice(
+                                format!("Document not found: {}", target.display()),
+                                cx,
+                            );
+                        }
                     }))
                     .into_any_element()
             }
@@ -2115,15 +2282,53 @@ impl Workspace {
                         card = card.child(
                             div()
                                 .pt_1()
-                                .child(button(
-                                    SharedString::from(format!("{id_prefix}-tl-{i}")),
-                                    "Open document",
-                                    IconName::ArrowUpRight,
-                                    cx,
-                                    move |view, window, cx| {
-                                        view.open_link(slot, target.clone(), false, window, cx);
-                                    },
-                                )),
+                                .child(
+                                    Button::new(
+                                        SharedString::from(format!("{id_prefix}-tl-{i}")),
+                                        "Open document",
+                                    )
+                                    .icon(IconName::ArrowUpRight)
+                                    .size(if self.touch_ui() {
+                                        ControlSize::Lg
+                                    } else {
+                                        ControlSize::Sm
+                                    })
+                                    .variant(ButtonVariant::Subtle)
+                                    .on_click(cx.listener(
+                                        move |view, event: &gpui::ClickEvent, window, cx| {
+                                            let split = event.modifiers().secondary(cx);
+                                            if view
+                                                .vault
+                                                .as_ref()
+                                                .is_some_and(|v| v.entries.contains_key(&target))
+                                            {
+                                                if view.mobile.is_some() && !split {
+                                                    view.follow_mobile(
+                                                        target.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                } else {
+                                                    view.open_link(
+                                                        slot,
+                                                        target.clone(),
+                                                        split,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            } else {
+                                                view.set_notice(
+                                                    format!(
+                                                        "Document not found: {}",
+                                                        target.display()
+                                                    ),
+                                                    cx,
+                                                );
+                                            }
+                                        },
+                                    )),
+                                ),
                         );
                     }
                     row()

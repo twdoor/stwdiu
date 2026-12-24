@@ -243,18 +243,8 @@ pub(crate) fn expand_template_vars(
     for field in fields {
         defaults.insert(field.key.as_str(), field.default.as_str());
     }
-
-    let mut out = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(open) = rest.find("{{") {
-        out.push_str(&rest[..open]);
-        let after_open = &rest[open + 2..];
-        let Some(close) = after_open.find("}}") else {
-            out.push_str(&rest[open..]);
-            return out;
-        };
-        let key = after_open[..close].trim();
-        let replacement = match key {
+    let lookup = |key: &str| -> Option<&str> {
+        match key {
             "title" => Some(title),
             "date" => Some(date.as_str()),
             "time" => Some(time.as_str()),
@@ -264,13 +254,109 @@ pub(crate) fn expand_template_vars(
                 .get(other)
                 .map(String::as_str)
                 .or_else(|| defaults.get(other).copied()),
+        }
+    };
+    let is_truthy = |key: &str| -> bool {
+        let Some(raw) = lookup(key) else {
+            return false;
         };
-        if let Some(value) = replacement {
+        let v = raw.trim();
+        !v.is_empty()
+            && !v.eq_ignore_ascii_case("false")
+            && v != "0"
+            && !v.eq_ignore_ascii_case("no")
+            && !v.eq_ignore_ascii_case("off")
+    };
+
+    let after_conditionals = expand_conditionals(source, &is_truthy);
+
+    let mut out = String::with_capacity(after_conditionals.len());
+    let mut rest = after_conditionals.as_str();
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 2..];
+        let Some(close) = after_open.find("}}") else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let key = after_open[..close].trim();
+        if let Some(value) = lookup(key) {
             out.push_str(value);
         } else {
             out.push_str(&rest[open..open + 2 + close + 2]);
         }
         rest = &after_open[close + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn expand_conditionals(source: &str, is_truthy: &dyn Fn(&str) -> bool) -> String {
+    if !source.contains("{{#if") {
+        return source.to_owned();
+    }
+    // Stack entries: (parent_active, branch_taken, current_branch_active)
+    let mut stack: Vec<(bool, bool, bool)> = Vec::new();
+    let active = |stack: &[(bool, bool, bool)]| stack.iter().all(|s| s.2);
+    let mut out = String::with_capacity(source.len());
+
+    let mut rest = source;
+    while !rest.is_empty() {
+        let (line_with_end, next) = match rest.find('\n') {
+            Some(idx) => (&rest[..=idx], &rest[idx + 1..]),
+            None => (rest, ""),
+        };
+        let line = line_with_end.trim_end_matches('\n').trim_end_matches('\r');
+        let trimmed = line.trim();
+        if let Some(key) = trimmed
+            .strip_prefix("{{#if ")
+            .and_then(|s| s.strip_suffix("}}"))
+            .map(str::trim)
+            .filter(|k| !k.contains("}}"))
+        {
+            let parent = active(&stack);
+            let cond = parent && is_truthy(key);
+            stack.push((parent, cond, cond));
+        } else if trimmed == "{{else}}" && !stack.is_empty() {
+            if let Some((parent, taken, cur)) = stack.last_mut() {
+                let next_active = *parent && !*taken;
+                *taken = true;
+                *cur = next_active;
+            }
+        } else if trimmed == "{{/if}}" && !stack.is_empty() {
+            stack.pop();
+        } else if active(&stack) {
+            // Handle inline `{{#if key}}...{{else}}...{{/if}}` within a single line.
+            out.push_str(&expand_inline_conditionals(line_with_end, is_truthy));
+        }
+        rest = next;
+    }
+    out
+}
+
+fn expand_inline_conditionals(source: &str, is_truthy: &dyn Fn(&str) -> bool) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(start) = rest.find("{{#if ") {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 6..];
+        let Some(open_end) = after_start.find("}}") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let key = after_start[..open_end].trim();
+        let body = &after_start[open_end + 2..];
+        let Some(end_idx) = body.find("{{/if}}") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inner = &body[..end_idx];
+        let (then_part, else_part) = match inner.split_once("{{else}}") {
+            Some((t, e)) => (t, e),
+            None => (inner, ""),
+        };
+        out.push_str(if is_truthy(key) { then_part } else { else_part });
+        rest = &body[end_idx + 7..];
     }
     out.push_str(rest);
     out
@@ -687,5 +773,31 @@ mod tests {
             rendered,
             "## Harbour Scene (Far Shore)\n- **POV**: Mara\n- **Status**: Planned\n- **Unknown**: {{keep}}\n"
         );
+    }
+
+    #[test]
+    fn template_conditionals_and_story_studio_checklist_toggle_work() {
+        let fields = vec![TemplateField {
+            key: "include_checklist".into(),
+            label: "Checklist".into(),
+            kind: TemplateFieldKind::Checkbox,
+            default: "true".into(),
+            ..Default::default()
+        }];
+        let mut on = BTreeMap::new();
+        on.insert("include_checklist".into(), "true".into());
+        on.insert("pov".into(), "Mara".into());
+        let mut off = BTreeMap::new();
+        off.insert("include_checklist".into(), "false".into());
+
+        let scene = include_str!("../examples/plugins/story-studio/templates/scene-card.md");
+        let with_list = expand_template_vars(scene, "Opening", "Vault", &fields, &on);
+        let without_list = expand_template_vars(scene, "Opening", "Vault", &fields, &off);
+        assert!(with_list.contains("Mara's voice"), "{with_list}");
+        assert!(!without_list.contains("opening earn"), "{without_list}");
+
+        let branch = "{{#if include_checklist}}YES{{else}}NO{{/if}}";
+        assert_eq!(expand_template_vars(branch, "T", "V", &fields, &on), "YES");
+        assert_eq!(expand_template_vars(branch, "T", "V", &fields, &off), "NO");
     }
 }

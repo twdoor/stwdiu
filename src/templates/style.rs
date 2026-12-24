@@ -24,6 +24,7 @@ pub(crate) struct RendererStyle {
 }
 
 impl RendererStyle {
+    #[allow(dead_code)]
     pub(crate) fn read(folder: &Path) -> Result<Self> {
         Self::read_path(&folder.join("style.toml"))
     }

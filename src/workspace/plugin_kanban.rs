@@ -432,6 +432,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if board.action.is_empty() {
+            return;
+        }
         let slot = board.slot;
         self.active = slot;
         let lane = match &target {
@@ -777,6 +780,9 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |ws, ev: &gpui::MouseDownEvent, _, _| {
+                    if b.action.is_empty() {
+                        return;
+                    }
                     if let Some(card) = cards.borrow().cards.iter().find(|c| c.data.id == id) {
                         ws.active = b.slot;
                         ws.kanban_drag = Some(CardDrag {
@@ -962,7 +968,9 @@ impl Workspace {
             lists: columns.iter().map(|lane| lane.id.clone()).collect(),
         });
         let colors = &cx.theme().colors;
-        let add = if let Some(edit) = self.kanban_edit[slot]
+        let add = if on_change.is_empty() {
+            div().into_any_element()
+        } else if let Some(edit) = self.kanban_edit[slot]
             .as_ref()
             .filter(|e| e.board == board && e.target == Target::NewList)
         {

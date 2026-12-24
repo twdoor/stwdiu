@@ -479,18 +479,19 @@ fn opt_string(table: &Table, key: &str) -> Option<String> {
     }
 }
 
-fn opt_f32(table: &Table, key: &str) -> Option<f32> {
+fn opt_f64(table: &Table, key: &str) -> Option<f64> {
     match table.get::<Value>(key).ok()? {
-        Value::Number(n) if n.is_finite() => {
-            let v = n as f32;
-            v.is_finite().then_some(v)
-        }
-        Value::Integer(n) => {
-            let v = n as f32;
-            v.is_finite().then_some(v)
-        }
+        Value::Number(n) if n.is_finite() => Some(n),
+        Value::Integer(n) => Some(n as f64),
         _ => None,
     }
+}
+
+fn opt_f32(table: &Table, key: &str) -> Option<f32> {
+    opt_f64(table, key).and_then(|n| {
+        let v = n as f32;
+        v.is_finite().then_some(v)
+    })
 }
 
 fn opt_coord(table: &Table, key: &str, default: f32) -> f32 {
@@ -804,7 +805,7 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             Ok(UiNode::Kanban {
                 id: opt_string(&table, "id").unwrap_or_else(|| "kanban".into()),
                 columns,
-                on_change: table.get("on_change")?,
+                on_change: opt_string(&table, "on_change").unwrap_or_default(),
                 height: opt_height(&table),
             })
         }
@@ -930,8 +931,12 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             })
         }
         "countdown" => Ok(UiNode::Countdown {
-            seconds: table.get("seconds")?,
-            duration: table.get::<u32>("duration")?.max(1),
+            seconds: opt_f64(&table, "seconds")
+                .map(|n| n.round().clamp(i64::MIN as f64, i64::MAX as f64) as i64)
+                .unwrap_or(0),
+            duration: opt_f64(&table, "duration")
+                .map(|n| n.round().clamp(1.0, u32::MAX as f64) as u32)
+                .unwrap_or(1),
             label: opt_string(&table, "label").unwrap_or_default(),
             running: opt_bool(&table, "running"),
         }),
@@ -1020,12 +1025,25 @@ pub(crate) fn register_ui_module(lua: &Lua) -> mlua::Result<Table> {
 
     ui.set(
         "card",
-        lua.create_function(move |lua, (opts, children): (Table, Option<Table>)| {
+        lua.create_function(move |lua, (first, second): (Option<Table>, Option<Table>)| {
             let t = lua.create_table()?;
             t.set("type", "card")?;
-            merge_opts(&t, Some(opts))?;
-            if let Some(children) = children {
-                t.set("children", children)?;
+            let first_is_children = first.as_ref().is_some_and(|tbl| {
+                let has_card_opt = ["title", "subtitle", "badge", "icon", "tone", "children"]
+                    .iter()
+                    .any(|k| !matches!(tbl.get::<Value>(*k), Ok(Value::Nil) | Err(_)));
+                !has_card_opt && tbl.raw_len() > 0
+            });
+            if first_is_children {
+                if let Some(children) = first {
+                    t.set("children", children)?;
+                }
+                merge_opts(&t, second)?;
+            } else {
+                merge_opts(&t, first)?;
+                if let Some(children) = second {
+                    t.set("children", children)?;
+                }
             }
             Ok(t)
         })?,
@@ -1359,5 +1377,26 @@ mod tests {
         // merge_opts must not let opts overwrite node type.
         let forged = r#"return ui.text("hello", { type = "divider" })"#;
         assert!(matches!(eval_node(forged).unwrap(), UiNode::Text { .. }));
+    }
+
+    #[test]
+    fn card_kanban_and_countdown_accept_ergonomic_signatures() {
+        // ui.card accepts both (opts, children) and (children, opts?) and nil opts.
+        let c1 = eval_node(r#"return ui.card({ title = "A" }, { ui.text("x") })"#).unwrap();
+        let c2 = eval_node(r#"return ui.card({ ui.text("x") }, { title = "B" })"#).unwrap();
+        let c3 = eval_node(r#"return ui.card(nil, { ui.text("x") })"#).unwrap();
+        assert!(matches!(c1, UiNode::Card { title: Some(ref t), ref children, .. } if t == "A" && children.len() == 1));
+        assert!(matches!(c2, UiNode::Card { title: Some(ref t), ref children, .. } if t == "B" && children.len() == 1));
+        assert!(matches!(c3, UiNode::Card { title: None, ref children, .. } if children.len() == 1));
+
+        // ui.kanban without on_change parses as read-only board (empty action).
+        let kb = eval_node(r#"return ui.kanban({ { id = "1", title = "Todo", cards = {} } })"#).unwrap();
+        assert!(matches!(kb, UiNode::Kanban { ref on_change, .. } if on_change.is_empty()));
+
+        // ui.countdown tolerates floats and omitted fields.
+        let cd = eval_node(r#"return ui.countdown({ seconds = 12.6, duration = 60.2, label = "Sprint", running = true })"#).unwrap();
+        assert!(matches!(cd, UiNode::Countdown { seconds: 13, duration: 60, running: true, .. }));
+        let cd_empty = eval_node(r#"return ui.countdown()"#).unwrap();
+        assert!(matches!(cd_empty, UiNode::Countdown { seconds: 0, duration: 1, running: false, .. }));
     }
 }

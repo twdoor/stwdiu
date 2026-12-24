@@ -347,6 +347,7 @@ pub struct Workspace {
     kanban_edit: [Option<plugin_kanban::Edit>; 2],
     plugin_link_input: Option<link_completion::PluginInput>,
     plugin_inputs: BTreeMap<String, Entity<TextInput>>,
+    plugin_input_meta: BTreeMap<String, std::rc::Rc<std::cell::RefCell<(usize, String, String, String)>>>,
     plugin_input_subs: BTreeMap<String, Subscription>,
     plugin_block_cache:
         std::cell::RefCell<BTreeMap<(String, String), (Rc<()>, Result<crate::plugins::ui::UiNode, String>)>>,
@@ -712,6 +713,7 @@ impl Workspace {
             kanban_edit: [None, None],
             plugin_link_input: None,
             plugin_inputs: BTreeMap::new(),
+            plugin_input_meta: BTreeMap::new(),
             plugin_input_subs: BTreeMap::new(),
             plugin_block_cache: Default::default(),
             plugin_diagnostics: Vec::new(),
@@ -1649,9 +1651,11 @@ impl Workspace {
         self.split_resize = None;
         self.kanban_drag = None;
         self.kanban_edit = [None, None];
+        self.clear_plugin_inputs();
         self.panes.swap(0, 1);
         self.wiki_search.swap(0, 1);
         self.active = 1 - self.active;
+        self.prepare_all_plugin_view_inputs(window, cx);
         self.close_form(window, cx);
     }
 
@@ -1669,6 +1673,7 @@ impl Workspace {
         self.clear_hover(1);
         self.kanban_drag = None;
         self.kanban_edit = [None, None];
+        self.clear_plugin_inputs();
         if slot == 0 {
             self.panes.swap(0, 1);
             self.wiki_search.swap(0, 1);
@@ -1680,6 +1685,7 @@ impl Workspace {
         self.split = false;
         self.split_resize = None;
         self.form = None;
+        self.prepare_all_plugin_view_inputs(window, cx);
         self.focus_pane(0, window, cx);
     }
 
