@@ -23,7 +23,6 @@ use crate::{
     plugins::ui::{KanbanCardSpec, KanbanColumnSpec, UiNode, UiTone},
 };
 
-#[derive(PartialEq)]
 struct Board {
     links: PluginLinks,
     slot: usize,
@@ -31,6 +30,15 @@ struct Board {
     plugin: String,
     action: String,
     lists: Vec<String>,
+}
+
+impl PartialEq for Board {
+    fn eq(&self, other: &Self) -> bool {
+        self.slot == other.slot
+            && self.key == other.key
+            && self.plugin == other.plugin
+            && self.action == other.action
+    }
 }
 
 #[derive(Clone, PartialEq)]

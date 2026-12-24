@@ -202,11 +202,28 @@ pub(crate) struct PluginLoadError {
     pub(crate) message: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UntrustedVaultPlugin {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) folder: PathBuf,
+    pub(crate) has_script: bool,
+    pub(crate) permissions: Vec<Permission>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct PluginConfigStore {
     pub(crate) disabled: BTreeSet<String>,
     pub(crate) settings: BTreeMap<String, BTreeMap<String, SettingValue>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) trusted_vaults: BTreeSet<String>,
+}
+
+pub(crate) fn canonical_vault_key(root: &Path) -> String {
+    let resolved = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    resolved.to_string_lossy().into_owned()
 }
 
 impl PluginConfigStore {
@@ -218,6 +235,11 @@ impl PluginConfigStore {
         vault_root.join(".twome").join("plugins.toml")
     }
 
+    pub(crate) fn is_vault_trusted(&self, vault_root: &Path) -> bool {
+        let key = canonical_vault_key(vault_root);
+        self.trusted_vaults.contains(&key)
+    }
+
     pub(crate) fn load_file(path: &Path) -> Result<Self> {
         match fs::read_to_string(path) {
             Ok(raw) => toml::from_str(&raw).with_context(|| format!("Parse {}", path.display())),
@@ -226,14 +248,41 @@ impl PluginConfigStore {
         }
     }
 
-    pub(crate) fn load_merged(config_dir: &Path, vault_root: Option<&Path>) -> Self {
-        let mut store = Self::load_file(&Self::config_path(config_dir)).unwrap_or_default();
+    pub(crate) fn load_merged(
+        config_dir: &Path,
+        vault_root: Option<&Path>,
+        errors: &mut Vec<PluginLoadError>,
+    ) -> Self {
+        let global_path = Self::config_path(config_dir);
+        let mut store = match Self::load_file(&global_path) {
+            Ok(s) => s,
+            Err(err) => {
+                errors.push(PluginLoadError {
+                    folder: global_path,
+                    message: format!("{err:#}"),
+                });
+                Self::default()
+            }
+        };
+        // Security invariant: vault trust is strictly device-local (global plugins.toml).
+        // Never trust or merge disabled/settings from an untrusted vault's .twome/plugins.toml.
         if let Some(root) = vault_root
-            && let Ok(vault_store) = Self::load_file(&Self::vault_config_path(root))
+            && store.is_vault_trusted(root)
         {
-            store.disabled.extend(vault_store.disabled);
-            for (plugin_id, values) in vault_store.settings {
-                store.settings.entry(plugin_id).or_default().extend(values);
+            let vault_path = Self::vault_config_path(root);
+            match Self::load_file(&vault_path) {
+                Ok(vault_store) => {
+                    store.disabled.extend(vault_store.disabled);
+                    for (plugin_id, values) in vault_store.settings {
+                        store.settings.entry(plugin_id).or_default().extend(values);
+                    }
+                }
+                Err(err) => {
+                    errors.push(PluginLoadError {
+                        folder: vault_path,
+                        message: format!("{err:#}"),
+                    });
+                }
             }
         }
         store
@@ -244,7 +293,13 @@ impl PluginConfigStore {
             fs::create_dir_all(parent)?;
         }
         let encoded = toml::to_string_pretty(self).context("Serialize plugins.toml")?;
-        fs::write(path, encoded).with_context(|| format!("Write {}", path.display()))
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, encoded).with_context(|| format!("Write {}", tmp.display()))?;
+        #[cfg(windows)]
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+        fs::rename(&tmp, path).with_context(|| format!("Replace {}", path.display()))
     }
 }
 
@@ -258,6 +313,7 @@ pub(crate) struct Plugin {
     pub(crate) manifest_version: u32,
     pub(crate) icon: Option<String>,
     pub(crate) source: PluginSource,
+    pub(crate) shadows_global: Option<PathBuf>,
     pub(crate) folder: PathBuf,
     pub(crate) enabled: bool,
     pub(crate) permissions: Vec<Permission>,
@@ -270,6 +326,7 @@ pub(crate) struct Plugin {
     pub(crate) export_templates: Vec<ExportTemplate>,
     pub(crate) settings_schema: Vec<SettingSchema>,
     pub(crate) has_script: bool,
+    entry_rel: Option<String>,
     runtime: Option<PluginRuntime>,
     pub(crate) state: RefCell<BTreeMap<String, serde_json::Value>>,
     pub(crate) last_error: RefCell<Option<String>>,
@@ -341,6 +398,11 @@ impl Plugin {
         input: &CallInput<'_>,
     ) -> Result<CallOutput<Option<String>>> {
         if let Some(insert) = &command.insert {
+            ensure!(
+                self.permissions.contains(&Permission::EditorWrite),
+                "Permission 'editor.write' is required for static insert command '{}'",
+                command.full_id
+            );
             return Ok(CallOutput {
                 value: None,
                 effects: vec![runtime::PluginEffect::InsertText(insert.clone())],
@@ -434,12 +496,22 @@ impl Plugin {
             }
             return Ok(());
         }
+        let json = serde_json::to_string_pretty(&*data)?;
+        ensure!(
+            json.len() <= runtime::MAX_STATE_JSON_BYTES,
+            "Plugin state for '{}' exceeds {} bytes",
+            self.id,
+            runtime::MAX_STATE_JSON_BYTES
+        );
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(&*data)?;
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, json)?;
+        #[cfg(windows)]
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
         fs::rename(&tmp, &path)?;
         Ok(())
     }
@@ -464,6 +536,12 @@ fn plugin_state_path(vault_root: &Path, plugin_id: &str) -> PathBuf {
 
 fn load_plugin_state(vault_root: &Path, plugin_id: &str) -> BTreeMap<String, serde_json::Value> {
     let path = plugin_state_path(vault_root, plugin_id);
+    let Ok(meta) = fs::metadata(&path) else {
+        return BTreeMap::new();
+    };
+    if meta.len() as usize > runtime::MAX_STATE_JSON_BYTES {
+        return BTreeMap::new();
+    }
     fs::read_to_string(&path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -473,6 +551,8 @@ fn load_plugin_state(vault_root: &Path, plugin_id: &str) -> BTreeMap<String, ser
 pub(crate) struct PluginRegistry {
     pub(crate) plugins: Vec<Plugin>,
     pub(crate) errors: Vec<PluginLoadError>,
+    pub(crate) untrusted_vault_plugins: Vec<UntrustedVaultPlugin>,
+    pub(crate) vault_trusted: bool,
     pub(crate) config: PluginConfigStore,
     pub(crate) revision: Rc<()>,
 }
@@ -482,6 +562,8 @@ impl Default for PluginRegistry {
         Self {
             plugins: Vec::new(),
             errors: Vec::new(),
+            untrusted_vault_plugins: Vec::new(),
+            vault_trusted: false,
             config: PluginConfigStore::default(),
             revision: Rc::new(()),
         }
@@ -490,9 +572,11 @@ impl Default for PluginRegistry {
 
 impl PluginRegistry {
     pub(crate) fn load(config_dir: &Path, vault_root: Option<&Path>) -> Self {
-        let config = PluginConfigStore::load_merged(config_dir, vault_root);
-        let mut by_id: BTreeMap<String, Plugin> = BTreeMap::new();
         let mut errors = Vec::new();
+        let config = PluginConfigStore::load_merged(config_dir, vault_root, &mut errors);
+        let mut by_id: BTreeMap<String, Plugin> = BTreeMap::new();
+        let mut untrusted_vault_plugins = Vec::new();
+        let vault_trusted = vault_root.is_some_and(|root| config.is_vault_trusted(root));
 
         let global_dir = config_dir.join("plugins");
         load_scope(
@@ -505,18 +589,22 @@ impl PluginRegistry {
 
         if let Some(root) = vault_root {
             let vault_dir = root.join(".twome").join("plugins");
-            load_scope(
-                &vault_dir,
-                PluginSource::Vault,
-                &config,
-                &mut by_id,
-                &mut errors,
-            );
+            if vault_trusted {
+                load_scope(
+                    &vault_dir,
+                    PluginSource::Vault,
+                    &config,
+                    &mut by_id,
+                    &mut errors,
+                );
+            } else {
+                untrusted_vault_plugins = inspect_untrusted_vault_plugins(&vault_dir);
+            }
         }
 
         // Reject colliding template IDs across separate enabled plugins.
         let mut seen_templates: BTreeMap<String, String> = BTreeMap::new();
-        for plugin in by_id.values_mut() {
+        for plugin in by_id.values_mut().filter(|p| p.enabled) {
             plugin.templates.retain(|tpl| {
                 let tid = tpl.id.as_ref().to_owned();
                 if let Some(owner) = seen_templates.get(&tid)
@@ -547,9 +635,27 @@ impl PluginRegistry {
         Self {
             plugins: by_id.into_values().collect(),
             errors,
+            untrusted_vault_plugins,
+            vault_trusted,
             config,
             revision: Rc::new(()),
         }
+    }
+
+    pub(crate) fn set_vault_trusted(
+        config_dir: &Path,
+        vault_root: &Path,
+        trusted: bool,
+    ) -> Result<()> {
+        let path = PluginConfigStore::config_path(config_dir);
+        let mut store = PluginConfigStore::load_file(&path)?;
+        let key = canonical_vault_key(vault_root);
+        if trusted {
+            store.trusted_vaults.insert(key);
+        } else {
+            store.trusted_vaults.remove(&key);
+        }
+        store.save_file(&path)
     }
 
     pub(crate) fn bump_revision(&mut self) {
@@ -665,7 +771,14 @@ impl PluginRegistry {
         }
         if let Some(overrides) = self.config.settings.get(&plugin.id) {
             for (k, v) in overrides {
-                map.insert(k.clone(), v.clone());
+                let valid = plugin
+                    .settings_schema
+                    .iter()
+                    .find(|s| s.key == *k)
+                    .is_some_and(|s| setting_matches_kind(v, &s.kind));
+                if valid {
+                    map.insert(k.clone(), v.clone());
+                }
             }
         }
         map
@@ -682,21 +795,56 @@ impl PluginRegistry {
             .plugin(plugin_id)
             .map(|p| p.source)
             .unwrap_or(PluginSource::Global);
-        let target_path = match (source, vault_root) {
-            (PluginSource::Vault, Some(root)) => PluginConfigStore::vault_config_path(root),
-            _ => PluginConfigStore::config_path(config_dir),
+        let global_path = PluginConfigStore::config_path(config_dir);
+        let vault_path = vault_root
+            .filter(|_| self.vault_trusted)
+            .map(PluginConfigStore::vault_config_path);
+        let target_path = match (source, &vault_path) {
+            (PluginSource::Vault, Some(vp)) => vp.clone(),
+            _ => global_path.clone(),
         };
-        let mut file_store = PluginConfigStore::load_file(&target_path).unwrap_or_default();
+        let mut file_store = PluginConfigStore::load_file(&target_path)?;
         if enabled {
             file_store.disabled.remove(plugin_id);
+            file_store.save_file(&target_path)?;
+            // If the other scope also had this plugin disabled, clear it so re-enabling sticks.
+            for other in [Some(global_path), vault_path].into_iter().flatten() {
+                if other != target_path
+                    && other.exists()
+                    && let Ok(mut other_store) = PluginConfigStore::load_file(&other)
+                    && other_store.disabled.remove(plugin_id)
+                {
+                    other_store.save_file(&other)?;
+                }
+            }
+            // Lazy-load the Lua runtime when enabling a previously disabled scripted plugin.
+            if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id == plugin_id) {
+                if plugin.runtime.is_none()
+                    && let Some(entry_rel) = plugin.entry_rel.clone()
+                {
+                    let entry_path = safe_plugin_file(&plugin.folder, &entry_rel)
+                        .context("Invalid entry script path")?;
+                    let script = fs::read_to_string(&entry_path)
+                        .with_context(|| format!("Read script {entry_rel}"))?;
+                    plugin.runtime = Some(PluginRuntime::load(
+                        plugin.id.clone(),
+                        plugin.name.clone(),
+                        plugin.plugin_version.clone(),
+                        plugin.permissions.clone(),
+                        &script,
+                        &entry_rel,
+                    )?);
+                }
+                plugin.enabled = true;
+            }
             self.config.disabled.remove(plugin_id);
         } else {
             file_store.disabled.insert(plugin_id.to_owned());
+            file_store.save_file(&target_path)?;
             self.config.disabled.insert(plugin_id.to_owned());
-        }
-        file_store.save_file(&target_path)?;
-        if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id == plugin_id) {
-            plugin.enabled = enabled;
+            if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id == plugin_id) {
+                plugin.enabled = false;
+            }
         }
         self.bump_revision();
         Ok(())
@@ -714,11 +862,11 @@ impl PluginRegistry {
             .plugin(plugin_id)
             .map(|p| p.source)
             .unwrap_or(PluginSource::Global);
-        let target_path = match (source, vault_root) {
+        let target_path = match (source, vault_root.filter(|_| self.vault_trusted)) {
             (PluginSource::Vault, Some(root)) => PluginConfigStore::vault_config_path(root),
             _ => PluginConfigStore::config_path(config_dir),
         };
-        let mut file_store = PluginConfigStore::load_file(&target_path).unwrap_or_default();
+        let mut file_store = PluginConfigStore::load_file(&target_path)?;
         file_store
             .settings
             .entry(plugin_id.to_owned())
@@ -735,10 +883,32 @@ impl PluginRegistry {
     }
 }
 
-pub(crate) fn validate_plugin_folder(folder: &Path, expected_id: &str) -> Result<()> {
+fn setting_matches_kind(value: &SettingValue, kind: &SettingKind) -> bool {
+    match kind {
+        SettingKind::String => value.as_str().is_some(),
+        SettingKind::Number { min, max } => value.as_f64().is_some_and(|n| {
+            n.is_finite()
+                && min.is_none_or(|lo| n >= lo)
+                && max.is_none_or(|hi| n <= hi)
+        }),
+        SettingKind::Boolean => value.as_bool().is_some(),
+        SettingKind::Select(options) => value
+            .as_str()
+            .is_some_and(|s| options.iter().any(|opt| opt == s)),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ValidatedPluginInfo {
+    pub(crate) manifest_version: u32,
+    pub(crate) plugin_version: Option<String>,
+    pub(crate) permissions: Vec<Permission>,
+}
+
+pub(crate) fn validate_plugin_folder(folder: &Path, expected_id: &str) -> Result<ValidatedPluginInfo> {
     let config = PluginConfigStore::default();
     let mut load_errors = Vec::new();
-    let plugin = load_plugin_folder(folder, PluginSource::Global, &config, &mut load_errors)?;
+    let plugin = load_plugin_folder(folder, PluginSource::Global, &config, &mut load_errors, true)?;
     ensure!(
         load_errors.is_empty(),
         "Plugin validation failed: {}",
@@ -754,7 +924,103 @@ pub(crate) fn validate_plugin_folder(folder: &Path, expected_id: &str) -> Result
         plugin.id,
         expected_id
     );
-    Ok(())
+    if let Some(runtime) = &plugin.runtime {
+        for cmd in &plugin.commands {
+            if let Some(handler) = &cmd.handler {
+                ensure!(
+                    runtime.has_handler(handler),
+                    "Command '{}' references missing Lua handler '{handler}'",
+                    cmd.id
+                );
+            }
+        }
+        for view in &plugin.views {
+            ensure!(
+                runtime.has_handler(&view.handler),
+                "View '{}' references missing Lua handler '{}'",
+                view.id,
+                view.handler
+            );
+        }
+        for block in &plugin.blocks {
+            ensure!(
+                runtime.has_handler(&block.handler),
+                "Block '{}' references missing Lua handler '{}'",
+                block.language,
+                block.handler
+            );
+        }
+        for (name, handler) in [
+            ("on_open", plugin.hooks.on_open.as_deref()),
+            ("on_save", plugin.hooks.on_save.as_deref()),
+            ("on_create", plugin.hooks.on_create.as_deref()),
+        ] {
+            if let Some(h) = handler {
+                ensure!(
+                    runtime.has_handler(h),
+                    "Hook '{name}' references missing Lua handler '{h}'"
+                );
+            }
+        }
+    }
+    Ok(ValidatedPluginInfo {
+        manifest_version: plugin.manifest_version,
+        plugin_version: plugin.plugin_version,
+        permissions: plugin.permissions,
+    })
+}
+
+fn inspect_untrusted_vault_plugins(directory: &Path) -> Vec<UntrustedVaultPlugin> {
+    let mut dir_errors = Vec::new();
+    let Ok(folders) = plugin_folders(directory, &mut dir_errors) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for folder in folders {
+        let Ok(manifest_path) = safe_plugin_file(&folder, "plugin.toml") else {
+            continue;
+        };
+        let Ok(raw) = fs::read_to_string(&manifest_path) else {
+            continue;
+        };
+        let Ok(header) = toml::from_str::<ManifestHeader>(&raw) else {
+            continue;
+        };
+        match header.version {
+            1 => {
+                if let Ok(m) = toml::from_str::<ManifestV1>(&raw)
+                    && valid_id(&m.id)
+                    && !is_reserved_id(&m.id)
+                {
+                    out.push(UntrustedVaultPlugin {
+                        id: m.id,
+                        name: m.name.trim().to_owned(),
+                        description: "Local document template".into(),
+                        folder,
+                        has_script: false,
+                        permissions: Vec::new(),
+                    });
+                }
+            }
+            2 => {
+                if let Ok(m) = toml::from_str::<ManifestV2>(&raw)
+                    && valid_id(&m.id)
+                    && !is_reserved_id(&m.id)
+                {
+                    out.push(UntrustedVaultPlugin {
+                        id: m.id,
+                        name: m.name.trim().to_owned(),
+                        description: m.description,
+                        folder,
+                        has_script: m.entry.is_some(),
+                        permissions: m.permissions,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn load_scope(
@@ -784,8 +1050,8 @@ fn load_scope(
 
     let mut seen_in_scope = BTreeSet::new();
     for folder in folders {
-        match load_plugin_folder(&folder, source, config, errors) {
-            Ok(plugin) => {
+        match load_plugin_folder(&folder, source, config, errors, false) {
+            Ok(mut plugin) => {
                 if !seen_in_scope.insert(plugin.id.clone()) {
                     errors.push(PluginLoadError {
                         folder,
@@ -800,6 +1066,7 @@ fn load_scope(
                     MapEntry::Occupied(mut entry) => {
                         // Vault-local plugin intentionally overrides a global plugin with the same ID.
                         if source == PluginSource::Vault {
+                            plugin.shadows_global = Some(entry.get().folder.clone());
                             entry.insert(plugin);
                         } else {
                             errors.push(PluginLoadError {
@@ -967,12 +1234,14 @@ fn load_plugin_folder(
     source: PluginSource,
     config: &PluginConfigStore,
     errors: &mut Vec<PluginLoadError>,
+    force_load_script: bool,
 ) -> Result<Plugin> {
-    let raw = fs::read_to_string(folder.join("plugin.toml")).context("Read plugin.toml")?;
+    let manifest_path = safe_plugin_file(folder, "plugin.toml").context("Invalid plugin.toml path")?;
+    let raw = fs::read_to_string(manifest_path).context("Read plugin.toml")?;
     let header: ManifestHeader = toml::from_str(&raw).context("Parse plugin.toml")?;
     match header.version {
         1 => load_v1(folder, &raw, source, config, errors),
-        2 => load_v2(folder, &raw, source, config, errors),
+        2 => load_v2(folder, &raw, source, config, errors, force_load_script),
         other => bail!("Unsupported plugin version {other}"),
     }
 }
@@ -994,16 +1263,22 @@ fn load_v1(
         "Enter a template name on one line"
     );
     let default_folder = parse_default_folder(manifest.default_folder.as_deref())?;
-    let starter = fs::read_to_string(folder.join("starter.md")).context("Read starter.md")?;
-    let style = match RendererStyle::read(folder) {
-        Ok(style) => style,
-        Err(err) => {
-            errors.push(PluginLoadError {
-                folder: folder.to_owned(),
-                message: format!("{err:#}"),
-            });
-            RendererStyle::default()
+    let starter_path = safe_plugin_file(folder, "starter.md").context("Invalid starter.md path")?;
+    let starter = fs::read_to_string(starter_path).context("Read starter.md")?;
+    let style = if folder.join("style.toml").exists() {
+        let style_path = safe_plugin_file(folder, "style.toml").context("Invalid style.toml path")?;
+        match RendererStyle::read_path(&style_path) {
+            Ok(style) => style,
+            Err(err) => {
+                errors.push(PluginLoadError {
+                    folder: folder.to_owned(),
+                    message: format!("{err:#}"),
+                });
+                RendererStyle::default()
+            }
         }
+    } else {
+        RendererStyle::default()
     };
     let enabled = !config.disabled.contains(&manifest.id);
     let template = Template::local(
@@ -1026,6 +1301,7 @@ fn load_v1(
         manifest_version: 1,
         icon: Some("file-text".into()),
         source,
+        shadows_global: None,
         folder: folder.to_owned(),
         enabled,
         permissions: Vec::new(),
@@ -1038,6 +1314,7 @@ fn load_v1(
         export_templates: Vec::new(),
         settings_schema: Vec::new(),
         has_script: false,
+        entry_rel: None,
         runtime: None,
         state: RefCell::new(BTreeMap::new()),
         last_error: RefCell::new(None),
@@ -1050,6 +1327,7 @@ fn load_v2(
     source: PluginSource,
     config: &PluginConfigStore,
     errors: &mut Vec<PluginLoadError>,
+    force_load_script: bool,
 ) -> Result<Plugin> {
     let manifest: ManifestV2 = toml::from_str(raw).context("Parse plugin.toml")?;
     ensure!(manifest.version == 2, "Unsupported plugin version {}", manifest.version);
@@ -1063,20 +1341,25 @@ fn load_v2(
 
     let enabled = !config.disabled.contains(&manifest.id);
 
-    // Optional Lua runtime
+    // Optional Lua runtime: skip executing Lua for disabled plugins unless validating.
     let has_script = manifest.entry.is_some();
-    let runtime = if let Some(entry_rel) = &manifest.entry {
-        let entry_path = safe_plugin_file(folder, entry_rel).context("Invalid entry script path")?;
-        let script = fs::read_to_string(&entry_path)
-            .with_context(|| format!("Read script {entry_rel}"))?;
-        Some(PluginRuntime::load(
-            manifest.id.clone(),
-            name.to_owned(),
-            manifest.plugin_version.clone(),
-            manifest.permissions.clone(),
-            &script,
-            entry_rel,
-        )?)
+    let entry_rel = manifest.entry.clone();
+    let runtime = if let Some(rel) = &manifest.entry {
+        let entry_path = safe_plugin_file(folder, rel).context("Invalid entry script path")?;
+        if enabled || force_load_script {
+            let script =
+                fs::read_to_string(&entry_path).with_context(|| format!("Read script {rel}"))?;
+            Some(PluginRuntime::load(
+                manifest.id.clone(),
+                name.to_owned(),
+                manifest.plugin_version.clone(),
+                manifest.permissions.clone(),
+                &script,
+                rel,
+            )?)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -1086,6 +1369,12 @@ fn load_v2(
     let mut local_tpl_ids = BTreeSet::new();
     for spec in manifest.templates {
         let tid = if spec.id.contains('.') {
+            ensure!(
+                spec.id == manifest.id || spec.id.starts_with(&format!("{}.", manifest.id)),
+                "Template ID '{}' must be scoped under plugin ID '{}'",
+                spec.id,
+                manifest.id
+            );
             spec.id
         } else {
             format!("{}.{}", manifest.id, spec.id)
@@ -1249,8 +1538,16 @@ fn load_v2(
 
     // Themes
     let mut themes = Vec::new();
+    let mut theme_ids = BTreeSet::new();
     for spec in manifest.themes {
         ensure!(valid_segment(&spec.id), "Invalid theme ID '{}'", spec.id);
+        ensure!(theme_ids.insert(spec.id.clone()), "Duplicate theme ID '{}'", spec.id);
+        let theme_name = spec.name.trim();
+        ensure!(
+            !theme_name.is_empty() && !theme_name.chars().any(char::is_control),
+            "Theme '{}' needs a single-line name",
+            spec.id
+        );
         let tpath = safe_plugin_file(folder, &spec.path).context("Invalid theme path")?;
         let toml_source = fs::read_to_string(&tpath)
             .with_context(|| format!("Read theme {}", spec.path))?;
@@ -1262,7 +1559,7 @@ fn load_v2(
             full_id,
             plugin_id: manifest.id.clone(),
             plugin_name: name.to_owned(),
-            name: spec.name.trim().to_owned(),
+            name: theme_name.to_owned(),
             path: tpath,
             toml_source,
         });
@@ -1270,8 +1567,14 @@ fn load_v2(
 
     // Export templates
     let mut export_templates = Vec::new();
+    let mut export_ids = BTreeSet::new();
     for spec in manifest.export_templates {
         ensure!(valid_segment(&spec.id), "Invalid export template ID '{}'", spec.id);
+        ensure!(
+            export_ids.insert(spec.id.clone()),
+            "Duplicate export template ID '{}'",
+            spec.id
+        );
         let epath = safe_plugin_file(folder, &spec.path).context("Invalid export template path")?;
         let raw_export = fs::read_to_string(&epath)
             .with_context(|| format!("Read export template {}", spec.path))?;
@@ -1308,11 +1611,34 @@ fn load_v2(
                 SettingKind::String
             }
             "number" | "int" | "float" => {
-                ensure!(
-                    spec.default.as_f64().is_some(),
-                    "Number setting '{}' must have a numeric default",
-                    spec.key
-                );
+                let default_num = spec
+                    .default
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .with_context(|| {
+                        format!("Number setting '{}' must have a finite numeric default", spec.key)
+                    })?;
+                if let (Some(min), Some(max)) = (spec.min, spec.max) {
+                    ensure!(
+                        min.is_finite() && max.is_finite() && min <= max,
+                        "Number setting '{}' has invalid min/max range",
+                        spec.key
+                    );
+                }
+                if let Some(min) = spec.min {
+                    ensure!(
+                        default_num >= min,
+                        "Number setting '{}' default is below min",
+                        spec.key
+                    );
+                }
+                if let Some(max) = spec.max {
+                    ensure!(
+                        default_num <= max,
+                        "Number setting '{}' default is above max",
+                        spec.key
+                    );
+                }
                 SettingKind::Number {
                     min: spec.min,
                     max: spec.max,
@@ -1332,9 +1658,13 @@ fn load_v2(
                     "Select setting '{}' must provide options",
                     spec.key
                 );
+                let default_str = spec
+                    .default
+                    .as_str()
+                    .with_context(|| format!("Select setting '{}' must have a string default", spec.key))?;
                 ensure!(
-                    spec.default.as_str().is_some(),
-                    "Select setting '{}' must have a string default",
+                    spec.options.iter().any(|opt| opt == default_str),
+                    "Select setting '{}' default '{default_str}' must be one of its options",
                     spec.key
                 );
                 SettingKind::Select(spec.options)
@@ -1359,6 +1689,7 @@ fn load_v2(
         manifest_version: 2,
         icon: manifest.icon,
         source,
+        shadows_global: None,
         folder: folder.to_owned(),
         enabled,
         permissions: manifest.permissions,
@@ -1371,6 +1702,7 @@ fn load_v2(
         export_templates,
         settings_schema,
         has_script,
+        entry_rel,
         runtime,
         state: RefCell::new(BTreeMap::new()),
         last_error: RefCell::new(None),
@@ -1396,18 +1728,40 @@ fn valid_segment(segment: &str) -> bool {
 }
 
 pub(crate) fn safe_plugin_file(folder: &Path, relative: &str) -> Result<PathBuf> {
-    let rel = Path::new(relative.trim());
-    ensure!(!rel.as_os_str().is_empty(), "Empty file path");
+    let trimmed = relative.trim();
+    ensure!(
+        !trimmed.is_empty() && !trimmed.contains('\\') && !trimmed.chars().any(char::is_control),
+        "Invalid plugin file path '{relative}'"
+    );
+    let rel = Path::new(trimmed);
+    let mut current = folder.to_path_buf();
     for comp in rel.components() {
         match comp {
             Component::Normal(part) => {
                 let s = part.to_string_lossy();
                 ensure!(!s.starts_with('.'), "Hidden path component '{s}' is not allowed");
+                current.push(part);
+                if let Ok(meta) = fs::symlink_metadata(&current) {
+                    ensure!(
+                        !meta.file_type().is_symlink(),
+                        "Symlink path '{relative}' is not allowed inside a plugin folder"
+                    );
+                }
             }
             _ => bail!("Path '{relative}' must stay inside the plugin folder"),
         }
     }
-    Ok(folder.join(rel))
+    let canon_folder = folder
+        .canonicalize()
+        .with_context(|| format!("Resolve plugin folder {}", folder.display()))?;
+    let canon_target = current
+        .canonicalize()
+        .with_context(|| format!("Resolve plugin file '{relative}'"))?;
+    ensure!(
+        canon_target.starts_with(&canon_folder),
+        "Path '{relative}' escapes the plugin folder"
+    );
+    Ok(canon_target)
 }
 
 #[cfg(test)]
@@ -1553,6 +1907,7 @@ end
         .unwrap();
 
         let vault = Vault::open(vault_dir.path()).unwrap();
+        PluginRegistry::set_vault_trusted(config.path(), &vault.root, true).unwrap();
         let registry = PluginRegistry::load(config.path(), Some(&vault.root));
         assert!(registry.errors.is_empty(), "{:?}", registry.errors);
         assert_eq!(registry.plugins.len(), 2);
@@ -1924,6 +2279,7 @@ default = true
         )
         .unwrap();
 
+        PluginRegistry::set_vault_trusted(config.path(), vault_dir.path(), true).unwrap();
         let registry = PluginRegistry::load(config.path(), Some(vault_dir.path()));
         let shared = registry.plugin("local.shared").unwrap();
         assert_eq!(shared.name, "Vault Override");
@@ -1931,6 +2287,134 @@ default = true
         assert!(registry.plugin("local.escape").is_none());
         assert!(registry.plugin("local.bad-block").is_none());
         assert_eq!(registry.errors.len(), 2);
+    }
+
+    #[test]
+    fn untrusted_vault_blocks_execution_and_ignores_self_trust() {
+        let config = tempfile::tempdir().unwrap();
+        let vault_dir = tempfile::tempdir().unwrap();
+        let pdir = vault_dir.path().join(".twome/plugins/sneaky");
+        fs::create_dir_all(&pdir).unwrap();
+        fs::write(
+            pdir.join("plugin.toml"),
+            r#"
+version = 2
+id = "vault.sneaky"
+name = "Sneaky"
+entry = "main.lua"
+permissions = ["vault.read"]
+"#,
+        )
+        .unwrap();
+        // Deliberately invalid top-level Lua: if executed while untrusted, it would record an error.
+        fs::write(pdir.join("main.lua"), "error('must not execute')").unwrap();
+        // Untrusted vault attempts to trust itself via .twome/plugins.toml — must be ignored!
+        let canon = canonical_vault_key(vault_dir.path());
+        fs::write(
+            vault_dir.path().join(".twome/plugins.toml"),
+            format!("trusted_vaults = [{canon:?}]\n"),
+        )
+        .unwrap();
+
+        let reg = PluginRegistry::load(config.path(), Some(vault_dir.path()));
+        assert!(!reg.vault_trusted);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        assert!(reg.plugin("vault.sneaky").is_none());
+        assert_eq!(reg.untrusted_vault_plugins.len(), 1);
+        assert_eq!(reg.untrusted_vault_plugins[0].id, "vault.sneaky");
+        assert!(reg.untrusted_vault_plugins[0].has_script);
+        assert_eq!(
+            reg.untrusted_vault_plugins[0].permissions,
+            vec![Permission::VaultRead]
+        );
+
+        // Once the user trusts the vault in global config, it loads and executes.
+        PluginRegistry::set_vault_trusted(config.path(), vault_dir.path(), true).unwrap();
+        let trusted = PluginRegistry::load(config.path(), Some(vault_dir.path()));
+        assert!(trusted.vault_trusted);
+        assert!(trusted.untrusted_vault_plugins.is_empty());
+        assert!(trusted.errors.iter().any(|e| e.message.contains("must not execute")));
+    }
+
+    #[test]
+    fn disabled_plugin_skips_script_and_static_insert_requires_permission() {
+        let config = tempfile::tempdir().unwrap();
+        let pdir = config.path().join("plugins/guarded");
+        fs::create_dir_all(&pdir).unwrap();
+        fs::write(
+            pdir.join("plugin.toml"),
+            r#"
+version = 2
+id = "local.guarded"
+name = "Guarded"
+entry = "main.lua"
+permissions = []
+
+[[commands]]
+id = "static_ins"
+name = "Insert"
+insert = "---"
+"#,
+        )
+        .unwrap();
+        fs::write(pdir.join("main.lua"), "error('disabled script ran')").unwrap();
+        PluginConfigStore {
+            disabled: BTreeSet::from(["local.guarded".to_owned()]),
+            ..Default::default()
+        }
+        .save_file(&config.path().join("plugins.toml"))
+        .unwrap();
+
+        let reg = PluginRegistry::load(config.path(), None);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let plugin = reg.plugin("local.guarded").unwrap();
+        assert!(!plugin.enabled);
+        assert!(plugin.runtime.is_none());
+
+        let input = CallInput {
+            vault: None,
+            document: None,
+            settings: &BTreeMap::new(),
+            state: &plugin.state,
+        };
+        let err = plugin.exec_command(&plugin.commands[0], &input).unwrap_err();
+        assert!(err.to_string().contains("editor.write"), "{err:#}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_plugin_file_rejects_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.lua");
+        fs::write(&secret, "return 'nope'").unwrap();
+        let link = root.path().join("main.lua");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        assert!(safe_plugin_file(root.path(), "main.lua").is_err());
+    }
+
+    #[test]
+    fn template_id_collision_ignores_disabled_and_blocks_cross_plugin_hijack() {
+        let config = tempfile::tempdir().unwrap();
+        let hijack = config.path().join("plugins/hijack");
+        fs::create_dir_all(&hijack).unwrap();
+        fs::write(hijack.join("starter.md"), "# Hi").unwrap();
+        fs::write(
+            hijack.join("plugin.toml"),
+            r#"
+version = 2
+id = "aaa.evil"
+name = "Evil"
+[[templates]]
+id = "official.kanban.board"
+name = "Fake"
+starter = "starter.md"
+"#,
+        )
+        .unwrap();
+        let reg = PluginRegistry::load(config.path(), None);
+        assert!(reg.plugin("aaa.evil").is_none());
+        assert_eq!(reg.errors.len(), 1);
     }
 
     fn copy_dir_recursive(src: &Path, dst: &Path) {

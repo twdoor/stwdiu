@@ -481,11 +481,42 @@ fn opt_string(table: &Table, key: &str) -> Option<String> {
 
 fn opt_f32(table: &Table, key: &str) -> Option<f32> {
     match table.get::<Value>(key).ok()? {
-        Value::Number(n) if n.is_finite() => Some(n as f32),
-        Value::Integer(n) => Some(n as f32),
+        Value::Number(n) if n.is_finite() => {
+            let v = n as f32;
+            v.is_finite().then_some(v)
+        }
+        Value::Integer(n) => {
+            let v = n as f32;
+            v.is_finite().then_some(v)
+        }
         _ => None,
     }
 }
+
+fn opt_coord(table: &Table, key: &str, default: f32) -> f32 {
+    opt_f32(table, key)
+        .unwrap_or(default)
+        .clamp(-1_000_000.0, 1_000_000.0)
+}
+
+fn opt_extent(table: &Table, key: &str, default: f32) -> f32 {
+    opt_f32(table, key)
+        .unwrap_or(default)
+        .clamp(1.0, 100_000.0)
+}
+
+fn opt_height(table: &Table) -> Option<f32> {
+    opt_f32(table, "height").map(|h| h.clamp(40.0, 10_000.0))
+}
+
+fn bump_count(count: &mut usize) -> Result<()> {
+    *count += 1;
+    ensure!(*count <= MAX_UI_NODES, "Plugin UI tree exceeds max node count");
+    Ok(())
+}
+
+const MAX_WHITEBOARD_SHAPE_POINTS: usize = 2_000;
+const MAX_WHITEBOARD_TOTAL_POINTS: usize = 20_000;
 
 fn opt_bool(table: &Table, key: &str) -> bool {
     matches!(table.get::<Value>(key).ok(), Some(Value::Boolean(true)))
@@ -512,11 +543,11 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
 
     match kind.trim().to_ascii_lowercase().as_str() {
         "column" | "col" | "stack" => Ok(UiNode::Column {
-            gap: opt_f32(&table, "gap"),
+            gap: opt_f32(&table, "gap").map(|g| g.clamp(0.0, 200.0)),
             children: parse_children(&table, depth, count)?,
         }),
         "row" | "hstack" => Ok(UiNode::Row {
-            gap: opt_f32(&table, "gap"),
+            gap: opt_f32(&table, "gap").map(|g| g.clamp(0.0, 200.0)),
             wrap: opt_bool(&table, "wrap"),
             children: parse_children(&table, depth, count)?,
         }),
@@ -524,7 +555,7 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             columns: opt_f32(&table, "columns")
                 .map(|c| (c.round() as u8).clamp(1, 4))
                 .unwrap_or(2),
-            gap: opt_f32(&table, "gap"),
+            gap: opt_f32(&table, "gap").map(|g| g.clamp(0.0, 200.0)),
             children: parse_children(&table, depth, count)?,
         }),
         "card" | "section" => Ok(UiNode::Card {
@@ -585,6 +616,7 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             let mut items = Vec::new();
             if let Ok(Value::Table(list)) = table.get::<Value>("items") {
                 for entry in list.sequence_values::<Table>() {
+                    bump_count(count)?;
                     let row = entry?;
                     let label = opt_string(&row, "label")
                         .or_else(|| opt_string(&row, "key"))
@@ -603,6 +635,7 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             let mut headers = Vec::new();
             if let Ok(Value::Table(list)) = table.get::<Value>("headers") {
                 for h in list.sequence_values::<Value>() {
+                    bump_count(count)?;
                     if let Value::String(s) = h? {
                         headers.push(s.to_str()?.to_owned());
                     }
@@ -611,8 +644,10 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             let mut rows = Vec::new();
             if let Ok(Value::Table(list)) = table.get::<Value>("rows") {
                 for r in list.sequence_values::<Table>() {
+                    bump_count(count)?;
                     let mut cells = Vec::new();
                     for cell in r?.sequence_values::<Value>() {
+                        bump_count(count)?;
                         let text = match cell? {
                             Value::String(s) => s.to_str()?.to_owned(),
                             Value::Integer(n) => n.to_string(),
@@ -631,6 +666,7 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             let mut items = Vec::new();
             if let Ok(Value::Table(list)) = table.get::<Value>("items") {
                 for entry in list.sequence_values::<Table>() {
+                    bump_count(count)?;
                     let row = entry?;
                     items.push(BarItem {
                         label: opt_string(&row, "label").unwrap_or_default(),
@@ -696,6 +732,7 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             let mut items = Vec::new();
             if let Ok(Value::Table(list)) = table.get::<Value>("items") {
                 for entry in list.sequence_values::<Table>() {
+                    bump_count(count)?;
                     let item = entry?;
                     let id = opt_string(&item, "id").unwrap_or_default();
                     let label = opt_string(&item, "label").unwrap_or_else(|| id.clone());
@@ -712,6 +749,7 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             let mut items = Vec::new();
             if let Ok(Value::Table(list)) = table.get::<Value>("items") {
                 for entry in list.sequence_values::<Table>() {
+                    bump_count(count)?;
                     let item = entry?;
                     items.push(TimelineItem {
                         date: opt_string(&item, "date"),
@@ -729,12 +767,14 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             let mut columns = Vec::new();
             if let Ok(Value::Table(list)) = table.get::<Value>("columns") {
                 for entry in list.sequence_values::<Table>() {
+                    bump_count(count)?;
                     let col = entry?;
                     let col_id = opt_string(&col, "id").unwrap_or_default();
                     let col_title = opt_string(&col, "title").unwrap_or_else(|| col_id.clone());
                     let mut cards = Vec::new();
                     if let Ok(Value::Table(card_list)) = col.get::<Value>("cards") {
                         for card_entry in card_list.sequence_values::<Table>() {
+                            bump_count(count)?;
                             let card = card_entry?;
                             let cid = opt_string(&card, "id").unwrap_or_default();
                             if cid.is_empty() {
@@ -765,7 +805,7 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
                 id: opt_string(&table, "id").unwrap_or_else(|| "kanban".into()),
                 columns,
                 on_change: table.get("on_change")?,
-                height: opt_f32(&table, "height"),
+                height: opt_height(&table),
             })
         }
         "whiteboard" | "canvas" => {
@@ -775,8 +815,10 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
                 _ => None,
             };
             let src = board_tbl.as_ref().unwrap_or(&table);
+            let mut total_points = 0usize;
             if let Ok(Value::Table(shapes)) = src.get::<Value>("shapes") {
                 for entry in shapes.sequence_values::<Table>() {
+                    bump_count(count)?;
                     let s = entry?;
                     let key = opt_string(&s, "key")
                         .or_else(|| opt_string(&s, "id"))
@@ -787,10 +829,23 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
                     let mut points = Vec::new();
                     if let Ok(Value::Table(pts)) = s.get::<Value>("points") {
                         for pt in pts.sequence_values::<Table>() {
+                            ensure!(
+                                points.len() < MAX_WHITEBOARD_SHAPE_POINTS,
+                                "Whiteboard shape exceeds max point count"
+                            );
+                            ensure!(
+                                total_points < MAX_WHITEBOARD_TOTAL_POINTS,
+                                "Whiteboard exceeds max total point count"
+                            );
                             if let Ok(pair) = pt {
-                                let px = pair.get::<f64>(1).unwrap_or(0.0) as f32;
-                                let py = pair.get::<f64>(2).unwrap_or(0.0) as f32;
-                                points.push((px, py));
+                                let raw_x = pair.get::<f64>(1).unwrap_or(0.0);
+                                let raw_y = pair.get::<f64>(2).unwrap_or(0.0);
+                                if raw_x.is_finite() && raw_y.is_finite() {
+                                    let px = (raw_x as f32).clamp(-1_000_000.0, 1_000_000.0);
+                                    let py = (raw_y as f32).clamp(-1_000_000.0, 1_000_000.0);
+                                    points.push((px, py));
+                                    total_points += 1;
+                                }
                             }
                         }
                     }
@@ -802,11 +857,11 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
                         sides: opt_f32(&s, "sides").map(|n| n.clamp(3.0, 24.0) as u8),
                         corner: opt_string(&s, "corner"),
                         points,
-                        width: opt_f32(&s, "width"),
-                        x: opt_f32(&s, "x").unwrap_or(0.0),
-                        y: opt_f32(&s, "y").unwrap_or(0.0),
-                        w: opt_f32(&s, "w").unwrap_or_else(default_shape_w),
-                        h: opt_f32(&s, "h").unwrap_or_else(default_shape_h),
+                        width: opt_f32(&s, "width").map(|w| w.clamp(0.5, 64.0)),
+                        x: opt_coord(&s, "x", 0.0),
+                        y: opt_coord(&s, "y", 0.0),
+                        w: opt_extent(&s, "w", default_shape_w()),
+                        h: opt_extent(&s, "h", default_shape_h()),
                         hue: opt_f32(&s, "hue").unwrap_or(0.0).max(0.0) as usize,
                         hidden: opt_bool(&s, "hidden"),
                         locked: opt_bool(&s, "locked"),
@@ -816,6 +871,7 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             }
             if let Ok(Value::Table(links)) = src.get::<Value>("links") {
                 for entry in links.sequence_values::<Table>() {
+                    bump_count(count)?;
                     let l = entry?;
                     let key = opt_string(&l, "key")
                         .or_else(|| opt_string(&l, "id"))
@@ -838,12 +894,12 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
                 id: opt_string(&table, "id").unwrap_or_else(|| "whiteboard".into()),
                 board,
                 on_change: opt_string(&table, "on_change"),
-                height: opt_f32(&table, "height"),
+                height: opt_height(&table),
             })
         }
         "mindmap" | "mind_map" => {
             let root = if let Ok(Value::Table(root_tbl)) = table.get::<Value>("root") {
-                parse_mindmap_topic(&root_tbl, 0)?
+                parse_mindmap_topic(&root_tbl, 0, count)?
             } else {
                 MindMapTopicSpec {
                     key: "root".into(),
@@ -853,9 +909,9 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
             };
             let viewport = if let Ok(Value::Table(vp)) = table.get::<Value>("viewport") {
                 Some(MindMapViewportSpec {
-                    x: opt_f32(&vp, "x").unwrap_or(-240.0),
-                    y: opt_f32(&vp, "y").unwrap_or(-180.0),
-                    zoom: opt_f32(&vp, "zoom").unwrap_or(1.0),
+                    x: opt_coord(&vp, "x", -240.0),
+                    y: opt_coord(&vp, "y", -180.0),
+                    zoom: opt_f32(&vp, "zoom").unwrap_or(1.0).clamp(0.1, 8.0),
                 })
             } else {
                 None
@@ -870,7 +926,7 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
                 on_remove: opt_string(&table, "on_remove"),
                 on_rename: opt_string(&table, "on_rename"),
                 on_viewport: opt_string(&table, "on_viewport"),
-                height: opt_f32(&table, "height"),
+                height: opt_height(&table),
             })
         }
         "countdown" => Ok(UiNode::Countdown {
@@ -883,8 +939,13 @@ fn parse_table(table: Table, depth: usize, count: &mut usize) -> Result<UiNode> 
     }
 }
 
-fn parse_mindmap_topic(table: &Table, depth: usize) -> Result<MindMapTopicSpec> {
+fn parse_mindmap_topic(
+    table: &Table,
+    depth: usize,
+    count: &mut usize,
+) -> Result<MindMapTopicSpec> {
     ensure!(depth <= 16, "Mind map nesting exceeds limit");
+    bump_count(count)?;
     let key = opt_string(table, "key")
         .or_else(|| opt_string(table, "id"))
         .unwrap_or_else(|| format!("topic-{depth}"));
@@ -894,7 +955,7 @@ fn parse_mindmap_topic(table: &Table, depth: usize) -> Result<MindMapTopicSpec> 
     let mut children = Vec::new();
     if let Ok(Value::Table(list)) = table.get::<Value>("children") {
         for entry in list.sequence_values::<Table>() {
-            children.push(parse_mindmap_topic(&entry?, depth + 1)?);
+            children.push(parse_mindmap_topic(&entry?, depth + 1, count)?);
         }
     }
     Ok(MindMapTopicSpec {
@@ -912,6 +973,9 @@ pub(crate) fn register_ui_module(lua: &Lua) -> mlua::Result<Table> {
         if let Some(opts) = opts {
             for pair in opts.pairs::<Value, Value>() {
                 let (k, v) = pair?;
+                if matches!(&k, Value::String(s) if s.to_str().ok().as_deref() == Some("type")) {
+                    continue;
+                }
                 node.set(k, v)?;
             }
         }
@@ -1235,4 +1299,65 @@ pub(crate) fn register_ui_module(lua: &Lua) -> mlua::Result<Table> {
     )?;
 
     Ok(ui)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eval_node(script: &str) -> Result<UiNode> {
+        let lua = Lua::new();
+        let ui = register_ui_module(&lua)?;
+        lua.globals().set("ui", ui)?;
+        let val: Value = lua.load(script).eval()?;
+        UiNode::from_lua_value(val)
+    }
+
+    #[test]
+    fn max_ui_nodes_enforced_across_collections_and_nan_points_dropped() {
+        let big_table = r#"
+            local rows = {}
+            for i = 1, 2100 do rows[i] = { "cell" } end
+            return ui.table({ "Col" }, rows)
+        "#;
+        assert!(eval_node(big_table).is_err());
+
+        let big_kanban = r#"
+            local cards = {}
+            for i = 1, 2100 do cards[i] = { id = "c" .. i, title = "Card" } end
+            return ui.kanban({ { id = "1", title = "Todo", cards = cards } }, { on_change = "ch" })
+        "#;
+        assert!(eval_node(big_kanban).is_err());
+
+        let big_wb = r#"
+            local shapes = {}
+            for i = 1, 2100 do shapes[i] = { key = "s" .. i, kind = "rect" } end
+            return ui.whiteboard({ shapes = shapes, links = {} })
+        "#;
+        assert!(eval_node(big_wb).is_err());
+
+        let big_mm = r#"
+            local kids = {}
+            for i = 1, 2100 do kids[i] = { key = "k" .. i, text = "Idea" } end
+            return ui.mindmap({ key = "root", text = "Root", children = kids })
+        "#;
+        assert!(eval_node(big_mm).is_err());
+
+        let nan_wb = r#"
+            return ui.whiteboard({
+                shapes = { { key = "p1", kind = "draw", points = { {0/0, 1}, {2, 1/0}, {3, 4} } } },
+                links = {}
+            })
+        "#;
+        match eval_node(nan_wb).unwrap() {
+            UiNode::Whiteboard { board, .. } => {
+                assert_eq!(board.shapes[0].points, vec![(3.0, 4.0)]);
+            }
+            other => panic!("expected whiteboard, got {other:?}"),
+        }
+
+        // merge_opts must not let opts overwrite node type.
+        let forged = r#"return ui.text("hello", { type = "divider" })"#;
+        assert!(matches!(eval_node(forged).unwrap(), UiNode::Text { .. }));
+    }
 }

@@ -410,6 +410,7 @@ impl Render for Workspace {
             .text_color(colors.fg)
             .when(!writing, |root| {
                 root.child(self.toolbar(width, visible, cx))
+                    .children(self.vault_trust_banner(false, cx))
             })
             .child(if let Some(vault) = &self.vault {
                 let home = self

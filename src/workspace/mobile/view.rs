@@ -183,14 +183,17 @@ impl Workspace {
                     )
                 });
         }
-        #[cfg(any(target_os = "linux", target_os = "android"))]
         if self.form.is_none()
             && !phone.export_open
             && !self.panes[0]
                 .editor()
                 .is_some_and(|editor| editor.input.read(cx).focus().is_focused(window))
         {
-            root = root.children(self.mobile_update_banner(cx));
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                root = root.children(self.mobile_update_banner(cx));
+            }
+            root = root.children(self.vault_trust_banner(true, cx));
         }
         root = if self.panes[0].panel == Some(SidePanel::Chapters)
             && (self.form.is_none() || self.chapter_form().is_some())

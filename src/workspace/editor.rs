@@ -26,7 +26,7 @@ pub(super) struct Editor {
     pub(super) reveal: Rc<Cell<Option<CaretReveal>>>,
     pub(super) visual: Rc<super::visual_text::VisualText>,
     pub(super) completion: Cell<super::link_completion::Selection>,
-    pairs: RefCell<Pairs>,
+    pub(super) pairs: RefCell<Pairs>,
     baseline: String,
     pub(super) wiki_saved_source: Option<String>,
     edit_count: u64,
@@ -139,6 +139,7 @@ impl Editor {
                 input.set_text(text, cx);
                 input.select(caret..caret, cx);
             });
+            self.pairs.get_mut().ignore_edit(self.input.read(cx));
         }
     }
 
@@ -455,7 +456,8 @@ impl Workspace {
                 InputEvent::Changed => {
                     view.return_to_writing(cx);
                     let reveal_mode = view.caret_reveal_mode();
-                    let smart_typography = view.appearance.layout.smart_typography;
+                    let smart_typography = view.appearance.layout.smart_typography
+                        && view.document_plugin_view(&event_path).is_none();
                     let pane = &mut view.panes[slot];
                     let editor = pane.editors.get_mut(&event_path).unwrap();
                     editor.completion.set(Default::default());
@@ -465,6 +467,8 @@ impl Workspace {
                     }
                     if smart_typography {
                         editor.pairs.get_mut().after_change(&input, true, cx);
+                    } else {
+                        editor.pairs.get_mut().ignore_edit(input.read(cx));
                     }
                     let field = input.read(cx);
                     let count = field.edits().0;
@@ -494,6 +498,7 @@ impl Workspace {
                 _ => {}
             }
         });
+        let initial_pairs = RefCell::default();
         self.panes[slot].editors.insert(
             path.clone(),
             Editor {
@@ -502,7 +507,7 @@ impl Workspace {
                 reveal: Rc::default(),
                 visual: Rc::default(),
                 completion: Cell::default(),
-                pairs: RefCell::default(),
+                pairs: initial_pairs,
                 baseline,
                 wiki_saved_source,
                 edit_count: 0,

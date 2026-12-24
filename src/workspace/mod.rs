@@ -357,6 +357,7 @@ pub struct Workspace {
     plugin_catalog_loading: bool,
     plugin_catalog_error: Option<String>,
     plugin_installing: Option<String>,
+    vault_trust_banner_dismissed: bool,
     _plugin_catalog_task: Option<Task<()>>,
     _plugin_install_task: Option<Task<()>>,
     vault: Option<Vault>,
@@ -720,6 +721,7 @@ impl Workspace {
             plugin_catalog_loading: false,
             plugin_catalog_error: None,
             plugin_installing: None,
+            vault_trust_banner_dismissed: false,
             _plugin_catalog_task: None,
             _plugin_install_task: None,
             vault,
@@ -1414,6 +1416,7 @@ impl Workspace {
             }
             self.publish_mobile_history(None, cx);
             self.vault = None;
+            self.vault_trust_banner_dismissed = false;
             self.vault_spellcheck = Default::default();
             self.spellcheck_wiki_rev = None;
             self.reload_spellchecker(cx);
@@ -1425,6 +1428,8 @@ impl Workspace {
     fn reset_vault_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.file_browser = files::FileBrowser::default();
         self.sidebar.reset();
+        self.kanban_drag = None;
+        self.kanban_edit = [None, None];
         self.active = 0;
         self.split = false;
         self.split_fraction = 0.5;
@@ -1460,6 +1465,7 @@ impl Workspace {
         self.status = skipped_files(&vault);
         self.vault_spellcheck = crate::spellcheck::load_vault_spell_config(&vault.root);
         self.vault = Some(vault);
+        self.vault_trust_banner_dismissed = false;
         self.spellcheck_wiki_rev = None;
         self.reload_spellchecker(cx);
         self.reload_plugins(cx);
@@ -1636,6 +1642,8 @@ impl Workspace {
             self.panes[slot].wiki_resize = None;
         }
         self.split_resize = None;
+        self.kanban_drag = None;
+        self.kanban_edit = [None, None];
         self.panes.swap(0, 1);
         self.wiki_search.swap(0, 1);
         self.active = 1 - self.active;
@@ -1654,6 +1662,8 @@ impl Workspace {
         }
         self.clear_hover(0);
         self.clear_hover(1);
+        self.kanban_drag = None;
+        self.kanban_edit = [None, None];
         if slot == 0 {
             self.panes.swap(0, 1);
             self.wiki_search.swap(0, 1);

@@ -182,6 +182,14 @@ impl RenderOnce for MindMapView {
         );
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| MapState::default());
         let nodes = Rc::new(layout(&self.root));
+        if state
+            .read(cx)
+            .editing
+            .as_ref()
+            .is_some_and(|edit| !nodes.iter().any(|n| n.key == edit.key))
+        {
+            state.update(cx, |s, _| s.editing = None);
+        }
         let selected = nodes
             .iter()
             .position(|n| Some(n.key.as_ref()) == self.selected.as_deref());

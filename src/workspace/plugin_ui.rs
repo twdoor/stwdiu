@@ -8,7 +8,7 @@ use ely_core::{
     theme::{ActiveTheme, ControlSize},
 };
 use gpui::{
-    AnyElement, App, Context, FontWeight, Hsla, IntoElement, ParentElement,
+    AnyElement, App, Context, Div, FontWeight, Hsla, IntoElement, ParentElement,
     SharedString, Styled, Window, div, prelude::*, px, relative,
 };
 
@@ -62,6 +62,123 @@ pub(super) fn plugin_typing(
 }
 
 impl Workspace {
+    pub(super) fn plugin_view_prefix(&self, slot: usize, plugin_id: &str, view_id: &str) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if let Some(vault) = &self.vault {
+            vault.root.hash(&mut hasher);
+        }
+        if let Some(doc) = self.panes[slot].document() {
+            doc.hash(&mut hasher);
+        }
+        format!("pview-{slot}-{:016x}-{plugin_id}-{view_id}", hasher.finish())
+    }
+
+    pub(super) fn trust_current_vault_plugins(&mut self, trusted: bool, cx: &mut Context<Self>) {
+        let Some(root) = self.vault.as_ref().map(|v| v.root.clone()) else {
+            return;
+        };
+        if let Err(err) = PluginRegistry::set_vault_trusted(&self.config_dir, &root, trusted) {
+            self.set_status(err, cx);
+            return;
+        }
+        self.vault_trust_banner_dismissed = false;
+        self.reload_plugins(cx);
+        let message = if trusted {
+            "Trusted plugins in this vault"
+        } else {
+            "Revoked plugin trust for this vault"
+        };
+        self.set_notice(message, cx);
+    }
+
+    pub(super) fn vault_trust_banner(&self, compact: bool, cx: &Context<Self>) -> Option<Div> {
+        if self.plugins.untrusted_vault_plugins.is_empty() || self.vault_trust_banner_dismissed {
+            return None;
+        }
+        let colors = &cx.theme().colors;
+        let count = self.plugins.untrusted_vault_plugins.len();
+        let label = if count == 1 {
+            "1 vault plugin is paused until you trust this vault."
+        } else {
+            "Vault plugins are paused until you trust this vault."
+        };
+        let summary = if count == 1 {
+            label.to_owned()
+        } else {
+            format!("{count} vault plugins are paused until you trust this vault.")
+        };
+        let size = if compact {
+            ControlSize::Lg
+        } else {
+            ControlSize::Sm
+        };
+        Some(
+            row()
+                .debug_selector(|| "vault-trust-banner".into())
+                .w_full()
+                .flex_shrink_0()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .bg(colors.surface)
+                .border_b_1()
+                .border_color(colors.warning.opacity(0.55))
+                .child(
+                    row()
+                        .min_w_0()
+                        .flex_1()
+                        .gap_2()
+                        .items_center()
+                        .child(icon(IconName::TriangleAlert, colors.warning))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(12.5))
+                                .text_color(colors.fg)
+                                .child(summary),
+                        ),
+                )
+                .child(
+                    row()
+                        .flex_shrink_0()
+                        .gap_1p5()
+                        .child(
+                            Button::new("vault-trust-review", "Review")
+                                .variant(ButtonVariant::Ghost)
+                                .size(size)
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.open_settings_tab(
+                                        super::settings::Tab::Plugins,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            Button::new("vault-trust-allow", if compact { "Trust" } else { "Trust vault" })
+                                .variant(ButtonVariant::Primary)
+                                .size(size)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.trust_current_vault_plugins(true, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("vault-trust-dismiss", if compact { "Later" } else { "Dismiss" })
+                                .variant(ButtonVariant::Ghost)
+                                .size(size)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.vault_trust_banner_dismissed = true;
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
+    }
+
     pub(super) fn reload_plugins(&mut self, cx: &mut Context<Self>) {
         let vault_root = self.vault.as_ref().map(|v| v.root.as_path());
         self.plugins = PluginRegistry::load(&self.config_dir, vault_root);
@@ -486,6 +603,13 @@ impl Workspace {
                         input.update(cx, |field, cx| {
                             field.insert(&text, cx);
                         });
+                        if let Some(editor) = self.panes[slot]
+                            .editors
+                            .values()
+                            .find(|e| e.input == input)
+                        {
+                            editor.pairs.borrow_mut().ignore_edit(input.read(cx));
+                        }
                         changed = true;
                     } else if let Some(path) = self.panes[slot].document().map(Path::to_owned)
                         && let Some(vault) = &mut self.vault
@@ -511,6 +635,13 @@ impl Workspace {
                             field.select(sel, cx);
                             field.insert(&text, cx);
                         });
+                        if let Some(editor) = self.panes[slot]
+                            .editors
+                            .values()
+                            .find(|e| e.input == input)
+                        {
+                            editor.pairs.borrow_mut().ignore_edit(input.read(cx));
+                        }
                         changed = true;
                     }
                 }
@@ -521,6 +652,13 @@ impl Workspace {
                             field.select(0..len, cx);
                             field.insert(&text, cx);
                         });
+                        if let Some(editor) = self.panes[slot]
+                            .editors
+                            .values()
+                            .find(|e| e.input == input)
+                        {
+                            editor.pairs.borrow_mut().ignore_edit(input.read(cx));
+                        }
                         changed = true;
                     } else if let Some(path) = self.panes[slot].document().map(Path::to_owned)
                         && let Some(vault) = &mut self.vault
@@ -688,7 +826,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let evaluated = self.evaluate_plugin_view(slot, plugin_id, view_id, cx);
-        let prefix = format!("pview-{slot}-{plugin_id}-{view_id}");
+        let prefix = self.plugin_view_prefix(slot, plugin_id, view_id);
         if let Ok(tree) = &evaluated
             && let Some((header_row, surface)) = split_board_surface(tree)
         {
@@ -790,14 +928,9 @@ impl Workspace {
 
         let evaluated = self.evaluate_plugin_view(slot, plugin_id, view_id, cx);
         let full_bleed = evaluated.as_ref().is_ok_and(UiNode::has_full_bleed);
+        let prefix = self.plugin_view_prefix(slot, plugin_id, view_id);
         let body = match evaluated {
-            Ok(tree) => self.render_ui_node(
-                slot,
-                plugin_id,
-                &tree,
-                &format!("pview-{slot}-{plugin_id}-{view_id}"),
-                cx,
-            ),
+            Ok(tree) => self.render_ui_node(slot, plugin_id, &tree, &prefix, cx),
             Err(err) => div()
                 .px_4()
                 .py_3()
@@ -925,14 +1058,11 @@ impl Workspace {
             .map(|(_, v)| (v.name.clone(), resolve_icon(v.icon.as_deref(), IconName::Puzzle)))
             .unwrap_or_else(|| (view_id.to_owned(), IconName::Puzzle));
 
+        let panel_prefix = self
+            .plugin_view_prefix(slot, plugin_id, view_id)
+            .replacen("pview-", "ppanel-", 1);
         let body = match self.evaluate_plugin_view(slot, plugin_id, view_id, cx) {
-            Ok(tree) => self.render_ui_node(
-                slot,
-                plugin_id,
-                &tree,
-                &format!("ppanel-{slot}-{plugin_id}-{view_id}"),
-                cx,
-            ),
+            Ok(tree) => self.render_ui_node(slot, plugin_id, &tree, &panel_prefix, cx),
             Err(err) => div()
                 .px_3()
                 .py_2()

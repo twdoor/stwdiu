@@ -4,14 +4,17 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU8, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Local;
-use mlua::{HookTriggers, Lua, LuaOptions, LuaSerdeExt, StdLib, Table, Value, VmState};
+use mlua::{
+    HookTriggers, Lua, LuaOptions, LuaSerdeExt, MultiValue, RegistryKey, StdLib, Table, Value,
+    VmState, chunk::ChunkMode,
+};
 
 use crate::{
     templates,
@@ -27,6 +30,13 @@ const LUA_MEMORY_LIMIT: usize = 16 * 1024 * 1024;
 const LUA_INSTRUCTION_BUDGET: usize = 500_000;
 const LUA_INSTRUCTION_STEP: u32 = 10_000;
 const LUA_TIME_BUDGET: Duration = Duration::from_millis(300);
+const ABORT_NONE: u8 = 0;
+const ABORT_INSTRUCTIONS: u8 = 1;
+const ABORT_TIME: u8 = 2;
+pub(crate) const MAX_STATE_KEYS: usize = 256;
+pub(crate) const MAX_STATE_KEY_BYTES: usize = 128;
+pub(crate) const MAX_STATE_JSON_BYTES: usize = 512 * 1024;
+const MAX_EFFECTS_PER_CALL: usize = 64;
 
 #[derive(Clone, Debug)]
 pub(crate) struct DocumentSnapshot {
@@ -82,6 +92,7 @@ pub(crate) struct CallInput<'a> {
     pub(crate) state: &'a RefCell<BTreeMap<String, serde_json::Value>>,
 }
 
+#[derive(Debug)]
 pub(crate) struct CallOutput<T> {
     pub(crate) value: T,
     pub(crate) effects: Vec<PluginEffect>,
@@ -94,6 +105,24 @@ pub(crate) struct PluginRuntime {
     plugin_version: Option<String>,
     permissions: Vec<Permission>,
     lua: Lua,
+    stwdiu_key: RegistryKey,
+    aborted: Arc<AtomicU8>,
+}
+
+struct HookGuard<'a>(&'a Lua);
+
+impl Drop for HookGuard<'_> {
+    fn drop(&mut self) {
+        self.0.remove_global_hook();
+        self.0.remove_hook();
+    }
+}
+
+fn abort_message(code: u8) -> &'static str {
+    match code {
+        ABORT_TIME => "Plugin script exceeded execution time limit",
+        _ => "Plugin script exceeded instruction budget",
+    }
 }
 
 impl PluginRuntime {
@@ -105,16 +134,36 @@ impl PluginRuntime {
         source: &str,
         chunk_name: &str,
     ) -> Result<Self> {
-        let libs = StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH;
+        let libs = StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH;
         let lua = Lua::new_with(libs, LuaOptions::default())
             .map_err(|err| anyhow!("Create Lua sandbox: {err}"))?;
-        let _ = lua.set_memory_limit(LUA_MEMORY_LIMIT);
+        lua.set_memory_limit(LUA_MEMORY_LIMIT)
+            .map_err(|err| anyhow!("Set Lua memory limit: {err}"))?;
 
-        // Strip file-loading globals even though `io`/`package` are excluded.
+        let aborted = Arc::new(AtomicU8::new(ABORT_NONE));
+
+        // Strip file-loading, bytecode, and noisy globals even though `io`/`package`/`os` are excluded.
         let globals = lua.globals();
-        for forbidden in ["dofile", "loadfile", "load", "require", "collectgarbage"] {
-            let _ = globals.set(forbidden, Value::Nil);
+        for forbidden in [
+            "dofile",
+            "loadfile",
+            "load",
+            "require",
+            "collectgarbage",
+            "print",
+            "warn",
+        ] {
+            globals
+                .set(forbidden, Value::Nil)
+                .map_err(|err| anyhow!("Strip Lua global '{forbidden}': {err}"))?;
         }
+        if let Ok(string_tbl) = globals.get::<Table>("string") {
+            let _ = string_tbl.set("dump", Value::Nil);
+        }
+
+        // Prevent `pcall`/`xpcall` from swallowing instruction or time budget aborts.
+        install_guarded_pcall(&lua, &globals, "pcall", &aborted)?;
+        install_guarded_pcall(&lua, &globals, "xpcall", &aborted)?;
 
         let stwdiu = lua
             .create_table()
@@ -141,6 +190,9 @@ impl PluginRuntime {
         stwdiu
             .set("json", register_json_module(&lua).map_err(|err| anyhow!("{err}"))?)
             .map_err(|err| anyhow!("{err}"))?;
+        let stwdiu_key = lua
+            .create_registry_value(stwdiu.clone())
+            .map_err(|err| anyhow!("Store stwdiu registry key: {err}"))?;
         globals
             .set("stwdiu", stwdiu)
             .map_err(|err| anyhow!("{err}"))?;
@@ -151,12 +203,15 @@ impl PluginRuntime {
             plugin_version,
             permissions,
             lua,
+            stwdiu_key,
+            aborted,
         };
 
         runtime.with_guard(|| {
             runtime
                 .lua
                 .load(source)
+                .set_mode(ChunkMode::Text)
                 .set_name(chunk_name)
                 .exec()
                 .map_err(|err| anyhow!("{err}"))
@@ -166,37 +221,48 @@ impl PluginRuntime {
         Ok(runtime)
     }
 
+    pub(crate) fn has_handler(&self, handler: &str) -> bool {
+        resolve_handler(&self.lua, handler).is_ok()
+    }
+
     fn has_permission(&self, permission: Permission) -> bool {
         self.permissions.contains(&permission)
     }
 
     fn with_guard<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
+        self.aborted.store(ABORT_NONE, Ordering::Relaxed);
         let steps = Arc::new(AtomicUsize::new(0));
         let started = Instant::now();
         let steps_hook = steps.clone();
+        let aborted_hook = self.aborted.clone();
         self.lua
-            .set_hook(
+            .set_global_hook(
                 HookTriggers::new().every_nth_instruction(LUA_INSTRUCTION_STEP),
                 move |_, _| {
                     let total = steps_hook
                         .fetch_add(LUA_INSTRUCTION_STEP as usize, Ordering::Relaxed)
                         + LUA_INSTRUCTION_STEP as usize;
                     if total > LUA_INSTRUCTION_BUDGET {
+                        aborted_hook.store(ABORT_INSTRUCTIONS, Ordering::Relaxed);
                         return Err(mlua::Error::RuntimeError(
-                            "Plugin script exceeded instruction budget".into(),
+                            abort_message(ABORT_INSTRUCTIONS).into(),
                         ));
                     }
                     if started.elapsed() > LUA_TIME_BUDGET {
-                        return Err(mlua::Error::RuntimeError(
-                            "Plugin script exceeded execution time limit".into(),
-                        ));
+                        aborted_hook.store(ABORT_TIME, Ordering::Relaxed);
+                        return Err(mlua::Error::RuntimeError(abort_message(ABORT_TIME).into()));
                     }
                     Ok(VmState::Continue)
                 },
             )
             .map_err(|err| anyhow!("Install Lua execution guard: {err}"))?;
+        let _guard = HookGuard(&self.lua);
         let result = f();
-        self.lua.remove_hook();
+        drop(_guard);
+        let code = self.aborted.load(Ordering::Relaxed);
+        if code != ABORT_NONE {
+            return Err(anyhow!("{}", abort_message(code)));
+        }
         result
     }
 
@@ -217,9 +283,8 @@ impl PluginRuntime {
             self.lua.scope(|scope| {
                 let stwdiu: Table = self
                     .lua
-                    .globals()
-                    .get("stwdiu")
-                    .map_err(|err| mlua::Error::external(err))?;
+                    .registry_value(&self.stwdiu_key)
+                    .map_err(mlua::Error::external)?;
 
                 // Settings API
                 let settings_tbl = self.lua.create_table()?;
@@ -267,12 +332,37 @@ impl PluginRuntime {
                 state_tbl.set(
                     "set",
                     scope.create_function(move |lua, (key, value): (String, Value)| {
+                        if key.len() > MAX_STATE_KEY_BYTES {
+                            return Err(mlua::Error::RuntimeError(format!(
+                                "State key exceeds {MAX_STATE_KEY_BYTES} bytes"
+                            )));
+                        }
                         let mut guard = state_ref.borrow_mut();
                         if value.is_nil() {
                             guard.remove(&key);
                         } else {
+                            if !guard.contains_key(&key) && guard.len() >= MAX_STATE_KEYS {
+                                return Err(mlua::Error::RuntimeError(format!(
+                                    "Plugin state exceeds {MAX_STATE_KEYS} keys"
+                                )));
+                            }
                             let json: serde_json::Value = lua.from_value(value)?;
-                            guard.insert(key, json);
+                            let previous = guard.insert(key.clone(), json);
+                            let total_bytes =
+                                serde_json::to_vec(&*guard).map(|b| b.len()).unwrap_or(usize::MAX);
+                            if total_bytes > MAX_STATE_JSON_BYTES {
+                                match previous {
+                                    Some(prev) => {
+                                        guard.insert(key, prev);
+                                    }
+                                    None => {
+                                        guard.remove(&key);
+                                    }
+                                }
+                                return Err(mlua::Error::RuntimeError(format!(
+                                    "Plugin state exceeds {MAX_STATE_JSON_BYTES} bytes"
+                                )));
+                            }
                         }
                         state_dirty_ref.set(true);
                         Ok(())
@@ -337,11 +427,16 @@ impl PluginRuntime {
                 vault_tbl.set(
                     "name",
                     scope.create_function(move |_, ()| {
+                        if !can_read_vault {
+                            return Err(mlua::Error::RuntimeError(
+                                "Permission 'vault.read' is required to read vault name".into(),
+                            ));
+                        }
                         Ok(vault_ref.map(|v| {
                             v.root
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| v.root.display().to_string())
+                                .unwrap_or_else(|| "Vault".into())
                         }))
                     })?,
                 )?;
@@ -385,10 +480,14 @@ impl PluginRuntime {
                                 continue;
                             }
                             let path_str = portable_path(path);
-                            if let Some(folder) = &folder_filter
-                                && !path_str.starts_with(folder.as_str())
-                            {
-                                continue;
+                            if let Some(folder) = &folder_filter {
+                                let norm = normalize_lookup_path(folder);
+                                if !norm.is_empty()
+                                    && path_str != norm
+                                    && !path_str.starts_with(&format!("{norm}/"))
+                                {
+                                    continue;
+                                }
                             }
                             let tpl_id = templates::binding(&entry.text).map(|(id, _)| id);
                             if let Some(tf) = &template_filter
@@ -434,7 +533,11 @@ impl PluginRuntime {
                         let (Some(vault), Some(from)) = (vault_ref, from) else {
                             return Ok(None);
                         };
-                        Ok(vault.wikilink(from, Path::new(&path)).ok())
+                        let norm = normalize_lookup_path(&path);
+                        if norm.is_empty() {
+                            return Ok(None);
+                        }
+                        Ok(vault.wikilink(from, Path::new(&norm)).ok())
                     })?,
                 )?;
 
@@ -449,7 +552,11 @@ impl PluginRuntime {
                         let Some(vault) = vault_ref else {
                             return Ok(Value::Nil);
                         };
-                        let key = Path::new(&path);
+                        let norm = normalize_lookup_path(&path);
+                        let key = Path::new(&norm);
+                        if vault.exported_copies.contains(key) {
+                            return Ok(Value::Nil);
+                        }
                         let Some(entry) = vault.entries.get(key) else {
                             return Ok(Value::Nil);
                         };
@@ -525,8 +632,11 @@ impl PluginRuntime {
                         let outgoing = lua.create_table()?;
                         let incoming = lua.create_table()?;
                         if let Some(vault) = vault_ref {
-                            let target = Path::new(&path);
-                            if vault.entries.contains_key(target) {
+                            let norm = normalize_lookup_path(&path);
+                            let target = Path::new(&norm);
+                            if !vault.exported_copies.contains(target)
+                                && vault.entries.contains_key(target)
+                            {
                                 for (i, p) in vault.relations(target, 2).iter().enumerate() {
                                     outgoing.set(i + 1, portable_path(p).as_ref())?;
                                 }
@@ -553,8 +663,11 @@ impl PluginRuntime {
                         let Some(vault) = vault_ref else {
                             return Ok(out);
                         };
-                        let target = Path::new(&path);
-                        if !vault.entries.contains_key(target) {
+                        let norm = normalize_lookup_path(&path);
+                        let target = Path::new(&norm);
+                        if vault.exported_copies.contains(target)
+                            || !vault.entries.contains_key(target)
+                        {
                             return Ok(out);
                         }
                         for (i, ch) in vault.chapters(target).into_iter().enumerate() {
@@ -631,12 +744,15 @@ impl PluginRuntime {
                                         .into(),
                                 ));
                             }
-                            validate_plugin_vault_path(&path)?;
-                            effects_ref.borrow_mut().push(PluginEffect::CreateDocument {
-                                path,
-                                content,
-                                open: open.unwrap_or(false),
-                            });
+                            let path = validate_plugin_vault_path(&path)?;
+                            push_effect(
+                                effects_ref,
+                                PluginEffect::CreateDocument {
+                                    path,
+                                    content,
+                                    open: open.unwrap_or(false),
+                                },
+                            )?;
                             Ok(())
                         },
                     )?,
@@ -650,10 +766,8 @@ impl PluginRuntime {
                                 "Permission 'vault.write' is required to write documents".into(),
                             ));
                         }
-                        validate_plugin_vault_path(&path)?;
-                        effects_ref
-                            .borrow_mut()
-                            .push(PluginEffect::WriteDocument { path, content });
+                        let path = validate_plugin_vault_path(&path)?;
+                        push_effect(effects_ref, PluginEffect::WriteDocument { path, content })?;
                         Ok(())
                     })?,
                 )?;
@@ -670,7 +784,7 @@ impl PluginRuntime {
                                 "Permission 'editor.write' is required to edit text".into(),
                             ));
                         }
-                        effects_ref.borrow_mut().push(PluginEffect::InsertText(text));
+                        push_effect(effects_ref, PluginEffect::InsertText(text))?;
                         Ok(())
                     })?,
                 )?;
@@ -682,9 +796,7 @@ impl PluginRuntime {
                                 "Permission 'editor.write' is required to replace selection".into(),
                             ));
                         }
-                        effects_ref
-                            .borrow_mut()
-                            .push(PluginEffect::ReplaceSelection(text));
+                        push_effect(effects_ref, PluginEffect::ReplaceSelection(text))?;
                         Ok(())
                     })?,
                 )?;
@@ -697,9 +809,7 @@ impl PluginRuntime {
                                     .into(),
                             ));
                         }
-                        effects_ref
-                            .borrow_mut()
-                            .push(PluginEffect::SetDocumentText(text));
+                        push_effect(effects_ref, PluginEffect::SetDocumentText(text))?;
                         Ok(())
                     })?,
                 )?;
@@ -711,17 +821,21 @@ impl PluginRuntime {
                 app_tbl.set(
                     "notify",
                     scope.create_function(move |_, message: String| {
-                        effects_ref.borrow_mut().push(PluginEffect::Notify(message));
+                        push_effect(effects_ref, PluginEffect::Notify(message))?;
                         Ok(())
                     })?,
                 )?;
                 app_tbl.set(
                     "open",
                     scope.create_function(move |_, (path, beside): (String, Option<bool>)| {
-                        effects_ref.borrow_mut().push(PluginEffect::OpenDocument {
-                            path,
-                            beside: beside.unwrap_or(false),
-                        });
+                        let norm = normalize_lookup_path(&path);
+                        push_effect(
+                            effects_ref,
+                            PluginEffect::OpenDocument {
+                                path: norm,
+                                beside: beside.unwrap_or(false),
+                            },
+                        )?;
                         Ok(())
                     })?,
                 )?;
@@ -732,10 +846,13 @@ impl PluginRuntime {
                             Some((p, v)) => (p.to_owned(), v.to_owned()),
                             None => (pid_for_view.clone(), view_id),
                         };
-                        effects_ref.borrow_mut().push(PluginEffect::OpenView {
-                            plugin_id: pid,
-                            view_id: vid,
-                        });
+                        push_effect(
+                            effects_ref,
+                            PluginEffect::OpenView {
+                                plugin_id: pid,
+                                view_id: vid,
+                            },
+                        )?;
                         Ok(())
                     })?,
                 )?;
@@ -761,9 +878,7 @@ impl PluginRuntime {
                                 });
                             }
                         }
-                        effects_ref
-                            .borrow_mut()
-                            .push(PluginEffect::Diagnostics(diags));
+                        push_effect(effects_ref, PluginEffect::Diagnostics(diags))?;
                         Ok(())
                     })?,
                 )?;
@@ -883,14 +998,67 @@ fn resolve_handler(lua: &Lua, path: &str) -> Result<mlua::Function> {
     }
 }
 
-fn validate_plugin_vault_path(path: &str) -> mlua::Result<()> {
-    visible_path(path).map_err(|err| mlua::Error::RuntimeError(format!("Invalid vault path '{path}': {err}")))?;
-    if !path.ends_with(".md") {
+fn install_guarded_pcall(
+    lua: &Lua,
+    globals: &Table,
+    name: &str,
+    aborted: &Arc<AtomicU8>,
+) -> Result<()> {
+    let raw: mlua::Function = globals
+        .get(name)
+        .map_err(|err| anyhow!("Fetch Lua '{name}': {err}"))?;
+    let aborted_flag = aborted.clone();
+    let wrapped = lua
+        .create_function(move |_, args: MultiValue| {
+            let code = aborted_flag.load(Ordering::Relaxed);
+            if code != ABORT_NONE {
+                return Err(mlua::Error::RuntimeError(abort_message(code).into()));
+            }
+            let result: MultiValue = raw.call(args)?;
+            let code = aborted_flag.load(Ordering::Relaxed);
+            if code != ABORT_NONE {
+                return Err(mlua::Error::RuntimeError(abort_message(code).into()));
+            }
+            Ok(result)
+        })
+        .map_err(|err| anyhow!("Wrap Lua '{name}': {err}"))?;
+    globals
+        .set(name, wrapped)
+        .map_err(|err| anyhow!("Install guarded '{name}': {err}"))?;
+    Ok(())
+}
+
+fn push_effect(effects: &RefCell<Vec<PluginEffect>>, effect: PluginEffect) -> mlua::Result<()> {
+    let mut list = effects.borrow_mut();
+    if list.len() >= MAX_EFFECTS_PER_CALL {
         return Err(mlua::Error::RuntimeError(format!(
-            "Plugins may only create or edit .md files (got '{path}')"
+            "Plugin emitted more than {MAX_EFFECTS_PER_CALL} actions in one call"
         )));
     }
+    list.push(effect);
     Ok(())
+}
+
+fn normalize_lookup_path(raw: &str) -> String {
+    raw.trim().replace('\\', "/").trim_matches('/').to_owned()
+}
+
+fn validate_plugin_vault_path(path: &str) -> mlua::Result<String> {
+    let trimmed = path.trim();
+    if trimmed.contains('\\') || trimmed.chars().any(char::is_control) {
+        return Err(mlua::Error::RuntimeError(format!(
+            "Invalid vault path '{path}': path separators or control characters are not allowed"
+        )));
+    }
+    visible_path(trimmed).map_err(|err| {
+        mlua::Error::RuntimeError(format!("Invalid vault path '{trimmed}': {err}"))
+    })?;
+    if !trimmed.ends_with(".md") {
+        return Err(mlua::Error::RuntimeError(format!(
+            "Plugins may only create or edit .md files (got '{trimmed}')"
+        )));
+    }
+    Ok(trimmed.to_owned())
 }
 
 fn kind_str(kind: Kind) -> &'static str {
@@ -1057,4 +1225,138 @@ fn register_json_module(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
     Ok(json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::Vault;
+
+    fn make_runtime(perms: Vec<Permission>, script: &str) -> PluginRuntime {
+        PluginRuntime::load(
+            "test.sandbox".into(),
+            "Sandbox".into(),
+            Some("1.0.0".into()),
+            perms,
+            script,
+            "main.lua",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn sandbox_blocks_coroutine_pcall_bypass_bytecode_and_string_dump() {
+        let rt = make_runtime(
+            vec![],
+            r#"
+function check_globals()
+    assert(coroutine == nil, "coroutine must be disabled")
+    assert(string.dump == nil, "string.dump must be disabled")
+    assert(print == nil, "print must be disabled")
+    assert(warn == nil, "warn must be disabled")
+    return "ok"
+end
+function pcall_loop()
+    pcall(function() while true do end end)
+    return "escaped"
+end
+function xpcall_loop()
+    xpcall(function() while true do end end, function(e) return e end)
+    return "escaped"
+end
+function overwrite_stwdiu()
+    stwdiu = nil
+    return "wiped"
+end
+function still_works()
+    return stwdiu.plugin.id
+end
+"#,
+        );
+        let state = RefCell::new(BTreeMap::new());
+        let settings = BTreeMap::new();
+        let input = CallInput {
+            vault: None,
+            document: None,
+            settings: &settings,
+            state: &state,
+        };
+        assert_eq!(
+            rt.exec_command("check_globals", &input).unwrap().value.as_deref(),
+            Some("ok")
+        );
+        assert!(rt.exec_command("pcall_loop", &input).is_err());
+        assert!(rt.exec_command("xpcall_loop", &input).is_err());
+        // Overwriting _G.stwdiu must not break subsequent host calls (registry-backed).
+        assert_eq!(
+            rt.exec_command("overwrite_stwdiu", &input).unwrap().value.as_deref(),
+            Some("wiped")
+        );
+        assert!(rt.exec_command("still_works", &input).is_err()); // plugin itself wiped _G.stwdiu, host still didn't panic
+
+        // Raw Lua bytecode must be rejected by ChunkMode::Text.
+        let err = PluginRuntime::load(
+            "test.bin".into(),
+            "Bin".into(),
+            None,
+            vec![],
+            "\x1bLuaT",
+            "bin.lua",
+        );
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn state_caps_vault_name_perm_and_folder_segment_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(dir.path()).unwrap();
+        let a = vault.create_file(Path::new("Text/Note.md"), "# Note".into());
+        assert!(a.is_ok());
+        let b = vault.create_file(Path::new("Texts/Other.md"), "# Other".into());
+        assert!(b.is_ok());
+
+        let rt_no_perm = make_runtime(
+            vec![],
+            "function get_name() return stwdiu.vault.name() end",
+        );
+        let state = RefCell::new(BTreeMap::new());
+        let settings = BTreeMap::new();
+        let input = CallInput {
+            vault: Some(&vault),
+            document: None,
+            settings: &settings,
+            state: &state,
+        };
+        assert!(
+            rt_no_perm
+                .exec_command("get_name", &input)
+                .unwrap_err()
+                .to_string()
+                .contains("vault.read")
+        );
+
+        let rt = make_runtime(
+            vec![Permission::VaultRead],
+            r#"
+function list_text()
+    local items = stwdiu.vault.list({ folder = "Text" })
+    return stwdiu.json.encode(items)
+end
+function flood_keys()
+    for i = 1, 300 do
+        stwdiu.state.set("k" .. i, i)
+    end
+end
+function big_value()
+    stwdiu.state.set("blob", string.rep("x", 600000))
+end
+"#,
+        );
+        let raw = rt.exec_command("list_text", &input).unwrap().value.unwrap();
+        assert!(raw.contains("Text/Note.md"), "{raw}");
+        assert!(!raw.contains("Texts/Other.md"), "{raw}");
+        assert!(rt.exec_command("flood_keys", &input).is_err());
+        state.borrow_mut().clear();
+        assert!(rt.exec_command("big_value", &input).is_err());
+    }
 }

@@ -407,6 +407,7 @@ struct BoardTouch {
 }
 
 struct WhiteboardSession {
+    doc_key: gpui::ElementId,
     links: PluginLinks,
     focus: FocusHandle,
     board: WhiteboardBoardSpec,
@@ -432,8 +433,14 @@ struct WhiteboardSession {
 }
 
 impl WhiteboardSession {
-    fn new(board: WhiteboardBoardSpec, links: PluginLinks, cx: &mut gpui::Context<Self>) -> Self {
+    fn new(
+        doc_key: gpui::ElementId,
+        board: WhiteboardBoardSpec,
+        links: PluginLinks,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
         Self {
+            doc_key,
             links,
             focus: cx.focus_handle().tab_stop(true),
             last_prop: board.clone(),
@@ -459,7 +466,21 @@ impl WhiteboardSession {
         }
     }
 
-    fn sync_external(&mut self, incoming: &WhiteboardBoardSpec) {
+    fn sync_external(&mut self, doc_key: &gpui::ElementId, incoming: &WhiteboardBoardSpec) {
+        if self.doc_key != *doc_key {
+            self.doc_key = doc_key.clone();
+            self.board = incoming.clone();
+            self.last_prop = incoming.clone();
+            self.undo.clear();
+            self.redo.clear();
+            self.selected_shapes.clear();
+            self.selected_link = None;
+            self.gesture = Gesture::Idle;
+            self.editing = None;
+            self.fitted_once = false;
+            self.view = Viewport::default();
+            return;
+        }
         if *incoming != self.last_prop {
             self.last_prop = incoming.clone();
             if *incoming != self.board {
@@ -470,6 +491,30 @@ impl WhiteboardSession {
                     && !self.board.links.iter().any(|l| l.key == *link)
                 {
                     self.selected_link = None;
+                }
+                if let Some(edit) = &self.editing {
+                    let exists = match &edit.target {
+                        EditTarget::Shape(k) => self.board.shapes.iter().any(|s| s.key == *k),
+                        EditTarget::Link(k) => self.board.links.iter().any(|l| l.key == *k),
+                    };
+                    if !exists {
+                        self.editing = None;
+                    }
+                }
+                let stale_gesture = match &self.gesture {
+                    Gesture::Moving { snapshots, .. } => snapshots
+                        .iter()
+                        .any(|(k, _, _)| !self.board.shapes.iter().any(|cur| cur.key == *k)),
+                    Gesture::Resizing { key, .. } => {
+                        !self.board.shapes.iter().any(|cur| cur.key == *key)
+                    }
+                    Gesture::ReEndpoint { key, .. } => {
+                        !self.board.links.iter().any(|cur| cur.key == *key)
+                    }
+                    _ => false,
+                };
+                if stale_gesture {
+                    self.gesture = Gesture::Idle;
                 }
             }
         }
@@ -2134,10 +2179,10 @@ impl RenderOnce for WhiteboardView {
         let on_change = self.on_change;
         let initial_board = self.board;
         let session = window.use_keyed_state(id.clone(), cx, |_, cx| {
-            WhiteboardSession::new(initial_board.clone(), self.links.clone(), cx)
+            WhiteboardSession::new(id.clone(), initial_board.clone(), self.links.clone(), cx)
         });
         session.update(cx, |s, _| {
-            s.sync_external(&initial_board);
+            s.sync_external(&id, &initial_board);
             s.maybe_initial_fit();
         });
 

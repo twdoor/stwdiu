@@ -200,6 +200,80 @@ impl Workspace {
             .when(self.touch_ui(), |panel| panel.flex_1())
             .child(self.plugin_toolbar(&results, cx).flex_none());
 
+        if !self.plugins.untrusted_vault_plugins.is_empty() {
+            let paused = &self.plugins.untrusted_vault_plugins;
+            let count = paused.len();
+            body = body.child(
+                column()
+                    .debug_selector(|| "vault-trust-card".into())
+                    .w_full()
+                    .gap_2()
+                    .p_3()
+                    .rounded(corner_radius(cx))
+                    .border_l_2()
+                    .border_color(colors.warning.opacity(0.75))
+                    .bg(colors.surface)
+                    .child(
+                        row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                row()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(icon(IconName::TriangleAlert, colors.warning))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_size(px(13.))
+                                            .child(if count == 1 {
+                                                "1 vault plugin is paused".into()
+                                            } else {
+                                                format!("{count} vault plugins are paused")
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                Button::new("trust-vault-plugins", "Trust vault plugins")
+                                    .variant(ButtonVariant::Primary)
+                                    .size(if self.touch_ui() {
+                                        ControlSize::Lg
+                                    } else {
+                                        ControlSize::Sm
+                                    })
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.trust_current_vault_plugins(true, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(colors.fg_muted)
+                            .child("Local plugins inside this vault will not run until you trust it on this device."),
+                    )
+                    .children(paused.iter().map(|entry| {
+                        let perms = if entry.permissions.is_empty() {
+                            "no extra permissions".to_owned()
+                        } else {
+                            entry
+                                .permissions
+                                .iter()
+                                .map(|p| p.label())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
+                        let script_tag = if entry.has_script { " · Lua" } else { "" };
+                        div()
+                            .text_size(px(12.))
+                            .text_color(colors.fg)
+                            .child(format!("{} ({}) — {perms}{script_tag}", entry.name, entry.id))
+                    })),
+            );
+        }
         if self.plugin_catalog_loading {
             body = body.child(small_label("Refreshing catalog…", colors.fg_muted));
         }
@@ -236,10 +310,18 @@ impl Workspace {
                 "No matching plugins"
             } else if self.plugin_browser.filter == Filter::Updates {
                 "No updates listed"
+            } else if self.plugin_browser.filter == Filter::Installed
+                && !self.plugins.untrusted_vault_plugins.is_empty()
+            {
+                "Trust this vault above to enable its local plugins."
             } else if self.plugin_browser.filter == Filter::Installed {
                 "No plugins installed"
             } else if !self.official_plugins_enabled {
-                "Turn on the official catalog to browse and install plugins."
+                if !self.plugins.untrusted_vault_plugins.is_empty() {
+                    "Turn on the official catalog or trust this vault above to use its plugins."
+                } else {
+                    "Turn on the official catalog to browse and install plugins."
+                }
             } else {
                 "No plugins available"
             };
@@ -429,6 +511,21 @@ impl Workspace {
             if let Some(vault) = &self.vault {
                 actions.push(folder("Vault plugins", vault.root.join(".twome/plugins")));
             }
+        }
+        if self.plugins.vault_trusted
+            && self
+                .plugins
+                .plugins
+                .iter()
+                .any(|p| p.source == PluginSource::Vault)
+        {
+            actions.push(Action::new(
+                "Revoke vault plugin trust",
+                IconName::TriangleAlert,
+                |view, _, cx| {
+                    view.trust_current_vault_plugins(false, cx);
+                },
+            ));
         }
         if self.official_plugins_enabled {
             actions.push(Action::new(
@@ -1037,6 +1134,7 @@ default = "Hello"
         )
         .unwrap();
     }
+    crate::plugins::PluginRegistry::set_vault_trusted(config.path(), vault.path(), true).unwrap();
     let handle = cx.open_window(size(px(1024.), px(760.)), |window, cx| {
         Workspace::with_config_dir(Some(vault.path().into()), config.path().into(), window, cx)
     });

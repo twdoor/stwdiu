@@ -8,7 +8,7 @@ pub(super) struct Pairs {
     pending: Vec<Pair>,
     previous: String,
     edits: u64,
-    suppress_smart_change: bool,
+    last_smart_edit: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -65,6 +65,10 @@ impl Pairs {
         self.remember(field);
     }
 
+    pub(super) fn ignore_edit(&mut self, field: &TextInput) {
+        self.last_smart_edit = field.edits().0;
+    }
+
     /// Applies smart typography to short insertions committed outside `key()`
     /// (for example, Android software keyboard / IME single-char or word commits).
     pub(super) fn after_change(
@@ -73,16 +77,13 @@ impl Pairs {
         smart_typography: bool,
         cx: &mut App,
     ) {
-        if self.suppress_smart_change {
-            self.suppress_smart_change = false;
-            return;
-        }
-        if !smart_typography {
-            return;
-        }
         let field = input.read(cx);
-        let (_, composing) = field.edits();
-        if composing || !field.selection().is_empty() {
+        let (edits, composing) = field.edits();
+        if edits <= self.last_smart_edit {
+            return;
+        }
+        self.last_smart_edit = edits;
+        if !smart_typography || composing || !field.selection().is_empty() {
             return;
         }
         let at = field.cursor();
@@ -127,23 +128,16 @@ impl Pairs {
             };
             if let Some((range, text)) = replacement {
                 let end = range.start + text.len();
-                self.suppress_smart_change = true;
                 self.replace(input, range, text, end..end, cx);
-                self.suppress_smart_change = false;
             }
             return;
         }
 
         // Multi-character IME word commit (e.g. Android Gboard swipe-typing `don't`).
-        if escaped(source, prev.start) || in_literal_context(source, prev.start) {
-            return;
-        }
         let converted = convert_smart_slice(source, prev.start, at);
         if converted != inserted {
             let end = prev.start + converted.len();
-            self.suppress_smart_change = true;
             self.replace(input, prev.start..at, &converted, end..end, cx);
-            self.suppress_smart_change = false;
         }
     }
 
@@ -359,7 +353,9 @@ impl Pairs {
             input.select(selection, cx);
         });
         self.shift(replaced, text.len());
-        self.remember(input.read(cx));
+        let field = input.read(cx);
+        self.last_smart_edit = field.edits().0;
+        self.remember(field);
     }
 
     fn shift(&mut self, replaced: Range<usize>, inserted: usize) {
@@ -444,24 +440,36 @@ fn convert_smart_slice(source: &str, start: usize, end: usize) -> String {
     let slice = &source[start..end];
     let mut out = String::with_capacity(slice.len());
     let mut prev_char = source[..start].chars().next_back();
-    let chars: Vec<char> = slice.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch == '.' && i + 2 < chars.len() && chars[i + 1] == '.' && chars[i + 2] == '.' {
+    let mut offset = start;
+    let mut chars = slice.char_indices().peekable();
+    while let Some((rel, ch)) = chars.next() {
+        let abs = start + rel;
+        // Recompute literal/escape state against the original source so inline code,
+        // math, links, comments, and backslash escapes inside the slice stay untouched.
+        if escaped(source, abs) || in_literal_context(source, abs) {
+            out.push(ch);
+            prev_char = Some(ch);
+            offset = abs + ch.len_utf8();
+            continue;
+        }
+        if ch == '.'
+            && source[abs..end].starts_with("...")
+        {
             out.push('…');
             prev_char = Some('…');
-            i += 3;
+            let _ = chars.next();
+            let _ = chars.next();
+            offset = abs + 3;
             continue;
         }
         if ch == '-'
-            && i + 1 < chars.len()
-            && chars[i + 1] == '-'
-            && prev_char.is_some_and(|p| p != '\n' && p != '-')
+            && source[abs..end].starts_with("--")
+            && should_em_dash(source, abs + 1)
         {
             out.push('—');
             prev_char = Some('—');
-            i += 2;
+            let _ = chars.next();
+            offset = abs + 2;
             continue;
         }
         let opening = prev_char.is_none_or(|p| {
@@ -492,8 +500,9 @@ fn convert_smart_slice(source: &str, start: usize, end: usize) -> String {
         };
         out.push(mapped);
         prev_char = Some(mapped);
-        i += 1;
+        offset = abs + ch.len_utf8();
     }
+    let _ = offset;
     out
 }
 
@@ -518,17 +527,56 @@ fn should_em_dash(source: &str, at: usize) -> bool {
     true
 }
 
-/// Returns true when the caret sits inside a fenced code block, inline code span,
-/// LaTeX math span, HTML comment, or link destination where smart punctuation
-/// should never alter ASCII syntax.
+/// Returns true when the caret sits inside a fenced code block, YAML frontmatter,
+/// inline code span, LaTeX math span, HTML comment, or link destination where smart
+/// punctuation should never alter ASCII syntax.
 pub(super) fn in_literal_context(source: &str, at: usize) -> bool {
     let prefix = &source[..at];
 
-    // Check fenced code blocks (``` or ~~~) and display math blocks ($$).
+    // Check YAML frontmatter (`---` at byte 0 through closing `---`).
+    if let Some(rest) = source.strip_prefix("---\n").or_else(|| source.strip_prefix("---\r\n")) {
+        let header_len = source.len() - rest.len();
+        let mut cursor = header_len;
+        let mut closed = false;
+        for line in rest.split('\n') {
+            let trimmed = line.trim_end_matches('\r');
+            let line_end = cursor + line.len();
+            if trimmed == "---" || trimmed == "..." {
+                if at <= line_end {
+                    return true;
+                }
+                closed = true;
+                break;
+            }
+            cursor = line_end + 1;
+        }
+        if !closed && at >= header_len {
+            return true;
+        }
+        if at < header_len {
+            return true;
+        }
+    }
+
+    // Check fenced code blocks (``` or ~~~), display math blocks ($$), and multiline HTML comments.
     let mut fence: Option<char> = None;
     let mut in_display_math = false;
+    let mut in_comment = false;
     for line in prefix.split('\n') {
-        let trimmed = line.trim_start();
+        let clean = line.trim_end_matches('\r');
+        let trimmed = clean.trim_start();
+        if in_comment {
+            if let Some(close) = clean.find("-->") {
+                in_comment = false;
+                let after = &clean[close + 3..];
+                if let Some(open) = after.rfind("<!--")
+                    && !after[open + 4..].contains("-->")
+                {
+                    in_comment = true;
+                }
+            }
+            continue;
+        }
         if let Some(marker) = fence {
             if trimmed.starts_with(&marker.to_string().repeat(3)) {
                 fence = None;
@@ -537,17 +585,21 @@ pub(super) fn in_literal_context(source: &str, at: usize) -> bool {
             fence = Some('`');
         } else if trimmed.starts_with("~~~") {
             fence = Some('~');
-        } else if trimmed == "$$" || trimmed.starts_with("$$") && !trimmed[2..].contains("$$") {
+        } else if trimmed == "$$" || (trimmed.starts_with("$$") && !trimmed[2..].contains("$$")) {
             in_display_math = !in_display_math;
+        } else if let Some(open) = clean.rfind("<!--")
+            && !clean[open + 4..].contains("-->")
+        {
+            in_comment = true;
         }
     }
-    if fence.is_some() || in_display_math {
+    if fence.is_some() || in_display_math || in_comment {
         return true;
     }
 
     // Current-line checks: inline code, inline math, wiki/markdown links, HTML comments.
     let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
-    let line = &prefix[line_start..];
+    let line = prefix[line_start..].trim_end_matches('\r');
 
     if count_unescaped(line, '`') % 2 == 1 {
         return true;

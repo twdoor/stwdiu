@@ -1,11 +1,14 @@
 use std::{
-    fs,
+    collections::BTreeSet,
+    fs::{self, File},
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::{
     mobile_storage::VaultProvider,
@@ -82,6 +85,10 @@ pub(crate) fn fetch_catalog_with(
 }
 
 pub(crate) fn parse_catalog(bytes: &[u8]) -> Result<PluginCatalog> {
+    ensure!(
+        bytes.len() <= MAX_CATALOG_BYTES,
+        "Official plugin registry exceeds size limit"
+    );
     let mut catalog: PluginCatalog =
         serde_json::from_slice(bytes).context("Parse official plugin registry JSON")?;
     ensure!(
@@ -89,9 +96,21 @@ pub(crate) fn parse_catalog(bytes: &[u8]) -> Result<PluginCatalog> {
         "Unsupported plugin registry version {}",
         catalog.version
     );
+    let mut seen_ids = BTreeSet::new();
+    let mut seen_folders = BTreeSet::new();
     let mut valid_plugins = Vec::with_capacity(catalog.plugins.len());
     for entry in catalog.plugins {
         validate_entry(&entry)?;
+        ensure!(
+            seen_ids.insert(entry.id.clone()),
+            "Duplicate plugin ID '{}' in registry",
+            entry.id
+        );
+        ensure!(
+            seen_folders.insert(entry.folder.clone()),
+            "Duplicate plugin folder '{}' in registry",
+            entry.folder
+        );
         valid_plugins.push(entry);
     }
     catalog.plugins = valid_plugins;
@@ -109,16 +128,27 @@ pub(crate) fn validate_entry(entry: &CatalogPlugin) -> Result<()> {
         "Invalid plugin folder slug '{}'",
         entry.folder
     );
-    ensure!(!entry.name.trim().is_empty(), "Plugin '{}' has no name", entry.id);
+    ensure!(
+        !entry.name.trim().is_empty() && !entry.name.chars().any(char::is_control),
+        "Plugin '{}' has an invalid name",
+        entry.id
+    );
     ensure!(
         !entry.files.is_empty() && entry.files.len() <= MAX_PLUGIN_FILES,
         "Plugin '{}' must list between 1 and {MAX_PLUGIN_FILES} files",
         entry.id
     );
     let mut has_manifest = false;
+    let mut seen_paths = BTreeSet::new();
     let mut total_size: u64 = 0;
     for file in &entry.files {
         validate_relative_file_path(&file.path)?;
+        ensure!(
+            seen_paths.insert(file.path.to_ascii_lowercase()),
+            "Duplicate file path '{}' in plugin '{}'",
+            file.path,
+            entry.id
+        );
         if file.path == "plugin.toml" {
             has_manifest = true;
         }
@@ -170,6 +200,14 @@ pub(crate) fn install_plugin_with(
     mut download: impl FnMut(&str, &Path, usize) -> Result<()>,
 ) -> Result<PathBuf> {
     validate_entry(entry)?;
+    if let Some(min_ver) = entry.min_app_version.as_deref() {
+        ensure!(
+            app_satisfies_min_version(env!("CARGO_PKG_VERSION"), min_ver),
+            "Plugin '{}' requires Stwdiu {min_ver} or newer (running {})",
+            entry.name,
+            env!("CARGO_PKG_VERSION")
+        );
+    }
     fs::create_dir_all(config_dir)?;
     let plugins_dir = config_dir.join("plugins");
     fs::create_dir_all(&plugins_dir)?;
@@ -192,6 +230,12 @@ pub(crate) fn install_plugin_with(
         let url = format!("{base}/plugins/{}/{}", entry.folder, file.path);
         download(&url, &dest, MAX_PLUGIN_FILE_BYTES)
             .with_context(|| format!("Download {}", file.path))?;
+        let meta = fs::metadata(&dest).with_context(|| format!("Inspect downloaded {}", file.path))?;
+        ensure!(
+            meta.len() <= MAX_PLUGIN_FILE_BYTES as u64,
+            "Downloaded file '{}' exceeded size limit",
+            file.path
+        );
         let bytes = fs::read(&dest).with_context(|| format!("Read downloaded {}", file.path))?;
         ensure!(
             bytes.len() <= MAX_PLUGIN_FILE_BYTES,
@@ -212,8 +256,29 @@ pub(crate) fn install_plugin_with(
         );
     }
 
-    // Dry-run validate manifest, styles, themes, and Lua script before touching plugins/.
-    super::validate_plugin_folder(&stage_root, &entry.id)?;
+    // Dry-run validate manifest, styles, themes, handlers, and Lua script before touching plugins/.
+    let info = super::validate_plugin_folder(&stage_root, &entry.id)?;
+    ensure!(
+        info.manifest_version == entry.manifest_version,
+        "Downloaded plugin manifest version {} does not match registry entry {}",
+        info.manifest_version,
+        entry.manifest_version
+    );
+    if let Some(expected_ver) = entry.plugin_version.as_deref() {
+        ensure!(
+            info.plugin_version.as_deref() == Some(expected_ver),
+            "Downloaded plugin version {:?} does not match registry entry '{expected_ver}'",
+            info.plugin_version
+        );
+    }
+    let expected_perms: BTreeSet<&str> = entry.permissions.iter().map(String::as_str).collect();
+    let actual_perms: BTreeSet<&str> = info.permissions.iter().map(|p| p.label()).collect();
+    ensure!(
+        actual_perms == expected_perms,
+        "Downloaded plugin permissions ({:?}) do not match registry listing ({:?})",
+        actual_perms,
+        expected_perms
+    );
 
     let target = plugins_dir.join(&entry.folder);
     let backup = if target.exists() {
@@ -264,22 +329,40 @@ pub(crate) fn has_update(installed: Option<&str>, available: Option<&str>) -> bo
     let Some(inst_str) = installed.map(str::trim).filter(|s| !s.is_empty()) else {
         return true;
     };
-    match (parse_version_tuple(inst_str), parse_version_tuple(avail_str)) {
-        (Some(inst), Some(avail)) => avail > inst,
+    match (parse_semver(inst_str), parse_semver(avail_str)) {
+        (Some(inst), Some(avail)) => avail.cmp_precedence(&inst).is_gt(),
         _ => inst_str != avail_str,
     }
 }
 
-fn parse_version_tuple(raw: &str) -> Option<(u64, u64, u64)> {
-    let core = raw.trim().trim_start_matches('v').split('-').next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    if parts.next().is_some() {
+pub(crate) fn app_satisfies_min_version(app_ver: &str, min_ver: &str) -> bool {
+    let (Some(app), Some(min)) = (parse_semver(app_ver), parse_semver(min_ver)) else {
+        return false;
+    };
+    app.cmp_precedence(&min).is_ge()
+}
+
+fn parse_semver(raw: &str) -> Option<semver::Version> {
+    let trimmed = raw.trim().trim_start_matches('v');
+    if let Ok(v) = semver::Version::parse(trimmed) {
+        return Some(v);
+    }
+    let (core, pre) = match trimmed.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (trimmed, None),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() > 3 || parts.is_empty() {
         return None;
     }
-    Some((major, minor, patch))
+    let major = parts[0].parse::<u64>().ok()?;
+    let minor = parts.get(1).copied().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.get(2).copied().unwrap_or("0").parse::<u64>().ok()?;
+    let normalized = match pre {
+        Some(p) => format!("{major}.{minor}.{patch}-{p}"),
+        None => format!("{major}.{minor}.{patch}"),
+    };
+    semver::Version::parse(&normalized).ok()
 }
 
 fn valid_folder_slug(slug: &str) -> bool {
@@ -292,7 +375,14 @@ fn valid_folder_slug(slug: &str) -> bool {
 
 fn validate_relative_file_path(raw: &str) -> Result<PathBuf> {
     ensure!(
-        !raw.is_empty() && !raw.contains('\\') && !raw.starts_with('/'),
+        !raw.is_empty()
+            && !raw.contains('\\')
+            && !raw.contains("//")
+            && !raw.starts_with('/')
+            && !raw.ends_with('/')
+            && !raw
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '?' | '#' | '%' | ':')),
         "Invalid relative plugin file path '{raw}'"
     );
     let path = Path::new(raw);
@@ -326,15 +416,18 @@ fn is_direct_child_of(parent: &Path, candidate: &Path) -> bool {
     cand_canon.is_dir() && cand_canon.parent() == Some(parent_canon.as_path())
 }
 
-fn fetch_https_bytes(
-    url: &str,
-    max_bytes: usize,
-    provider: Option<&dyn VaultProvider>,
-) -> Result<Vec<u8>> {
-    ensure!(url.starts_with("https://"), "Only HTTPS URLs are allowed");
-    if let Some(provider) = provider {
-        return provider.http_get(url, max_bytes);
-    }
+fn validate_https_url(url: &str) -> Result<()> {
+    ensure!(
+        !url.chars().any(char::is_control),
+        "Invalid URL characters"
+    );
+    let parsed = Url::parse(url).context("Parse HTTPS URL")?;
+    ensure!(parsed.scheme() == "https", "Only HTTPS URLs are allowed");
+    ensure!(parsed.has_host(), "URL must include a host");
+    Ok(())
+}
+
+fn spawn_curl(url: &str, max_bytes: usize, max_time: &str) -> Result<std::process::Child> {
     let mut command = Command::new("curl");
     #[cfg(windows)]
     {
@@ -342,7 +435,7 @@ fn fetch_https_bytes(
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     let max_size = max_bytes.to_string();
-    let output = command
+    command
         .args([
             "--disable",
             "--globoff",
@@ -350,6 +443,7 @@ fn fetch_https_bytes(
             "--silent",
             "--show-error",
             "--location",
+            "--tlsv1.2",
             "--proto",
             "=https",
             "--proto-redir",
@@ -357,7 +451,7 @@ fn fetch_https_bytes(
             "--connect-timeout",
             "10",
             "--max-time",
-            "30",
+            max_time,
             "--max-redirs",
             "5",
             "--max-filesize",
@@ -368,14 +462,48 @@ fn fetch_https_bytes(
             url,
         ])
         .stdin(Stdio::null())
-        .output()
-        .context("Could not start curl to load official plugins")?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Could not start curl to load official plugins")
+}
+
+fn fetch_https_bytes(
+    url: &str,
+    max_bytes: usize,
+    provider: Option<&dyn VaultProvider>,
+) -> Result<Vec<u8>> {
+    validate_https_url(url)?;
+    if let Some(provider) = provider {
+        let bytes = provider.http_get(url, max_bytes)?;
+        ensure!(bytes.len() <= max_bytes, "Download exceeded size limit");
+        return Ok(bytes);
+    }
+    let mut child = spawn_curl(url, max_bytes, "30")?;
+    let mut buf = Vec::new();
+    let mut exceeded = false;
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut buf)
+            .context("Read curl response")?;
+        if buf.len() > max_bytes {
+            exceeded = true;
+            let _ = child.kill();
+        }
+    }
+    let mut stderr = String::new();
+    if let Some(err_pipe) = child.stderr.take() {
+        let _ = err_pipe.take(4096).read_to_string(&mut stderr);
+    }
+    let status = child.wait().context("Wait for curl")?;
+    ensure!(!exceeded, "Response exceeded {max_bytes}-byte size limit");
     ensure!(
-        output.status.success(),
+        status.success(),
         "Could not load official plugins: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
+        stderr.trim()
     );
-    Ok(output.stdout)
+    Ok(buf)
 }
 
 fn download_https_file(
@@ -384,51 +512,54 @@ fn download_https_file(
     max_bytes: usize,
     provider: Option<&dyn VaultProvider>,
 ) -> Result<()> {
-    ensure!(url.starts_with("https://"), "Only HTTPS URLs are allowed");
+    validate_https_url(url)?;
     if let Some(provider) = provider {
         provider.download_file(url, destination, max_bytes)?;
+        let meta = fs::metadata(destination)?;
+        ensure!(
+            meta.len() <= max_bytes as u64,
+            "Download exceeded size limit"
+        );
         return Ok(());
     }
-    let mut command = Command::new("curl");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let mut child = spawn_curl(url, max_bytes, "45")?;
+    let mut file = File::create(destination)
+        .with_context(|| format!("Create download target {}", destination.display()))?;
+    let mut written = 0usize;
+    let mut exceeded = false;
+    let mut chunk = [0u8; 16 * 1024];
+    if let Some(mut stdout) = child.stdout.take() {
+        loop {
+            let n = stdout.read(&mut chunk).context("Read plugin download")?;
+            if n == 0 {
+                break;
+            }
+            written = written.saturating_add(n);
+            if written > max_bytes {
+                exceeded = true;
+                let _ = child.kill();
+                break;
+            }
+            file.write_all(&chunk[..n]).context("Write plugin download")?;
+        }
     }
-    let max_size = max_bytes.to_string();
-    let output = command
-        .args([
-            "--disable",
-            "--globoff",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "45",
-            "--max-redirs",
-            "5",
-            "--max-filesize",
-            &max_size,
-            "--user-agent",
-            "Stwdiu",
-            "--output",
-        ])
-        .arg(destination)
-        .args(["--", url])
-        .stdin(Stdio::null())
-        .output()
-        .context("Could not start curl to download plugin")?;
+    drop(file);
+    let mut stderr = String::new();
+    if let Some(err_pipe) = child.stderr.take() {
+        let _ = err_pipe.take(4096).read_to_string(&mut stderr);
+    }
+    let status = child.wait().context("Wait for curl")?;
+    if exceeded || !status.success() {
+        let _ = fs::remove_file(destination);
+    }
     ensure!(
-        output.status.success(),
+        !exceeded,
+        "Plugin download exceeded {max_bytes}-byte size limit"
+    );
+    ensure!(
+        status.success(),
         "Plugin download failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
+        stderr.trim()
     );
     Ok(())
 }
@@ -543,10 +674,72 @@ mod tests {
         assert!(has_update(Some("1.0.0"), Some("1.0.1")));
         assert!(has_update(Some("1.0.0"), Some("1.2.0")));
         assert!(has_update(Some("1.9.9"), Some("2.0.0")));
+        assert!(has_update(Some("1.0.0-beta.1"), Some("1.0.0")));
+        assert!(has_update(Some("0.9.0-pre.4"), Some("0.9.0")));
+        assert!(!has_update(Some("1.0.0"), Some("1.0.0-beta.1")));
         assert!(has_update(None, Some("1.0.0")));
         assert!(!has_update(Some("1.0.0"), Some("1.0.0")));
         assert!(!has_update(Some("1.2.0"), Some("1.1.9")));
         assert!(!has_update(Some("1.0.0"), None));
+        assert!(app_satisfies_min_version("0.9.0-pre.4", "0.8.0"));
+        assert!(app_satisfies_min_version("0.9.0", "0.9.0-pre.4"));
+        assert!(!app_satisfies_min_version("0.9.0-pre.4", "0.9.0"));
+        assert!(!app_satisfies_min_version("0.8.0", "0.9.0-pre.1"));
+    }
+
+    #[test]
+    fn install_rejects_permission_mismatch_and_min_app_version() {
+        let config = tempfile::tempdir().unwrap();
+        let manifest = r#"
+version = 2
+id = "official.perm-check"
+name = "Perm Check"
+plugin_version = "1.0.0"
+permissions = ["vault.write"]
+"#;
+        let entry = CatalogPlugin {
+            id: "official.perm-check".into(),
+            folder: "perm-check".into(),
+            name: "Perm Check".into(),
+            description: String::new(),
+            author: None,
+            plugin_version: Some("1.0.0".into()),
+            manifest_version: 2,
+            min_app_version: Some("0.8.0".into()),
+            icon: None,
+            permissions: Vec::new(), // Lies about permissions!
+            capabilities: Vec::new(),
+            files: vec![RegistryFile {
+                path: "plugin.toml".into(),
+                sha256: sha256_hex(manifest.as_bytes()),
+                size: manifest.len() as u64,
+            }],
+        };
+        let err = install_plugin_with(
+            config.path(),
+            "https://example.invalid",
+            &entry,
+            None,
+            |_, dest, _| {
+                fs::write(dest, manifest.as_bytes())?;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("permissions"), "{err:#}");
+
+        let mut too_new = entry.clone();
+        too_new.permissions = vec!["vault.write".into()];
+        too_new.min_app_version = Some("99.0.0".into());
+        let err = install_plugin_with(
+            config.path(),
+            "https://example.invalid",
+            &too_new,
+            None,
+            |_, _, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("requires Stwdiu 99.0.0"), "{err:#}");
     }
 
     #[test]

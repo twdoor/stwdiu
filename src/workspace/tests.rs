@@ -6457,6 +6457,8 @@ fn v2_lua_plugin_supports_commands_views_panels_blocks_hooks_and_settings(cx: &m
         )
         .unwrap();
 
+    crate::plugins::PluginRegistry::set_vault_trusted(config.path(), directory.path(), true)
+        .unwrap();
     cx.update(ely_core::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
@@ -7596,4 +7598,125 @@ fn official_canvas_and_sprints_work_in_workspace(cx: &mut TestAppContext) {
             assert_eq!(sprints[0]["words"], 3, "{sprints}");
         })
         .unwrap();
+}
+
+#[gpui::test]
+fn whiteboard_undo_history_is_isolated_across_documents_with_static_id(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    crate::config::initialize(config.path()).unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let plugin_dir = config.path().join("plugins/local-wb-static");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        r#"
+version = 2
+id = "local.wbstatic"
+name = "WB Static"
+entry = "main.lua"
+permissions = ["editor.write"]
+
+[[templates]]
+id = "wb"
+name = "Whiteboard"
+starter = "wb.md"
+
+[[views]]
+id = "wb"
+name = "Whiteboard"
+placement = "page"
+template = "wb"
+handler = "render_wb"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("wb.md"),
+        "```stwdiu-canvas\n{\"shapes\":[],\"links\":[]}\n```\n",
+    )
+    .unwrap();
+    // Deliberately omits `id` so both documents share the default `"whiteboard"` ID.
+    fs::write(
+        plugin_dir.join("main.lua"),
+        r#"
+function render_wb()
+    local json = stwdiu.document.text:match("```stwdiu%-canvas\r?\n(.-)\r?\n```")
+    return stwdiu.ui.whiteboard(stwdiu.json.decode(json), { on_change = "draw" })
+end
+function on_action(action, payload)
+    if action ~= "draw" then return end
+    local before, _, after = stwdiu.document.text:match("^(.-```stwdiu%-canvas\r?\n)(.-)(\r?\n```.*)$")
+    stwdiu.editor.set_text(before .. payload .. after)
+end
+"#,
+    )
+    .unwrap();
+    let doc_a = PathBuf::from("Boards/A.md");
+    let doc_b = PathBuf::from("Boards/B.md");
+    let body_b = "<!-- twome: template local.wbstatic.wb -->\n# B\n\n```stwdiu-canvas\n{\"shapes\":[{\"key\":\"b1\",\"name\":\"B1\",\"kind\":\"rect\",\"x\":10,\"y\":10,\"w\":80,\"h\":60,\"hue\":0}],\"links\":[]}\n```\n";
+    vault
+        .create_file(
+            &doc_a,
+            "<!-- twome: template local.wbstatic.wb -->\n# A\n\n```stwdiu-canvas\n{\"shapes\":[],\"links\":[]}\n```\n"
+                .into(),
+        )
+        .unwrap();
+    vault.create_file(&doc_b, body_b.into()).unwrap();
+
+    cx.update(ely_core::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, doc_a.clone(), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    // Draw a rectangle on A so A has an undo entry.
+    let rect_tool = app.debug_bounds("wb-tool/rect").unwrap().center();
+    app.simulate_click(rect_tool, gpui::Modifiers::default());
+    let canvas_bounds = app.debug_bounds("plugin-whiteboard/whiteboard").unwrap();
+    let start = gpui::point(canvas_bounds.left() + px(140.), canvas_bounds.top() + px(140.));
+    let end = gpui::point(canvas_bounds.left() + px(260.), canvas_bounds.top() + px(220.));
+    app.simulate_mouse_move(start, None, gpui::Modifiers::default());
+    app.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: start,
+        modifiers: gpui::Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    app.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+    app.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position: end,
+        modifiers: gpui::Modifiers::default(),
+        click_count: 1,
+    });
+    app.run_until_parked();
+    assert!(fs::read_to_string(directory.path().join(&doc_a)).unwrap().contains("\"rect\""));
+
+    // Switch to B and press Ctrl+Z — B must NOT receive A's empty snapshot!
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, doc_b.clone(), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "ctrl-z");
+    app.run_until_parked();
+    let after_b = fs::read_to_string(directory.path().join(&doc_b)).unwrap();
+    assert!(
+        after_b.contains("\"b1\""),
+        "Undo on doc B corrupted it with doc A's snapshot: {after_b}"
+    );
 }
