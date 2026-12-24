@@ -93,17 +93,32 @@ final class VaultDocuments {
         }
         String path = args.optString("path");
         String[] parts = path.isEmpty() ? new String[0] : path.split("/", -1);
+        boolean isListOp = op.equals("list") || op.equals("listPlugin");
         boolean category = path.endsWith("/.twome-category.toml");
         boolean session = path.matches("\\.twome/[a-zA-Z0-9]{24}\\.toml");
+        boolean twomeMeta = path.equals(".twome/spellcheck.toml")
+                || path.equals(".twome/dictionary.txt")
+                || path.equals(".twome/plugins.toml")
+                || path.matches("\\.twome/plugin-data/[a-zA-Z0-9][a-zA-Z0-9._-]*\\.json");
         boolean cover = (op.equals("readImage") || op.equals("createImage"))
                 && path.matches("\\.twome/cover-[a-zA-Z0-9]+\\.[a-zA-Z0-9]+");
         boolean sessions = op.equals("list") && path.equals(".twome");
+        boolean pluginDataDir = op.equals("list") && path.equals(".twome/plugin-data");
+        boolean pluginDataFile = path.matches("\\.twome/plugin-data/[a-zA-Z0-9][a-zA-Z0-9._-]*\\.json");
         for (int i = 0; i < parts.length; i++) {
             String part = parts[i];
-            if (category && i == parts.length - 1 || (session || sessions || cover) && i == 0) continue;
-            if (part.isEmpty() || part.startsWith(".")) throw new IOException("Invalid vault path.");
+            if (category && i == parts.length - 1
+                    || (session || sessions || cover || twomeMeta || pluginDataDir) && i == 0) {
+                continue;
+            }
+            if (part.isEmpty() || part.startsWith(".")) {
+                throw new IOException("Invalid vault path.");
+            }
         }
-        if (!op.equals("list") && parts.length == 0) throw new IOException("Choose a Markdown file.");
+        if (pluginDataFile && parts[parts.length - 1].contains("..")) {
+            throw new IOException("Invalid vault path.");
+        }
+        if (!isListOp && parts.length == 0) throw new IOException("Choose a Markdown file.");
 
         ConcurrentHashMap<String, Uri> listed = listedFor(tree);
         // A scan consumes the listing immediately. Only Android's local storage
@@ -129,13 +144,14 @@ final class VaultDocuments {
             parent = current;
             Uri next = child(resolver, tree, current, parts[i]);
             if (next == null && create) next = makeFolder(resolver, current, parts[i]);
-            if (next == null && sessions) return new JSONArray();
+            if (next == null && (sessions || pluginDataDir)) return new JSONArray();
             if (next == null && op.equals("optional")) return JSONObject.NULL;
             current = next;
             if (current == null) throw new IOException("File or folder moved. Refresh the vault.");
         }
         switch (op) {
             case "list": return list(resolver, tree, listed, current, path);
+            case "listPlugin": return listPlugin(resolver, tree, current);
             case "mkdir":
                 String folder = parts[parts.length - 1];
                 if (child(resolver, tree, current, folder) != null) {
@@ -210,7 +226,9 @@ final class VaultDocuments {
                 if (child(resolver, tree, current, name) != null) {
                     throw new IOException("That name is already in use.");
                 }
-                String type = category || session ? "application/octet-stream" : "text/markdown";
+                String type = !name.toLowerCase(Locale.ROOT).endsWith(".md")
+                        ? "application/octet-stream"
+                        : "text/markdown";
                 if (op.equals("createImage")) {
                     type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(
                             name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT));
@@ -423,6 +441,8 @@ final class VaultDocuments {
                     continue;
                 }
                 if (path.equals(".twome") ? !folder && name.matches("[a-zA-Z0-9]{24}\\.toml")
+                        : path.equals(".twome/plugin-data")
+                        ? !folder && name.matches("[a-zA-Z0-9][a-zA-Z0-9._-]*\\.json") && !name.contains("..")
                         : folder || name.equals(".twome-category.toml")
                         || name.toLowerCase(Locale.ROOT).endsWith(".md")) {
                     JSONObject item = new JSONObject().put("name", name).put("folder", folder);
@@ -446,6 +466,34 @@ final class VaultDocuments {
         }
         listed.putAll(files);
         return items;
+    }
+
+    private static JSONArray listPlugin(
+            ContentResolver resolver,
+            Uri tree,
+            Uri parent) throws Exception {
+        JSONArray items = new JSONArray();
+        try (Cursor cursor = children(resolver, tree, parent, INDEX_COLUMNS)) {
+            while (cursor.moveToNext()) {
+                String name = cursor.getString(1);
+                boolean folder = Document.MIME_TYPE_DIR.equals(cursor.getString(2));
+                if (name == null || name.isEmpty() || name.startsWith(".") || name.contains("/")) {
+                    continue;
+                }
+                if (folder || allowedPluginFile(name)) {
+                    items.put(new JSONObject().put("name", name).put("folder", folder));
+                }
+            }
+        }
+        return items;
+    }
+
+    private static boolean allowedPluginFile(String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot <= 0 || dot == name.length() - 1) return false;
+        String ext = name.substring(dot + 1).toLowerCase(Locale.ROOT);
+        return ext.equals("toml") || ext.equals("md") || ext.equals("lua")
+                || ext.equals("css") || ext.equals("txt") || ext.equals("json");
     }
 
     private static String textOf(ContentResolver resolver, Uri document) throws IOException {

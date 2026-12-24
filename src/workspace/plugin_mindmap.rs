@@ -3,18 +3,19 @@ use std::rc::Rc;
 use ely_canvas::{Frame, InfiniteCanvas, Topic, Viewport, at, finish};
 use ely_core::{
     forms::{InputEvent, TextInput},
-    primitives::{FocusNext, tab_stop},
+    primitives::{FocusNext, IconName, tab_stop},
     theme::ActiveTheme,
 };
 use gpui::{
-    App, Context, Entity, FontWeight, MouseButton, PathBuilder, Pixels, Role, SharedString, Size,
-    Subscription, Window, canvas, div, prelude::*, px,
+    App, Context, Entity, FocusHandle, FontWeight, MouseButton, PathBuilder, Pixels, Role,
+    SharedString, Size, Subscription, Window, canvas, div, prelude::*, px,
 };
 use serde_json::json;
 
 use super::{
     Workspace,
     plugin_links::{LinkMode, PluginLinks},
+    view::row,
 };
 use crate::{config::corner_radius, plugins::ui::UiNode};
 
@@ -373,10 +374,186 @@ impl RenderOnce for MindMapView {
         let home = focus.clone();
         let cancel = state.clone();
         let owner = map.links.workspace.clone();
+        let editing_now = state.read(cx).editing.is_some();
+        let toolbar_map = map.clone();
+        let toolbar_nodes = nodes.clone();
+        let toolbar_focus = focus.clone();
+        let toolbar_size = size;
+        let toolbar_bounds = nodes
+            .iter()
+            .fold(nodes[0].frame, |all, n| all.union(&n.frame));
+        let touch = owner.upgrade().is_some_and(|ws| ws.read(cx).touch_ui());
+        let tool_h = if touch { px(40.) } else { px(28.) };
+        let colors = &cx.theme().colors;
+        let can_add = toolbar_map.add.is_some();
+        let can_edit = toolbar_map.rename.is_some() && selected.is_some();
+        let can_sibling = can_add && selected.is_some_and(|i| i != 0);
+        let can_delete = toolbar_map.remove.is_some() && selected.is_some_and(|i| i != 0);
+        let can_fit = toolbar_map.pan.is_some()
+            && toolbar_size.width > px(0.)
+            && toolbar_size.height > px(0.);
+        let pill_btn = |btn_id: &'static str,
+                        selector: &'static str,
+                        label: &'static str,
+                        glyph: IconName,
+                        enabled: bool,
+                        active_focus: &FocusHandle,
+                        refocus: bool,
+                        action: Box<dyn Fn(&mut Window, &mut App)>| {
+            let fg = if enabled {
+                colors.fg
+            } else {
+                colors.fg_muted.opacity(0.45)
+            };
+            let focus_after = active_focus.clone();
+            div()
+                .id(btn_id)
+                .debug_selector(move || selector.into())
+                .role(Role::Button)
+                .aria_label(label)
+                .h(tool_h)
+                .min_w(tool_h)
+                .px_2()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .text_color(fg)
+                .when(enabled, |b| {
+                    b.cursor_pointer()
+                        .hover(|s| s.bg(colors.hover))
+                        .on_click(move |_, window, cx| {
+                            action(window, cx);
+                            if refocus {
+                                window.focus(&focus_after, cx);
+                            }
+                        })
+                })
+                .child(super::view::icon(glyph, fg))
+        };
+        let toolbar = (!editing_now && (can_add || can_edit || can_delete || can_fit)).then(|| {
+            let add_child_map = toolbar_map.clone();
+            let add_child_nodes = toolbar_nodes.clone();
+            let add_child_idx = selected.unwrap_or(0);
+            let add_sib_map = toolbar_map.clone();
+            let add_sib_nodes = toolbar_nodes.clone();
+            let delete_map = toolbar_map.clone();
+            let delete_nodes = toolbar_nodes.clone();
+            let fit_map = toolbar_map.clone();
+            let rename_fn = rename.clone();
+            row()
+                .id("map-toolbar")
+                .debug_selector(|| "map-toolbar".into())
+                .absolute()
+                .bottom(px(12.))
+                .left_0()
+                .right_0()
+                .justify_center()
+                .child(
+                    row()
+                        .gap_1()
+                        .p_1()
+                        .rounded(px(10.))
+                        .bg(colors.surface)
+                        .border_1()
+                        .border_color(colors.border)
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .child(pill_btn(
+                            "map-add-child",
+                            "map-tool/add-child",
+                            "Add child topic",
+                            IconName::Plus,
+                            can_add,
+                            &toolbar_focus,
+                            true,
+                            Box::new(move |window, cx| {
+                                let key = add_child_nodes[add_child_idx].key.to_string();
+                                (add_child_map.send)(&add_child_map.add, key, window, cx);
+                            }),
+                        ))
+                        .child(pill_btn(
+                            "map-add-sibling",
+                            "map-tool/add-sibling",
+                            "Add sibling topic",
+                            IconName::CornerDownRight,
+                            can_sibling,
+                            &toolbar_focus,
+                            true,
+                            Box::new(move |window, cx| {
+                                if let Some(i) = selected {
+                                    let parent_i = add_sib_nodes[i].parent.unwrap_or(i);
+                                    let key = add_sib_nodes[parent_i].key.to_string();
+                                    (add_sib_map.send)(&add_sib_map.add, key, window, cx);
+                                }
+                            }),
+                        ))
+                        .child(pill_btn(
+                            "map-edit-topic",
+                            "map-tool/edit",
+                            "Edit topic",
+                            IconName::Pencil,
+                            can_edit,
+                            &toolbar_focus,
+                            false,
+                            Box::new(move |window, cx| {
+                                if let Some(i) = selected {
+                                    rename_fn(i, window, cx);
+                                }
+                            }),
+                        ))
+                        .child(pill_btn(
+                            "map-delete-topic",
+                            "map-tool/delete",
+                            "Delete topic",
+                            IconName::Trash2,
+                            can_delete,
+                            &toolbar_focus,
+                            true,
+                            Box::new(move |window, cx| {
+                                if let Some(i) = selected
+                                    && i != 0
+                                {
+                                    let key = delete_nodes[i].key.to_string();
+                                    (delete_map.send)(&delete_map.remove, key, window, cx);
+                                }
+                            }),
+                        ))
+                        .child(pill_btn(
+                            "map-fit-view",
+                            "map-tool/fit",
+                            "Fit mind map",
+                            IconName::Maximize2,
+                            can_fit,
+                            &toolbar_focus,
+                            true,
+                            Box::new(move |window, cx| {
+                                let pad = if touch { 56. } else { 36. };
+                                let v = Viewport::fitting(
+                                    toolbar_bounds,
+                                    (toolbar_size.width.into(), toolbar_size.height.into()),
+                                    pad,
+                                );
+                                (fit_map.send)(
+                                    &fit_map.pan,
+                                    json!({"x":v.x,"y":v.y,"zoom":v.zoom}).to_string(),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        )),
+                )
+        });
+        let select_root_map = map.clone();
+        let root_key = nodes[0].key.to_string();
+        let root_tab_state = tab_state.clone();
         div()
             .id(map.id.clone())
             .role(Role::Tree)
             .aria_label(map.root.text.clone())
+            .relative()
             .size_full()
             .track_focus(&focus)
             .on_mouse_down_out(move |ev, window, cx| {
@@ -401,6 +578,21 @@ impl RenderOnce for MindMapView {
                     });
                     window.focus(&focus, cx);
                 }
+            })
+            .when(selected.is_none(), |d| {
+                let rk = root_key.clone();
+                let sm = select_root_map.clone();
+                d.on_key_down(move |event, window, cx| {
+                    if root_tab_state.read(cx).editing.is_some() {
+                        return;
+                    }
+                    if matches!(
+                        event.keystroke.key.as_str(),
+                        "up" | "down" | "left" | "right" | "enter"
+                    ) {
+                        (sm.send)(&sm.select, rk.clone(), window, cx);
+                    }
+                })
             })
             .when_some(selected, |d, i| {
                 let key = nodes[i].key.clone();
@@ -443,5 +635,6 @@ impl RenderOnce for MindMapView {
                 })
             })
             .child(plane)
+            .children(toolbar)
     }
 }

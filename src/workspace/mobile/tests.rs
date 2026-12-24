@@ -47,7 +47,7 @@ fn mobile_draft_saves_on_idle_and_pause_and_restores_the_caret(cx: &mut TestAppC
         })
     };
     let (handle, draft) = open_local_draft(cx, files.path());
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     handle
         .update(cx, |_, window, _| window.activate_window())
         .unwrap();
@@ -641,7 +641,7 @@ fn a_swipe_over_live_text_scrolls_the_page_with_and_without_focus(cx: &mut TestA
         "The light moved across the water.\n\n".repeat(80),
     );
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     let scroll = handle
         .update(cx, |view, _, _| view.panes[0].scroll.clone())
         .unwrap();
@@ -677,7 +677,7 @@ fn tapping_chapters_edits_in_place_and_only_saves_the_active_draft(cx: &mut Test
     let provider = story(files.path(), BOOK);
     let manuscript = provider.read("", Path::new(BOOK)).unwrap();
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     tap(&mut app, "manuscript-start-First");
     cx.run_until_parked();
     assert!(app.debug_bounds("visual-markdown-editor").is_some());
@@ -707,7 +707,7 @@ fn manuscript_search_and_outline_actions_use_the_shared_controls(cx: &mut TestAp
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     assert!(app.debug_bounds("click-to-edit").is_some());
     tap(&mut app, "open-chapters");
     tap(&mut app, "find-chapter-0");
@@ -1729,7 +1729,7 @@ fn settings_shelves_and_project_navigation_use_shared_components(cx: &mut TestAp
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     handle
         .update(cx, |view, window, cx| {
             view.run_action(0, Action::Settings, window, cx)
@@ -1777,7 +1777,7 @@ fn phone_split_waits_for_edits_and_restores_each_history(cx: &mut TestAppContext
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     handle
         .update(cx, |view, window, cx| {
             view.follow_mobile(ONE.into(), window, cx)
@@ -1842,7 +1842,7 @@ fn wiki_cover_is_written_into_the_provider_before_markdown_references_it(cx: &mu
         .unwrap();
     *provider.picture.lock().unwrap() = Some(png.into_inner());
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     tap(&mut app, "wiki-add-cover");
     cx.run_until_parked();
     handle
@@ -1899,7 +1899,7 @@ fn rendered_wiki_edits_save_tasks_and_image_changes_with_metadata(cx: &mut TestA
         "# Mira\n\n*Tags: guide*\n\n- [ ] Leave\n\n![Map](../../Attachments/map.png)\n".into(),
     );
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     tap(&mut app, "markdown-task-3");
     cx.run_until_parked();
     let saved = || provider.read("", Path::new(PERSON)).unwrap();
@@ -2101,7 +2101,7 @@ fn tablet_shows_both_documents_and_switches_writer_after_saving(cx: &mut TestApp
         Workspace::mobile(files.path().to_owned(), provider.clone(), window, cx)
     });
     cx.run_until_parked();
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     handle
         .update(cx, |view, window, cx| {
             view.mobile_beside(TWO.into(), window, cx)
@@ -2197,7 +2197,7 @@ fn restored_text_completes_links_without_dismissing_the_keyboard(cx: &mut TestAp
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), ONE);
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     handle
         .update(cx, |view, _, _| assert!(!view.phone().indexed))
         .unwrap();
@@ -2374,7 +2374,7 @@ fn planned_chapter_starts_in_place_and_undo_restores_the_original_plan(cx: &mut 
         .insert(PLAN.into(), plan.into());
     let old = provider.read("", Path::new(BOOK)).unwrap();
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     tap(&mut app, "manuscript-start-Horizon");
     cx.run_until_parked();
     handle
@@ -2965,7 +2965,7 @@ fn holding_a_wiki_reference_previews_until_tapped_or_dismissed(cx: &mut TestAppC
         "# First\n\nMeet The Keeper.\n\nFind [[Harbour|the port]].\n\nAsk [our guide](../Wiki/People/Mira.md).".into(),
     );
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     let initial = handle
         .update(cx, |view, _, cx| {
             view.panes[0].editor().unwrap().input.read(cx).selection()
@@ -3408,7 +3408,7 @@ fn external_keyboard_gates_shortcuts_ui_and_dispatch(cx: &mut TestAppContext) {
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
 
     // Without an external keyboard: shortcuts are hidden and unavailable.
     handle
@@ -3516,7 +3516,7 @@ fn mobile_parity_vault_search_find_replace_export_spellcheck_and_soft_keyboard_t
             view.load_mobile_home(id, HomeStart::Overview, window, cx);
         })
         .unwrap();
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     app.run_until_parked();
 
     // 1. Mobile Vault Search opens as a mobile sheet, finds the hit, and jumps into the document.
@@ -3675,7 +3675,7 @@ fn mobile_update_requires_permission_and_matching_checksum(cx: &mut TestAppConte
     let handle = cx.open_window(size(px(360.), px(640.)), |window, cx| {
         Workspace::mobile(files.path().to_owned(), provider.clone(), window, cx)
     });
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     cx.run_until_parked();
     tap(&mut app, "review-update");
     cx.run_until_parked();
@@ -3699,7 +3699,7 @@ fn responsive_mobile_settings_reflow_and_scroll_after_rotation(cx: &mut TestAppC
     let provider = story_home(files.path());
     provider.hardware_keyboard.store(true, Ordering::Relaxed);
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     handle
         .update(cx, |view, window, cx| {
             view.run_action(0, crate::actions::Action::Settings, window, cx);
@@ -3760,7 +3760,7 @@ fn mobile_plugin_browser_scrolls_and_searches_a_large_catalog(cx: &mut TestAppCo
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     handle
         .update(cx, |view, window, cx| {
             view.plugin_catalog = Some(crate::workspace::plugin_settings::sample_catalog());
@@ -3899,7 +3899,7 @@ end
     set_remote_version(&provider, "1.0.0");
 
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     app.simulate_resize(size(px(360.), px(720.)));
     handle
         .update(cx, |view, window, cx| {
@@ -4057,7 +4057,7 @@ fn kanban_template_uses_mobile_provider_autosave(cx: &mut TestAppContext) {
         })
         .unwrap();
     submit_field(cx, handle, Form::New(key), "Outline");
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     app.run_until_parked();
     tap(&mut app, "kanban-add/1");
     app.run_until_parked();
@@ -4138,7 +4138,7 @@ fn kanban_template_tap_completion_and_follow(cx: &mut TestAppContext) {
         fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
     }
     let handle = open_story(cx, files.path(), &provider);
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     app.run_until_parked();
     // Completing a link with a tap must not submit the field behind the menu.
     tap(&mut app, "kanban-add/1");
@@ -4203,7 +4203,7 @@ fn whiteboard_touch_draw_move_and_edit(cx: &mut TestAppContext) {
         })
         .unwrap();
     submit_field(cx, handle, Form::New(key), "Sketch");
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     app.run_until_parked();
     let tap_at = |cx: &mut TestAppContext, pos| {
         dispatch_touch(cx, handle, TouchPhase::Started, pos);
@@ -4289,7 +4289,7 @@ fn sprint_panel_opens_and_closes_on_mobile(cx: &mut TestAppContext) {
         fs::copy(source.join(file), plugin_dir.join(file)).unwrap();
     }
     let (handle, _) = open_local_draft(cx, files.path());
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     app.run_until_parked();
     tap(&mut app, "mobile-panel/official.writing-sprints:timer");
     app.run_until_parked();
@@ -4327,7 +4327,7 @@ fn mindmap_fits_phone_and_renames_inside_topic(cx: &mut TestAppContext) {
         })
         .unwrap();
     submit_field(cx, handle, Form::New(key), "Ideas");
-    let app = VisualTestContext::from_window(handle.into(), cx);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
     app.run_until_parked();
     handle
         .update(cx, |view, window, cx| {
@@ -4456,4 +4456,298 @@ end
         saved.contains("{\"shapes\":[],\"links\":[]}"),
         "smart typography corrupted plugin JSON: {saved:?}"
     );
+}
+
+#[test]
+fn android_style_plugin_import_uses_list_plugin_files_without_polluting_list() {
+    struct FilteredProvider {
+        files: std::collections::BTreeMap<PathBuf, String>,
+    }
+    impl VaultProvider for FilteredProvider {
+        fn check_access(&self, _: &str) -> Result<()> { Ok(()) }
+        fn pick(&self) -> Result<Option<(String, String)>> { Ok(None) }
+        fn pick_template_folder(&self) -> Result<Option<String>> { Ok(Some("tree".into())) }
+        fn pick_image(&self, _: &Path) -> Result<bool> { Ok(false) }
+        fn read_image(&self, _: &str, _: &Path, _: &Path) -> Result<()> { Ok(()) }
+        fn create_image(&self, _: &str, _: &Path, _: &Path) -> Result<()> { Ok(()) }
+        fn list(&self, _: &str, _: &Path) -> Result<Vec<FolderItem>> {
+            // Mirror VaultDocuments.java: ordinary list() omits .toml and .lua files.
+            Ok(self
+                .files
+                .keys()
+                .filter(|p| p.extension().is_some_and(|e| e == "md"))
+                .map(|p| FolderItem {
+                    name: p.to_string_lossy().into_owned(),
+                    folder: false,
+                    version: None,
+                })
+                .collect())
+        }
+        fn list_plugin_files(&self, _: &str, _: &Path) -> Result<Vec<FolderItem>> {
+            Ok(self
+                .files
+                .keys()
+                .map(|p| FolderItem {
+                    name: p.to_string_lossy().into_owned(),
+                    folder: false,
+                    version: None,
+                })
+                .collect())
+        }
+        fn read(&self, _: &str, path: &Path) -> Result<String> {
+            self.files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("missing {}", path.display()))
+        }
+        fn optional(&self, _: &str, path: &Path) -> Result<Option<String>> {
+            Ok(self.files.get(path).cloned())
+        }
+        fn trash(&self, _: &str, _: &Path) -> Result<()> { Ok(()) }
+        fn write(&self, _: &str, _: &Path, _: Option<&str>, _: &str) -> Result<()> { Ok(()) }
+        fn remove(&self, _: &str, _: &Path, _: &str) -> Result<()> { Ok(()) }
+        fn create_folder(&self, _: &str, _: &Path) -> Result<()> { Ok(()) }
+        fn forget(&self, _: &str) -> Result<()> { Ok(()) }
+    }
+
+    let config = tempfile::tempdir().unwrap();
+    let mut files = std::collections::BTreeMap::new();
+    files.insert(
+        PathBuf::from("plugin.toml"),
+        "version = 2\nid = \"local.filtered\"\nname = \"Filtered\"\nentry = \"main.lua\"\n[[templates]]\nid = \"card\"\nname = \"Card\"\nstarter = \"starter.md\"\n".into(),
+    );
+    files.insert(PathBuf::from("main.lua"), "function ping() return 'ok' end".into());
+    files.insert(PathBuf::from("starter.md"), "# {{title}}\n".into());
+    let provider = FilteredProvider { files };
+
+    assert!(provider.list("", Path::new("")).unwrap().iter().all(|i| i.name.ends_with(".md")));
+    let imported = crate::mobile_storage::import_template(&provider, config.path()).unwrap();
+    assert!(imported);
+    let reg = crate::plugins::PluginRegistry::load(config.path(), None);
+    assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+    assert!(reg.plugin("local.filtered").is_some());
+}
+
+#[test]
+fn mobile_dictionary_download_preserves_latin1_bytes_without_curl() {
+    let files = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    let entry = crate::spellcheck::downloadable_dictionary("de_DE").unwrap();
+    let aff_url = format!(
+        "{}/{}.aff",
+        "https://raw.githubusercontent.com/LibreOffice/dictionaries/master", entry.remote_stem
+    );
+    let dic_url = format!(
+        "{}/{}.dic",
+        "https://raw.githubusercontent.com/LibreOffice/dictionaries/master", entry.remote_stem
+    );
+    // Include Latin-1 byte 0xe4 ('ä'), which is invalid UTF-8 and would corrupt via http_get.
+    let aff = b"SET ISO8859-1\nTRY ae\xe4\n".to_vec();
+    let dic = b"2\nHaus\nH\xe4user\n".to_vec();
+    provider.remote_files.lock().unwrap().insert(aff_url, aff.clone());
+    provider.remote_files.lock().unwrap().insert(dic_url, dic.clone());
+
+    let info = crate::spellcheck::download_dictionary(config.path(), entry, Some(&*provider))
+        .unwrap();
+    assert_eq!(info.code, "de_DE");
+    assert_eq!(fs::read(&info.aff).unwrap(), aff);
+    assert_eq!(fs::read(&info.dic).unwrap(), dic);
+}
+
+#[gpui::test]
+fn mobile_metadata_sync_merges_dictionary_and_plugin_effects_use_saf(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    provider
+        .write("", Path::new(".twome/dictionary.txt"), None, "alpha\nbeta\n")
+        .unwrap();
+    let sessions = crate::mobile_storage::Sessions::default();
+    let root = files.path().join("linked/1/work");
+    fs::create_dir_all(root.join(".twome")).unwrap();
+    assert!(sessions.pull(&*provider, "", &root, None).unwrap());
+    // Simulate concurrent edit on device B vs device A: push merges lines.
+    provider
+        .write(
+            "",
+            Path::new(".twome/dictionary.txt"),
+            Some("alpha\nbeta\n"),
+            "alpha\nbeta\ngamma\n",
+        )
+        .unwrap();
+    fs::write(root.join(".twome/dictionary.txt"), "alpha\nbeta\ndelta\n").unwrap();
+    sessions.push_metadata(&*provider, "", &root).unwrap();
+    let merged = provider.read("", Path::new(".twome/dictionary.txt")).unwrap();
+    for word in ["alpha", "beta", "gamma", "delta"] {
+        assert!(merged.contains(word), "missing {word} in {merged:?}");
+    }
+
+    // Verify plugin CreateDocument + WriteDocument batch through SAF on linked mobile vault.
+    let pdir = files.path().join("config/plugins/writer");
+    fs::create_dir_all(&pdir).unwrap();
+    fs::write(
+        pdir.join("plugin.toml"),
+        r#"
+version = 2
+id = "local.writer"
+name = "Writer"
+entry = "main.lua"
+permissions = ["vault.write"]
+
+[[commands]]
+id = "make_pair"
+name = "Make pair"
+handler = "make_pair"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        pdir.join("main.lua"),
+        r##"
+function make_pair()
+    stwdiu.vault.create("Notes/One.md", "# One\n", false)
+    stwdiu.vault.create("Notes/Two.md", "# Two\n", false)
+end
+"##,
+    )
+    .unwrap();
+    let handle = open_story(cx, files.path(), &provider);
+    handle
+        .update(cx, |view, window, cx| {
+            view.run_plugin_command(0, "local.writer:make_pair", window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(provider.read("", Path::new("Notes/One.md")).unwrap(), "# One\n");
+    assert_eq!(provider.read("", Path::new("Notes/Two.md")).unwrap(), "# Two\n");
+}
+
+#[gpui::test]
+fn mobile_standalone_plugin_view_panels_and_mindmap_toolbar_work(cx: &mut TestAppContext) {
+    cx.update(ely_core::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    let pdir = files.path().join("config/plugins/multi");
+    fs::create_dir_all(&pdir).unwrap();
+    fs::write(
+        pdir.join("plugin.toml"),
+        r#"
+version = 2
+id = "local.multi"
+name = "Multi"
+entry = "main.lua"
+permissions = ["editor.write"]
+
+[[templates]]
+id = "mm"
+name = "Map"
+default_folder = "Maps"
+starter = "mm.md"
+
+[[views]]
+id = "dash"
+name = "Dashboard"
+placement = "page"
+handler = "render_dash"
+
+[[views]]
+id = "mm"
+name = "Map"
+placement = "page"
+template = "mm"
+handler = "render_mm"
+
+[[views]]
+id = "panel-a"
+name = "Panel A"
+placement = "panel"
+handler = "render_panel"
+
+[[views]]
+id = "panel-b"
+name = "Panel B"
+placement = "panel"
+handler = "render_panel"
+"#,
+    )
+    .unwrap();
+    fs::write(pdir.join("mm.md"), "# Map").unwrap();
+    fs::write(
+        pdir.join("main.lua"),
+        r#"
+function render_dash()
+    return stwdiu.ui.heading(2, "Mobile Dashboard")
+end
+function render_panel()
+    return stwdiu.ui.text("Panel ready")
+end
+function render_mm()
+    local added = stwdiu.state.get("added", false)
+    local kids = added and { { key = "k1", text = "Child" } } or {}
+    return stwdiu.ui.mindmap(
+        { key = "root", text = "Root", children = kids },
+        { id = "mm", on_add = "add", on_select = "sel", on_rename = "ren", on_remove = "rem", on_viewport = "vp" }
+    )
+end
+function on_action(action, payload)
+    if action == "add" then
+        stwdiu.state.set("added", true)
+    end
+end
+"#,
+    )
+    .unwrap();
+    provider
+        .write("", Path::new("Texts/Note.md"), None, "# Note\n\nBody.")
+        .unwrap();
+    provider
+        .write(
+            "",
+            Path::new("Maps/Test.md"),
+            None,
+            "<!-- twome: template local.multi.mm -->\n# Map",
+        )
+        .unwrap();
+    let handle = open_story(cx, files.path(), &provider);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+
+    // 1. Standalone page view opens on mobile and navigates Back to Home.
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_plugin_view(0, "local.multi:dash", false, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("plugin-view/local.multi:dash").is_some());
+    handle
+        .update(cx, |view, window, cx| {
+            view.mobile_back(window, cx);
+            assert!(matches!(view.phone().library.current, Location::Home { .. }));
+        })
+        .unwrap();
+
+    // 2. Two plugin panel buttons are both visible on mobile editor header (not clipped at 44px).
+    handle
+        .update(cx, |view, window, cx| {
+            view.follow_mobile(PathBuf::from("Texts/Note.md"), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    let a = app.debug_bounds("mobile-panel/local.multi:panel-a");
+    let b = app.debug_bounds("mobile-panel/local.multi:panel-b");
+    assert!(a.is_some() && b.is_some(), "panel buttons missing: {a:?} {b:?}");
+    assert!(b.unwrap().left() >= a.unwrap().right() - px(2.), "panel B overlaps/clipped");
+
+    // 3. MindMap touch toolbar adds a child without a hardware keyboard.
+    handle
+        .update(cx, |view, window, cx| {
+            view.follow_mobile(PathBuf::from("Maps/Test.md"), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("map-toolbar").is_some());
+    tap(&mut app, "map-tool/add-child");
+    app.run_until_parked();
+    assert!(app.debug_bounds("map-topic/k1").is_some());
 }

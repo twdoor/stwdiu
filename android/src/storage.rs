@@ -216,6 +216,12 @@ impl VaultProvider for AndroidFolders {
         )?)?)
     }
 
+    fn list_plugin_files(&self, tree: &str, path: &Path) -> Result<Vec<FolderItem>> {
+        Ok(serde_json::from_value(request(
+            json!({"op":"listPlugin", "tree":tree, "path":path}),
+        )?)?)
+    }
+
     fn read(&self, tree: &str, path: &Path) -> Result<String> {
         Ok(serde_json::from_value(request(
             json!({"op":"read", "tree":tree, "path":path}),

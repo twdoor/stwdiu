@@ -27,7 +27,7 @@ fn copy_provider_plugin_dir(
 ) -> Result<()> {
     ensure!(depth <= MAX_PLUGIN_DEPTH, "Plugin folder nesting is too deep");
     fs::create_dir_all(dest)?;
-    match provider.list(tree, rel) {
+    match provider.list_plugin_files(tree, rel) {
         Ok(items) => {
             for item in items {
                 if item.name.starts_with('.') {

@@ -58,6 +58,11 @@ pub trait VaultProvider: Send + Sync + 'static {
         self.write(tree, path, None, &text)
     }
     fn list(&self, tree: &str, path: &Path) -> Result<Vec<FolderItem>>;
+    /// List plugin asset files (`.toml`, `.md`, `.lua`, `.css`, `.txt`, `.json`) without
+    /// polluting the vault Markdown index cache.
+    fn list_plugin_files(&self, tree: &str, path: &Path) -> Result<Vec<FolderItem>> {
+        self.list(tree, path)
+    }
     fn read(&self, tree: &str, path: &Path) -> Result<String>;
     fn optional(&self, tree: &str, path: &Path) -> Result<Option<String>>;
     fn trash(&self, tree: &str, path: &Path) -> Result<()>;
@@ -137,6 +142,11 @@ pub(crate) enum Location {
     Folder { id: u64, path: PathBuf },
     Overview { id: u64, path: PathBuf },
     Editor { id: u64, path: PathBuf },
+    PluginView {
+        id: u64,
+        plugin_id: String,
+        view_id: String,
+    },
 }
 
 impl Location {
@@ -146,7 +156,8 @@ impl Location {
             Self::Home { id }
             | Self::Folder { id, .. }
             | Self::Editor { id, .. }
-            | Self::Overview { id, .. } => Some(*id),
+            | Self::Overview { id, .. }
+            | Self::PluginView { id, .. } => Some(*id),
         }
     }
 }

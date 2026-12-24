@@ -20,6 +20,7 @@ use crate::{
 pub(super) enum HomeStart {
     Overview,
     Folder(PathBuf),
+    PluginView { plugin_id: String, view_id: String },
     Resume,
     Refresh(Option<PathBuf>),
 }
@@ -103,6 +104,9 @@ impl Workspace {
                 HomeStart::Folder(path) | HomeStart::Refresh(Some(path)) => {
                     self.browse_mobile(id, path, window, cx)
                 }
+                HomeStart::PluginView { plugin_id, view_id } => {
+                    self.open_mobile_plugin_view(id, plugin_id, view_id, false, window, cx)
+                }
                 HomeStart::Resume => {
                     if let Some(path) = self.active_vault_history().and_then(|history| {
                         let vault = self.vault.as_ref()?;
@@ -145,7 +149,9 @@ impl Workspace {
                 anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Stopped opening the vault");
                 // Resume needs the latest shared cursor before choosing a file.
                 let warning = if check.is_none() || resume {
-                    device.and_then(|id| sessions.pull(provider, &tree, &root, &id).err())
+                    sessions
+                        .pull(provider, &tree, &root, device.as_deref())
+                        .err()
                 } else {
                     None
                 };
@@ -170,6 +176,9 @@ impl Workspace {
                     HomeStart::Overview | HomeStart::Refresh(None) => {}
                     HomeStart::Folder(path) | HomeStart::Refresh(Some(path)) => {
                         view.browse_mobile(id, path, window, cx)
+                    }
+                    HomeStart::PluginView { plugin_id, view_id } => {
+                        view.open_mobile_plugin_view(id, plugin_id, view_id, false, window, cx)
                     }
                     HomeStart::Resume => {
                         if let Some(path) = view.active_vault_history().and_then(|history| {
@@ -208,7 +217,7 @@ impl Workspace {
         let tree = folder.tree.clone();
         let root = folder.root(&phone.files);
         let sessions = phone.sessions.clone();
-        let device = self.device_id.clone().filter(|_| pull_history);
+        let device = self.device_id.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let token = cancel.clone();
         self.phone_mut().index_check = Some(cancel.clone());
@@ -216,12 +225,15 @@ impl Workspace {
             cx,
             move |provider| {
                 let changes = check.run(provider, &cancel)?;
-                let warning = if cancel.load(Ordering::Relaxed) {
-                    None
+                let (meta_changed, warning) = if cancel.load(Ordering::Relaxed) || !pull_history {
+                    (false, None)
                 } else {
-                    device.and_then(|id| sessions.pull(provider, &tree, &root, &id).err())
+                    match sessions.pull(provider, &tree, &root, device.as_deref()) {
+                        Ok(changed) => (changed, None),
+                        Err(err) => (false, Some(err)),
+                    }
                 };
-                Ok((changes, warning))
+                Ok((changes, meta_changed, warning))
             },
             move |view, result, _, cx| {
                 if token.load(Ordering::Relaxed) || view.phone().library.current.id() != Some(id) {
@@ -229,7 +241,7 @@ impl Workspace {
                 }
                 view.phone_mut().index_check = None;
                 match result {
-                    Ok((changes, warning)) => {
+                    Ok((changes, meta_changed, warning)) => {
                         if let Some(changes) = changes {
                             // The manuscript, its active chapter and a second pane
                             // can all be different files when a check finishes.
@@ -250,6 +262,9 @@ impl Workspace {
                         }
                         if pull_history {
                             view.refresh_vault_session();
+                        }
+                        if meta_changed {
+                            view.reload_vault_metadata(cx);
                         }
                         if let Some(error) = warning {
                             view.set_status(error.context("Read shared history"), cx);
@@ -681,6 +696,64 @@ impl Workspace {
         self.go_mobile(Destination::Form(form), window, cx);
     }
 
+    pub(super) fn open_mobile_plugin_view(
+        &mut self,
+        id: u64,
+        plugin_id: String,
+        view_id: String,
+        push_trail: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.plugins.view_by_parts(&plugin_id, &view_id).is_none() {
+            return self.show_mobile_home(id, window, cx);
+        }
+        if !self.phone().indexed {
+            return self.load_mobile_home(
+                id,
+                HomeStart::PluginView { plugin_id, view_id },
+                window,
+                cx,
+            );
+        }
+        if push_trail {
+            let current = self.phone().library.current.clone();
+            if current != (Location::PluginView {
+                id,
+                plugin_id: plugin_id.clone(),
+                view_id: view_id.clone(),
+            }) {
+                self.phone_mut().library.trail.push(current);
+                self.phone_mut().forward.clear();
+            }
+        }
+        // Close split view and document overlays so standalone plugin views fill the screen.
+        self.phone_mut().other = None;
+        self.phone_mut().working = None;
+        self.phone_mut().chapter = None;
+        self.phone_mut().links_open = false;
+        self.phone_mut().export_open = false;
+        self.phone_mut().edit_tools = false;
+        self.panes[1] = Default::default();
+        self.set_page(
+            0,
+            Page::PluginView {
+                plugin_id: plugin_id.clone(),
+                view_id: view_id.clone(),
+            },
+            window,
+            cx,
+        );
+        self.remember_mobile(
+            Location::PluginView {
+                id,
+                plugin_id,
+                view_id,
+            },
+            cx,
+        );
+    }
+
     pub(in crate::workspace) fn navigate_mobile(
         &mut self,
         page: Page,
@@ -688,8 +761,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match page {
-            Page::Home | Page::Export(_) | Page::PluginView { .. } => {
-                self.go_mobile(Destination::Home, window, cx)
+            Page::Home | Page::Export(_) => self.go_mobile(Destination::Home, window, cx),
+            Page::PluginView { plugin_id, view_id } => {
+                self.go_mobile(Destination::PluginView { plugin_id, view_id }, window, cx)
             }
             Page::Document(path) => self.follow_mobile(path, window, cx),
             Page::Wiki(path) => self.mobile_folder_action(path, None, window, cx),

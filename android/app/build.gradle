@@ -4,10 +4,20 @@ plugins {
 
 def abi = providers.gradleProperty('abi').getOrElse('arm64-v8a')
 def twomeVersion = providers.gradleProperty('twomeVersion').getOrElse('dev')
-def semver = (twomeVersion =~ /^(\d+)\.(\d+)\.(\d+)/)
-def computedVersionCode = semver.find()
-        ? (semver.group(1).toInteger() * 10000 + semver.group(2).toInteger() * 100 + semver.group(3).toInteger())
-        : 1
+def semver = (twomeVersion =~ /^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z0-9.-]+))?/)
+def computedVersionCode = 1
+if (semver.find()) {
+    def major = semver.group(1).toInteger()
+    def minor = Math.min(semver.group(2).toInteger(), 99)
+    def patch = Math.min(semver.group(3).toInteger(), 99)
+    def pre = semver.group(4)
+    def slot = 99
+    if (pre != null) {
+        def preNum = (pre =~ /(\d+)$/)
+        slot = preNum.find() ? Math.max(1, Math.min(preNum.group(1).toInteger(), 98)) : 1
+    }
+    computedVersionCode = major * 1000000 + minor * 10000 + patch * 100 + slot
+}
 def keystorePath = providers.gradleProperty('twomeKeystore')
         .orElse(providers.environmentVariable('TWOME_KEYSTORE'))
         .orNull

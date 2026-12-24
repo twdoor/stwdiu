@@ -192,13 +192,33 @@ pub fn save_vault_language(vault_root: &Path, language: Option<&str>) -> Result<
 pub fn download_dictionary(
     config_dir: &Path,
     entry: &DownloadableDictionary,
+    provider: Option<&dyn crate::mobile_storage::VaultProvider>,
 ) -> Result<DictionaryInfo> {
     let aff_url = format!("{DICTIONARY_BASE_URL}/{}.aff", entry.remote_stem);
     let dic_url = format!("{DICTIONARY_BASE_URL}/{}.dic", entry.remote_stem);
-    let aff_bytes = fetch_https_bytes(&aff_url, 2 * 1024 * 1024)
-        .with_context(|| format!("Download {}.aff", entry.code))?;
-    let dic_bytes = fetch_https_bytes(&dic_url, 16 * 1024 * 1024)
-        .with_context(|| format!("Download {}.dic", entry.code))?;
+    let (aff_bytes, dic_bytes) = if let Some(provider) = provider {
+        // Use download_file (raw binary) instead of http_get (UTF-8 String) so
+        // ISO-8859-1 / Latin-1 Hunspell dictionaries survive intact on Android.
+        fs::create_dir_all(config_dir)?;
+        let temp = tempfile::tempdir_in(config_dir).context("Create dictionary temp folder")?;
+        let aff_tmp = temp.path().join("dict.aff");
+        let dic_tmp = temp.path().join("dict.dic");
+        provider
+            .download_file(&aff_url, &aff_tmp, 2 * 1024 * 1024)
+            .with_context(|| format!("Download {}.aff", entry.code))?;
+        provider
+            .download_file(&dic_url, &dic_tmp, 16 * 1024 * 1024)
+            .with_context(|| format!("Download {}.dic", entry.code))?;
+        let aff = fs::read(&aff_tmp)?;
+        let dic = fs::read(&dic_tmp)?;
+        (aff, dic)
+    } else {
+        let aff = fetch_https_bytes(&aff_url, 2 * 1024 * 1024)
+            .with_context(|| format!("Download {}.aff", entry.code))?;
+        let dic = fetch_https_bytes(&dic_url, 16 * 1024 * 1024)
+            .with_context(|| format!("Download {}.dic", entry.code))?;
+        (aff, dic)
+    };
     install_dictionary_bytes(config_dir, entry.code, &aff_bytes, &dic_bytes)
 }
 
@@ -234,14 +254,15 @@ pub fn install_dictionary_bytes(
 }
 
 fn fetch_https_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>> {
-    let mut command = Command::new("curl");
+    use std::io::Read;
+    let mut child = Command::new("curl");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        child.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     let max_size = max_bytes.to_string();
-    let output = command
+    let mut child = child
         .args([
             "--disable",
             "--globoff",
@@ -249,6 +270,7 @@ fn fetch_https_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>> {
             "--silent",
             "--show-error",
             "--location",
+            "--tlsv1.2",
             "--proto",
             "=https",
             "--proto-redir",
@@ -267,14 +289,34 @@ fn fetch_https_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>> {
             url,
         ])
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .context("Could not start curl to download dictionary")?;
+    let mut buf = Vec::new();
+    let mut exceeded = false;
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut buf)
+            .context("Read dictionary download")?;
+        if buf.len() > max_bytes {
+            exceeded = true;
+            let _ = child.kill();
+        }
+    }
+    let mut stderr = String::new();
+    if let Some(err_pipe) = child.stderr.take() {
+        let _ = err_pipe.take(4096).read_to_string(&mut stderr);
+    }
+    let status = child.wait().context("Wait for curl")?;
+    ensure!(!exceeded, "Dictionary download exceeded size limit");
     ensure!(
-        output.status.success(),
+        status.success(),
         "Dictionary download failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
+        stderr.trim()
     );
-    Ok(output.stdout)
+    Ok(buf)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -942,6 +942,7 @@ impl Workspace {
             Ok(()) => {
                 self.vault_spellcheck = next;
                 self.reload_spellchecker(cx);
+                self.publish_mobile_metadata(cx);
                 cx.notify();
             }
             Err(error) => self.set_status(error, cx),
@@ -1023,6 +1024,7 @@ impl Workspace {
             Ok(()) => {
                 self.vault_spellcheck = next;
                 self.reload_spellchecker(cx);
+                self.publish_mobile_metadata(cx);
                 cx.notify();
             }
             Err(error) => self.set_status(error, cx),
@@ -1047,6 +1049,7 @@ impl Workspace {
             Ok(()) => {
                 self.vault_spellcheck = next;
                 self.reload_spellchecker(cx);
+                self.publish_mobile_metadata(cx);
                 cx.notify();
             }
             Err(error) => self.set_status(error, cx),
@@ -1066,12 +1069,13 @@ impl Workspace {
         self.spellcheck_download_error = None;
         let config_dir = self.config_dir.clone();
         let vault_root = self.vault.as_ref().map(|v| v.root.clone());
+        let provider = self.mobile.as_ref().map(|phone| phone.provider.clone());
         let code = entry.code.to_owned();
         self._spellcheck_download_task = Some(cx.spawn(async move |view, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::spellcheck::download_dictionary(&config_dir, entry)?;
+                    crate::spellcheck::download_dictionary(&config_dir, entry, provider.as_deref())?;
                     Ok::<_, anyhow::Error>(crate::spellcheck::discover_dictionaries(
                         &config_dir,
                         vault_root.as_deref(),
@@ -1264,6 +1268,7 @@ impl Workspace {
                 if let Some(checker) = &self.spellchecker {
                     self.spellchecker = Some(Rc::new(checker.with_vault_word(word)));
                 }
+                self.publish_mobile_metadata(cx);
                 cx.notify();
             }
             Err(error) => self.set_status(error, cx),

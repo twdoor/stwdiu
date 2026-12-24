@@ -118,7 +118,7 @@ final class AppUpdater {
             }
             if (status < 200 || status >= 300) {
                 conn.disconnect();
-                throw new IOException("GitHub returned HTTP " + status);
+                throw new IOException("Server returned HTTP " + status);
             }
             return conn;
         }
@@ -148,7 +148,7 @@ final class AppUpdater {
     private static String downloadFile(String url, File destination, long maxBytes) throws Exception {
         File parent = destination.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            throw new IOException("Could not create update folder.");
+            throw new IOException("Could not create download folder.");
         }
         File part = new File(destination.getPath() + ".part");
         HttpsURLConnection conn = openHttps(url);
@@ -175,11 +175,11 @@ final class AppUpdater {
         }
         if (destination.exists() && !destination.delete()) {
             part.delete();
-            throw new IOException("Could not replace previous update file.");
+            throw new IOException("Could not replace previous download.");
         }
         if (!part.renameTo(destination)) {
             part.delete();
-            throw new IOException("Could not finalize downloaded APK.");
+            throw new IOException("Could not finalize download.");
         }
         byte[] digest = sha.digest();
         StringBuilder hex = new StringBuilder(digest.length * 2);

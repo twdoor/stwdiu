@@ -202,6 +202,16 @@ impl Workspace {
                 pane.panel = None;
             }
         }
+        if let Some(phone) = self.mobile.as_mut()
+            && let crate::mobile_storage::Location::PluginView {
+                id,
+                plugin_id,
+                view_id,
+            } = &phone.library.current
+            && self.plugins.view_by_parts(plugin_id, view_id).is_none()
+        {
+            phone.library.current = crate::mobile_storage::Location::Home { id: *id };
+        }
         if self.closing_form.is_some_and(|exit| {
             matches!(exit.form, Form::New(crate::templates::TemplateKey::Local(_)))
         }) {
@@ -383,11 +393,12 @@ impl Workspace {
         })
     }
 
-    fn persist_plugin_state(&self, plugin_id: &str) {
+    fn persist_plugin_state(&self, plugin_id: &str, cx: &mut Context<Self>) {
         if let Some(vault) = &self.vault
             && let Some(plugin) = self.plugins.plugin(plugin_id)
         {
             let _ = plugin.save_state(&vault.root);
+            self.publish_mobile_metadata(cx);
         }
     }
 
@@ -415,7 +426,7 @@ impl Workspace {
         match result {
             Ok(out) => {
                 if out.state_changed {
-                    self.persist_plugin_state(&plugin_id);
+                    self.persist_plugin_state(&plugin_id, cx);
                 }
                 let notified = out
                     .effects
@@ -472,7 +483,7 @@ impl Workspace {
         match view.placement {
             ViewPlacement::Page => {
                 let page = Page::PluginView { plugin_id, view_id };
-                if beside && self.can_split {
+                if beside && self.can_split && self.mobile.is_none() {
                     self.split = true;
                     self.navigate(1 - slot, page, window, cx);
                 } else {
@@ -521,7 +532,7 @@ impl Workspace {
         match result {
             Ok(out) => {
                 if out.state_changed {
-                    self.persist_plugin_state(plugin_id);
+                    self.persist_plugin_state(plugin_id, cx);
                 }
                 self.plugins.bump_revision();
                 self.plugin_block_cache.borrow_mut().clear();
@@ -556,6 +567,7 @@ impl Workspace {
     ) {
         let doc = self.build_document_snapshot(slot, Some(path), cx);
         let mut all_effects = Vec::new();
+        let mut dirty_plugins = Vec::new();
         for plugin in self.plugins.plugins.iter().filter(|p| p.enabled) {
             let handler = match event {
                 PluginHookEvent::OnOpen => plugin.hooks.on_open.as_deref(),
@@ -571,13 +583,14 @@ impl Workspace {
                 state: &plugin.state,
             };
             if let Ok(out) = plugin.run_hook(handler, &input) {
-                if out.state_changed
-                    && let Some(vault) = &self.vault
-                {
-                    let _ = plugin.save_state(&vault.root);
+                if out.state_changed {
+                    dirty_plugins.push(plugin.id.clone());
                 }
                 all_effects.extend(out.effects);
             }
+        }
+        for plugin_id in dirty_plugins {
+            self.persist_plugin_state(&plugin_id, cx);
         }
         if !all_effects.is_empty() {
             self.apply_plugin_effects(slot, all_effects, window, cx);
@@ -591,7 +604,18 @@ impl Workspace {
         mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        enum VaultWrite {
+            Append { path: PathBuf, text: String },
+            SetEditor { path: PathBuf, text: String },
+            Create { path: PathBuf, content: String },
+            Write { path: PathBuf, content: String },
+        }
+
         let mut changed = false;
+        let mut vault_writes = Vec::new();
+        let mut deferred_opens: Vec<(PathBuf, bool)> = Vec::new();
+        let mut deferred_views: Vec<String> = Vec::new();
+
         for effect in effects {
             match effect {
                 PluginEffect::Notify(message) => {
@@ -611,21 +635,8 @@ impl Workspace {
                             editor.pairs.borrow_mut().ignore_edit(input.read(cx));
                         }
                         changed = true;
-                    } else if let Some(path) = self.panes[slot].document().map(Path::to_owned)
-                        && let Some(vault) = &mut self.vault
-                        && let Some(entry) = vault.entries.get(&path)
-                    {
-                        let mut updated = entry.text.clone();
-                        if !updated.is_empty() && !updated.ends_with('\n') {
-                            updated.push('\n');
-                        }
-                        updated.push_str(&text);
-                        if let Err(err) = vault.save(&path, updated) {
-                            self.set_status(err, cx);
-                        } else {
-                            self.panes[slot].markdown = Default::default();
-                            changed = true;
-                        }
+                    } else if let Some(path) = self.panes[slot].document().map(Path::to_owned) {
+                        vault_writes.push(VaultWrite::Append { path, text });
                     }
                 }
                 PluginEffect::ReplaceSelection(text) => {
@@ -660,15 +671,8 @@ impl Workspace {
                             editor.pairs.borrow_mut().ignore_edit(input.read(cx));
                         }
                         changed = true;
-                    } else if let Some(path) = self.panes[slot].document().map(Path::to_owned)
-                        && let Some(vault) = &mut self.vault
-                    {
-                        if let Err(err) = vault.save_editor_text(&path, text) {
-                            self.set_status(err, cx);
-                        } else {
-                            self.panes[slot].markdown = Default::default();
-                            changed = true;
-                        }
+                    } else if let Some(path) = self.panes[slot].document().map(Path::to_owned) {
+                        vault_writes.push(VaultWrite::SetEditor { path, text });
                     }
                 }
                 PluginEffect::CreateDocument {
@@ -677,56 +681,144 @@ impl Workspace {
                     open,
                 } => {
                     let target = PathBuf::from(&path);
-                    let created = self.vault.as_mut().map(|v| v.create_file(&target, content));
-                    match created {
-                        Some(Ok(())) => {
-                            changed = true;
-                            if open && let Some(win) = window.as_deref_mut() {
-                                self.open_document(slot, target, win, cx);
-                            }
-                        }
-                        Some(Err(err)) => self.set_status(err, cx),
-                        None => {}
+                    vault_writes.push(VaultWrite::Create {
+                        path: target.clone(),
+                        content,
+                    });
+                    if open {
+                        deferred_opens.push((target, false));
                     }
                 }
                 PluginEffect::WriteDocument { path, content } => {
-                    let target = PathBuf::from(&path);
-                    let saved = self.vault.as_mut().map(|v| v.save(&target, content));
-                    match saved {
-                        Some(Ok(())) => {
-                            for pane in &mut self.panes {
-                                pane.markdown = Default::default();
-                            }
-                            self.sync_renamed_editor(&target, cx);
-                            changed = true;
-                        }
-                        Some(Err(err)) => self.set_status(err, cx),
-                        None => {}
-                    }
+                    vault_writes.push(VaultWrite::Write {
+                        path: PathBuf::from(&path),
+                        content,
+                    });
                 }
                 PluginEffect::OpenDocument { path, beside } => {
-                    let target = PathBuf::from(&path);
-                    if let Some(win) = window.as_deref_mut()
-                        && self
-                            .vault
-                            .as_ref()
-                            .is_some_and(|v| v.entries.contains_key(&target))
-                    {
-                        self.open_link(slot, target, beside, win, cx);
-                        changed = true;
-                    }
+                    deferred_opens.push((PathBuf::from(&path), beside));
                 }
                 PluginEffect::OpenView { plugin_id, view_id } => {
-                    let full_id = format!("{plugin_id}:{view_id}");
-                    if let Some(win) = window.as_deref_mut() {
-                        self.open_plugin_view(slot, &full_id, false, win, cx);
-                        changed = true;
-                    }
+                    deferred_views.push(format!("{plugin_id}:{view_id}"));
                 }
                 PluginEffect::Diagnostics(diags) => {
                     self.plugin_diagnostics = diags;
                     changed = true;
                 }
+            }
+        }
+
+        if !vault_writes.is_empty() && self.vault.is_some() {
+            let apply_batch = move |vault: &mut crate::vault::Vault| -> anyhow::Result<Vec<PathBuf>> {
+                let mut touched = Vec::new();
+                for op in vault_writes {
+                    match op {
+                        VaultWrite::Append { path, text } => {
+                            if let Some(entry) = vault.entries.get(&path) {
+                                let mut updated = entry.text.clone();
+                                if !updated.is_empty() && !updated.ends_with('\n') {
+                                    updated.push('\n');
+                                }
+                                updated.push_str(&text);
+                                vault.save(&path, updated)?;
+                                touched.push(path);
+                            }
+                        }
+                        VaultWrite::SetEditor { path, text } => {
+                            vault.save_editor_text(&path, text)?;
+                            touched.push(path);
+                        }
+                        VaultWrite::Create { path, content } => {
+                            vault.create_file(&path, content)?;
+                            touched.push(path);
+                        }
+                        VaultWrite::Write { path, content } => {
+                            vault.save(&path, content)?;
+                            touched.push(path);
+                        }
+                    }
+                }
+                Ok(touched)
+            };
+
+            if self.linked_mobile() {
+                let run_deferred = move |view: &mut Self,
+                                         touched: Vec<PathBuf>,
+                                         win: &mut Window,
+                                         cx: &mut Context<Self>| {
+                    for pane in &mut view.panes {
+                        pane.markdown = Default::default();
+                    }
+                    for path in &touched {
+                        view.sync_renamed_editor(path, cx);
+                    }
+                    for (target, beside) in deferred_opens {
+                        if view
+                            .vault
+                            .as_ref()
+                            .is_some_and(|v| v.entries.contains_key(&target))
+                        {
+                            if view.mobile.is_some() && !beside {
+                                view.follow_mobile(target, win, cx);
+                            } else {
+                                view.open_link(slot, target, beside, win, cx);
+                            }
+                        }
+                    }
+                    for full_id in deferred_views {
+                        view.open_plugin_view(slot, &full_id, false, win, cx);
+                    }
+                    cx.notify();
+                };
+                if let Some(win) = window.as_deref_mut() {
+                    self.mutate_vault(win, cx, apply_batch, run_deferred);
+                } else {
+                    // OnSave hooks fire with `window: None` right after `sync_mobile`.
+                    let edit = Box::new(
+                        move |view: &mut Self, win: &mut Window, cx: &mut Context<Self>| {
+                            view.mutate_vault(win, cx, apply_batch, run_deferred);
+                        },
+                    );
+                    self.defer_mobile_edit(edit, cx);
+                }
+                return;
+            } else if let Some(vault) = self.vault.as_mut() {
+                match apply_batch(vault) {
+                    Ok(touched) => {
+                        for pane in &mut self.panes {
+                            pane.markdown = Default::default();
+                        }
+                        for path in &touched {
+                            self.sync_renamed_editor(path, cx);
+                        }
+                        changed = true;
+                    }
+                    Err(err) => {
+                        self.set_status(err, cx);
+                        return;
+                    }
+                }
+            }
+        }
+
+        if let Some(win) = window.as_deref_mut() {
+            for (target, beside) in deferred_opens {
+                if self
+                    .vault
+                    .as_ref()
+                    .is_some_and(|v| v.entries.contains_key(&target))
+                {
+                    if self.mobile.is_some() && !beside {
+                        self.follow_mobile(target, win, cx);
+                    } else {
+                        self.open_link(slot, target, beside, win, cx);
+                    }
+                    changed = true;
+                }
+            }
+            for full_id in deferred_views {
+                self.open_plugin_view(slot, &full_id, false, win, cx);
+                changed = true;
             }
         }
         if changed {

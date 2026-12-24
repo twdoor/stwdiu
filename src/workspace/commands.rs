@@ -433,7 +433,7 @@ impl Workspace {
                     return false;
                 };
                 match view.placement {
-                    crate::plugins::ViewPlacement::Page => self.mobile.is_none() || view.template.is_some(),
+                    crate::plugins::ViewPlacement::Page => true,
                     crate::plugins::ViewPlacement::Panel => {
                         pane.document().is_some_and(|p| self.document_plugin_view(p).is_none())
                     }

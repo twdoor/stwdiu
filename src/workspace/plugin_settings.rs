@@ -715,6 +715,7 @@ impl Workspace {
             pane.markdown = Default::default();
         }
         self.refresh_export_templates();
+        self.publish_mobile_metadata(cx);
         cx.notify();
     }
 
@@ -845,7 +846,7 @@ impl Workspace {
         }
         let mut actions = row().flex_wrap().gap_1();
         if plugin.enabled {
-            if self.vault.is_some() && !self.touch_ui() {
+            if self.vault.is_some() {
                 for page in plugin
                     .views
                     .iter()
@@ -1050,6 +1051,7 @@ impl Workspace {
         {
             Ok(()) => {
                 self.form_error = None;
+                self.publish_mobile_metadata(cx);
                 self.set_notice("Saved plugin setting", cx);
             }
             Err(error) => self.set_status(error, cx),

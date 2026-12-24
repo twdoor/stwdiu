@@ -33,7 +33,7 @@ use crate::{
 };
 use navigation::HomeStart;
 
-enum Destination {
+pub(super) enum Destination {
     Beside(PathBuf),
     Swap,
     Forward,
@@ -49,6 +49,10 @@ enum Destination {
     Follow(PathBuf, Option<usize>),
     Contents,
     Chapter(PathBuf),
+    PluginView {
+        plugin_id: String,
+        view_id: String,
+    },
     Edit,
     Links,
     Export,
@@ -205,6 +209,18 @@ impl Workspace {
                     workspace.open_mobile(0, path, None, window, cx);
                 }
             }
+            Location::PluginView {
+                id,
+                plugin_id,
+                view_id,
+            } => {
+                workspace.load_mobile_home(
+                    id,
+                    HomeStart::PluginView { plugin_id, view_id },
+                    window,
+                    cx,
+                );
+            }
             doc => workspace.stage_mobile(doc, None, History::Start, window, cx),
         }
         workspace
@@ -299,13 +315,68 @@ impl Workspace {
         let sessions = phone.sessions.clone();
         self.mobile_job(
             cx,
-            move |provider| sessions.push(provider, &tree, &root, &device),
+            move |provider| {
+                sessions.push(provider, &tree, &root, &device)?;
+                sessions.push_metadata(provider, &tree, &root)
+            },
             |view, result, _, cx| {
                 if let Err(error) = result {
                     view.set_status(error.context("Could not share vault history"), cx);
                 }
             },
         );
+    }
+
+    pub(super) fn publish_mobile_metadata(&self, cx: &mut Context<Self>) {
+        let Some(phone) = &self.mobile else {
+            return;
+        };
+        let Some(root) = self.vault.as_ref().map(|vault| vault.root.as_path()) else {
+            return;
+        };
+        let Some(link) = phone
+            .library
+            .folders
+            .iter()
+            .find(|f| !f.is_local() && f.root(&phone.files) == root)
+        else {
+            return;
+        };
+        let tree = link.tree.clone();
+        let root = root.to_owned();
+        let sessions = phone.sessions.clone();
+        self.mobile_job(
+            cx,
+            move |provider| sessions.push_metadata(provider, &tree, &root),
+            |view, result, _, cx| {
+                if let Err(error) = result {
+                    view.set_status(error.context("Could not sync vault settings"), cx);
+                }
+            },
+        );
+    }
+
+    pub(super) fn defer_mobile_edit(&mut self, edit: edits::Pending, cx: &mut Context<Self>) {
+        if self.phone().saving {
+            self.phone_mut().after_save = Some(Destination::Change(edit));
+        } else {
+            let handle = self.phone().window;
+            let ws = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, win, cx| {
+                    let _ = ws.update(cx, |view, cx| edit(view, win, cx));
+                });
+            });
+        }
+    }
+
+    pub(super) fn reload_vault_metadata(&mut self, cx: &mut Context<Self>) {
+        if let Some(root) = self.vault.as_ref().map(|v| v.root.clone()) {
+            self.vault_spellcheck = crate::spellcheck::load_vault_spell_config(&root);
+            self.spellcheck_wiki_rev = None;
+            self.reload_spellchecker(cx);
+        }
+        self.reload_plugins(cx);
     }
 
     fn remember_mobile(&mut self, location: Location, cx: &mut Context<Self>) {
@@ -713,9 +784,13 @@ impl Workspace {
                 } else {
                     (work.index(provider, scan, &cancel)?, None)
                 };
-                let warning = device
-                    .filter(|_| check.is_none())
-                    .and_then(|id| sessions.pull(provider, &work.tree, &work.root, &id).err());
+                let warning = if check.is_none() {
+                    sessions
+                        .pull(provider, &work.tree, &work.root, device.as_deref())
+                        .err()
+                } else {
+                    None
+                };
                 Ok((work, pending, docs, warning, check))
             },
             move |view, (work, pending, docs, warning, check), window, cx| {
@@ -733,6 +808,7 @@ impl Workspace {
                 }
                 if matches!(history, History::Refresh) {
                     view.refresh_vault_session();
+                    view.reload_vault_metadata(cx);
                 }
                 let mut location = location;
                 let mut history = history;
@@ -1035,6 +1111,9 @@ impl Workspace {
             Destination::Export => return self.open_mobile_export(window, cx),
             Destination::Library => return self.show_mobile_library(window, cx),
             Destination::Home => return self.show_mobile_home(id, window, cx),
+            Destination::PluginView { plugin_id, view_id } => {
+                return self.open_mobile_plugin_view(id, plugin_id, view_id, true, window, cx);
+            }
             Destination::Edit => {
                 let Location::Overview { path, .. } = location else {
                     return;
@@ -1065,6 +1144,15 @@ impl Workspace {
                         Location::Folder { id, path } => {
                             return self.browse_mobile(id, path, window, cx);
                         }
+                        Location::PluginView {
+                            id,
+                            plugin_id,
+                            view_id,
+                        } => {
+                            return self.open_mobile_plugin_view(
+                                id, plugin_id, view_id, false, window, cx,
+                            );
+                        }
                         _ => (
                             parent,
                             if contents {
@@ -1075,20 +1163,42 @@ impl Workspace {
                         ),
                     }
                 } else {
-                    if let Location::Overview { path, .. } | Location::Editor { path, .. } =
-                        location
-                    {
-                        self.browse_mobile(
-                            id,
-                            path.parent().unwrap_or(Path::new("")).into(),
-                            window,
-                            cx,
-                        );
+                    match location {
+                        Location::Overview { path, .. } | Location::Editor { path, .. } => {
+                            self.browse_mobile(
+                                id,
+                                path.parent().unwrap_or(Path::new("")).into(),
+                                window,
+                                cx,
+                            );
+                        }
+                        Location::PluginView { id, .. } => {
+                            self.show_mobile_home(id, window, cx);
+                        }
+                        _ => {}
                     }
                     return;
                 }
             }
         };
+        if matches!(target, Location::PluginView { .. }) {
+            let Location::PluginView {
+                id,
+                plugin_id,
+                view_id,
+            } = target
+            else {
+                unreachable!()
+            };
+            if matches!(history, History::Refresh) {
+                self.reload_plugins(cx);
+            }
+            if matches!(history, History::Forward) {
+                self.phone_mut().forward.pop();
+            }
+            self.open_mobile_plugin_view(id, plugin_id, view_id, false, window, cx);
+            return;
+        }
         if self.is_local_vault(id) {
             if matches!(history, History::Refresh) {
                 let root = match self.mobile_vault_root(id) {
@@ -1250,7 +1360,9 @@ impl Workspace {
         match self.phone().library.current.clone() {
             Location::Library => {}
             Location::Home { .. } => self.show_mobile_library(window, cx),
-            Location::Editor { .. } | Location::Overview { .. } => {
+            Location::Editor { .. }
+            | Location::Overview { .. }
+            | Location::PluginView { .. } => {
                 self.go_mobile(Destination::Back, window, cx);
             }
             Location::Folder { id, path } => {

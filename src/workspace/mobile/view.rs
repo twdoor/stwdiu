@@ -350,7 +350,11 @@ impl Workspace {
                             .relative()
                             .flex_1()
                             .min_h_0()
-                            .child(self.document(1, &path, vault, pane_size.width.into(), cx))
+                            .child(if let Some(view) = self.document_plugin_view(&path) {
+                                self.render_plugin_page(1, &view.plugin_id, &view.id, cx)
+                            } else {
+                                self.document(1, &path, vault, pane_size.width.into(), cx)
+                            })
                             .child(
                                 div()
                                     .id("other-pane")
@@ -387,6 +391,20 @@ impl Workspace {
                     root.child(self.mobile_links(path, cx))
                 }
                 Location::Editor { .. } => self.mobile_editor(root, resized, false, window, cx),
+                Location::PluginView {
+                    plugin_id, view_id, ..
+                } => {
+                    let (title, sub) = self
+                        .plugins
+                        .view_by_parts(plugin_id, view_id)
+                        .map(|(p, v)| (v.name.clone(), p.name.clone()))
+                        .unwrap_or_else(|| (view_id.clone(), plugin_id.clone()));
+                    let header = self
+                        .mobile_header(title, sub, cx)
+                        .child(Self::mobile_search_button(cx));
+                    let body = self.render_plugin_page(0, plugin_id, view_id, cx);
+                    root.child(header).child(mobile_sheet(body, cx))
+                }
             }
         };
         root.when(phone.loading, |page| {
@@ -788,7 +806,12 @@ impl Workspace {
         if let Some(view) = self.document_plugin_view(&editor.path) {
             let header = self.mobile_header(vault.entries[&editor.path].title.clone(), save_label, cx);
             let surface = self.render_plugin_page(0, &view.plugin_id, &view.id, cx);
-            return root.child(header).child(mobile_sheet(surface, cx));
+            let body = if in_split {
+                surface
+            } else {
+                mobile_sheet(surface, cx).into_any_element()
+            };
+            return root.child(header).child(body);
         }
         let status = if save_label == "Check storage" {
             save_label.to_owned()
@@ -816,21 +839,55 @@ impl Workspace {
             .flex_shrink_0()
             .gap_1()
             .when(!compact, |bar| {
-                let mut panels = self.plugins.panel_views().peekable();
-                if panels.peek().is_none() {
+                let panels: Vec<_> = self.plugins.panel_views().collect();
+                if panels.is_empty() {
                     return bar;
                 }
+                if panels.len() == 1 {
+                    let panel = panels[0];
+                    let id = panel.full_id.clone();
+                    let selector = format!("mobile-panel/{id}");
+                    let glyph = crate::plugins::ui::resolve_icon(
+                        panel.icon.as_deref(),
+                        IconName::Puzzle,
+                    );
+                    let active = matches!(
+                        &self.panes[0].panel,
+                        Some(SidePanel::Plugin(pid, vid))
+                            if *pid == panel.plugin_id && *vid == panel.id
+                    );
+                    return bar.child(div().flex_none().debug_selector(move || selector).child(
+                        icon_button(
+                            gpui::SharedString::from(format!("mobile-{id}")),
+                            panel.name.clone(),
+                            glyph,
+                            cx,
+                            move |view, window, cx| {
+                                view.open_plugin_view(0, &id, false, window, cx)
+                            },
+                        )
+                        .selected(active)
+                        .size(ControlSize::Lg),
+                    ));
+                }
+                let max_panel_width = (self.phone().viewport.width - px(240.)).max(px(92.)).min(px(140.));
                 bar.child(
                     row()
                         .id("mobile-plugin-panels")
-                        .max_w(px(44.))
+                        .gap_0p5()
+                        .max_w(max_panel_width)
                         .overflow_x_scroll()
-                        .children(panels.map(|panel| {
+                        .children(panels.into_iter().map(|panel| {
                             let id = panel.full_id.clone();
                             let selector = format!("mobile-panel/{id}");
                             let glyph = crate::plugins::ui::resolve_icon(
                                 panel.icon.as_deref(),
                                 IconName::Puzzle,
+                            );
+                            let active = matches!(
+                                &self.panes[0].panel,
+                                Some(SidePanel::Plugin(pid, vid))
+                                    if *pid == panel.plugin_id && *vid == panel.id
                             );
                             div().flex_none().debug_selector(move || selector).child(
                                 icon_button(
@@ -842,6 +899,7 @@ impl Workspace {
                                         view.open_plugin_view(0, &id, false, window, cx)
                                     },
                                 )
+                                .selected(active)
                                 .size(ControlSize::Lg),
                             )
                         })),
