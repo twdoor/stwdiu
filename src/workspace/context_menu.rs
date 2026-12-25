@@ -1,7 +1,7 @@
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::overlays::{menu_item, menu_panel, styled_menu_item};
-use stwdiu_ui::theme::ActiveTheme;
+use contwr::icons::IconName;
+use contwr::layout::column;
+use contwr::overlays::{menu_item, menu_panel, styled_menu_item};
+use contwr::theme::ActiveTheme;
 use gpui::{
     AnyElement, App, Div, MouseDownEvent, Pixels, Point, Stateful, Window, div, prelude::*, px,
 };

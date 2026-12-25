@@ -1,11 +1,11 @@
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
 use std::{collections::HashSet, path::Path};
 
-use stwdiu_ui::controls::Button;
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::Button;
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{Context, Div, Role, div, prelude::*, px};
 
 use super::{
@@ -161,7 +161,7 @@ impl Workspace {
             .flex_shrink_0()
             .px_3()
             .gap_3()
-            .rounded(stwdiu_ui::theme::corner_radius(cx))
+            .rounded(contwr::theme::corner_radius(cx))
             .bg(colors.surface)
             .active(|row| row.bg(colors.active))
             .child(icon(kind_icon(entry.kind), colors.accent))
@@ -334,7 +334,7 @@ impl Workspace {
     fn mobile_wiki(&self, vault: &Vault, path: &Path, cx: &Context<Self>) -> Div {
         let colors = &cx.theme().colors;
         let entry = &vault.entries[path];
-        let radius = stwdiu_ui::theme::corner_radius(cx);
+        let radius = contwr::theme::corner_radius(cx);
         let mut page = column().gap_3();
         if let Some(cover) = vault.wiki_cover_path(path) {
             let file = vault.root.join(cover);

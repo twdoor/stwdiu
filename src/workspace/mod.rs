@@ -58,7 +58,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
-use stwdiu_ui::controls::{InputEvent, TextInput};
+use contwr::controls::{InputEvent, TextInput};
 use gpui::{
     AppContext, Context, Entity, FocusHandle, KeyBinding, Keystroke, NoAction, PathPromptOptions,
     ScrollHandle, Subscription, Task, Window,
@@ -72,7 +72,7 @@ use crate::{
 };
 use creation::CreationFields;
 use editor::{ChapterHistory, Editor, EnterSequence};
-use stwdiu_ui::search::SearchPanel;
+use contwr::search::SearchPanel;
 
 // Match both pasted Windows paths and the forward slashes used in vault links.
 pub(super) fn file_query(input: &str) -> String {
@@ -255,14 +255,14 @@ struct Pane {
     enter: Option<EnterSequence>,
     chapter_history: ChapterHistory,
     manuscript_panel: manuscript_panel::ManuscriptPanel,
-    links_reveal: stwdiu_ui::surfaces::Reveal,
+    links_reveal: contwr::surfaces::Reveal,
     panel: Option<documents::SidePanel>,
     last_right_panel: Option<documents::SidePanel>,
     doc_plugin_history: plugin_ui::DocPluginHistory,
     scroll: ScrollHandle,
     markdown_anchor: Option<(PathBuf, String)>,
     markdown: visual_text::DocumentCache,
-    smooth_scroll: stwdiu_ui::controls::SmoothScroll,
+    smooth_scroll: contwr::controls::SmoothScroll,
     writing_padding: Rc<Cell<(gpui::Pixels, gpui::Pixels)>>,
     outline_closed: HashSet<usize>,
     wiki_closed: HashSet<PathBuf>,
@@ -414,7 +414,7 @@ pub struct Workspace {
     _theme_watch: Task<()>,
     _font_catalog: Task<()>,
     settings_picker: Option<settings_picker::SettingsPicker>,
-    font_choices: Vec<stwdiu_ui::controls::Choice>,
+    font_choices: Vec<contwr::controls::Choice>,
     dictionaries: Vec<crate::spellcheck::DictionaryInfo>,
     spellchecker: Option<Rc<crate::spellcheck::Spellchecker>>,
     spellcheck_loaded_langs: Vec<String>,
@@ -598,7 +598,7 @@ impl Workspace {
                 view.font_choices = names
                     .into_iter()
                     .filter(|name| !name.starts_with('.'))
-                    .map(|name| stwdiu_ui::controls::Choice::new(name.clone(), name))
+                    .map(|name| contwr::controls::Choice::new(name.clone(), name))
                     .collect();
                 if matches!(view.form, Some((_, Form::Settings))) {
                     cx.notify();
@@ -2377,7 +2377,7 @@ impl Workspace {
         }
         if let Some((slot, form)) = self.form.take() {
             let started = cx.background_executor().now();
-            let from = stwdiu_ui::surfaces::ease(stwdiu_ui::surfaces::progress(self.form_opened_at, started));
+            let from = contwr::surfaces::ease(contwr::surfaces::progress(self.form_opened_at, started));
             self.closing_form = (self.mobile.is_none()
                 && chapters.is_none()
                 && form.can_retract()
@@ -3014,9 +3014,9 @@ impl Workspace {
                 allowed && !vault.exported_copies.contains(*path) && !excluded.contains(*path)
             })
             .filter_map(|(path, entry)| {
-                let rank = stwdiu_ui::search::match_rank(&entry.title, &query)
+                let rank = contwr::search::match_rank(&entry.title, &query)
                     .into_iter()
-                    .chain(stwdiu_ui::search::match_rank(
+                    .chain(contwr::search::match_rank(
                         &crate::vault::portable_path(path),
                         &query,
                     ))

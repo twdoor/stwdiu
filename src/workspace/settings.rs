@@ -1,16 +1,16 @@
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::controls::IconButton;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::theme::corner_radius;
+use contwr::controls::IconButton;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use super::{
     DictionaryTarget, Form, Workspace,
 };
 use crate::config::{self, Preference};
-use stwdiu_ui::controls::{Button, ButtonVariant, ScrollArea, Slider, Switch};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize, IconSize, TextSize, hex};
+use contwr::controls::{Button, ButtonVariant, ScrollArea, Slider, Switch};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize, IconSize, TextSize, hex};
 use gpui::{
     ClickEvent, Context, Div, FontWeight, Window, div, prelude::*, px, relative, rems,
 };
@@ -130,7 +130,7 @@ impl Workspace {
             Tab::Updates,
         ));
         let workspace = cx.weak_entity();
-        div().flex_1().min_w_0().child(stwdiu_ui::layout::with_width(
+        div().flex_1().min_w_0().child(contwr::layout::with_width(
             "settings-tabs",
             move |available, window, cx| {
                 let theme = cx.theme();
@@ -551,7 +551,7 @@ impl Workspace {
                 column()
                     .gap_2()
                     .child(small_label("Palette", colors.accent))
-                    .child(stwdiu_ui::layout::grid(
+                    .child(contwr::layout::grid(
                         "settings-palette",
                         2,
                         px(224.),

@@ -1,13 +1,13 @@
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::layout::column;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use crate::mobile_storage::ApkInstallStatus;
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
-use stwdiu_ui::controls::{Button, ButtonVariant, Switch};
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{Button, ButtonVariant, Switch};
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{Context, Div, ParentElement, Styled, Task, prelude::*};
 
 use super::{

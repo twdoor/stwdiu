@@ -1,14 +1,14 @@
 use crate::workspace::file_query;
-use stwdiu_ui::search::match_rank;
-use stwdiu_ui::controls::Field;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::search::match_rank;
+use contwr::controls::Field;
+use contwr::layout::column;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use std::path::PathBuf;
 
-use stwdiu_ui::controls::{InputEvent, TextInput};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{InputEvent, TextInput};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AppContext, Context, Div, Entity, Keystroke, ScrollHandle, Subscription, Window, div,
     prelude::*, px,
@@ -19,7 +19,7 @@ use super::{
     view::{button, kind_icon},
 };
 use crate::vault::Vault;
-use stwdiu_ui::theme::corner_radius;
+use contwr::theme::corner_radius;
 
 pub(super) struct SplitPicker {
     pub input: Entity<TextInput>,

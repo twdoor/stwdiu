@@ -1,4 +1,4 @@
-use stwdiu_ui::icons::IconName;
+use contwr::icons::IconName;
 
 // Keep the action names used in TOML independent of the current pane, translated
 // labels, and the order in which the user installed local templates.

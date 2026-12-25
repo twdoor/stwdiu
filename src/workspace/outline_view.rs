@@ -1,19 +1,19 @@
-use stwdiu_ui::controls::IconButton;
-use stwdiu_ui::overlays::Tooltip;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::controls::IconButton;
+use contwr::overlays::Tooltip;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use std::path::{Path, PathBuf};
 
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, IntoElement, ParentElement,
     Pixels, Point, Render, Styled, Window, canvas, div, prelude::*, px,
 };
 
-use stwdiu_ui::theme::corner_radius;
+use contwr::theme::corner_radius;
 
 use super::{
     Form, OutlineDropPreview, Workspace,
@@ -38,7 +38,7 @@ pub(super) struct DragLabel(pub(super) String);
 impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
-        stwdiu_ui::surfaces::Cutout::floating(
+        contwr::surfaces::Cutout::floating(
             "drag-label",
             div()
                 .font_family(cx.theme().font_family.clone())

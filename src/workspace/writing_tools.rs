@@ -3,7 +3,7 @@ use std::{path::PathBuf, time::Duration};
 use gpui::{Context, Task, Window, px};
 
 use super::Workspace;
-use stwdiu_ui::surfaces::Reveal;
+use contwr::surfaces::Reveal;
 use crate::{mobile_storage::Location, templates::DocumentView, vault::Kind};
 
 #[derive(Default)]

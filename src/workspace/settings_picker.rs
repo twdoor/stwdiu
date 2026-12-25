@@ -1,15 +1,15 @@
-use stwdiu_ui::surfaces::Cutout;
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::overlays::Tooltip;
-use stwdiu_ui::controls::Field;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
-use stwdiu_ui::controls::{Choice, ColorPicker, ColorSwatch, marked_row};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::primitives::{FocusRing, FocusScope};
-use stwdiu_ui::theme::{ActiveTheme, ControlSize, IconSize, hex};
+use contwr::surfaces::Cutout;
+use contwr::theme::corner_radius;
+use contwr::overlays::Tooltip;
+use contwr::controls::Field;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
+use contwr::layout::small_label;
+use contwr::controls::{Choice, ColorPicker, ColorSwatch, marked_row};
+use contwr::icons::IconName;
+use contwr::primitives::{FocusRing, FocusScope};
+use contwr::theme::{ActiveTheme, ControlSize, IconSize, hex};
 use gpui::{
     AnyElement, App, ClickEvent, Context, FocusHandle, IntoElement, Keystroke, Pixels, Point, Role,
     ScrollHandle, Window, div, point, prelude::*, px,
@@ -105,8 +105,8 @@ impl Workspace {
             let current = self.active_theme_display();
             button
                 .debug_selector(|| "appearance-theme".into())
-                .bg(colors.surface)
-                .hover(|style| style.bg(colors.hover))
+                .bg(colors.control_bg())
+                .hover(|style| style.bg(colors.control_hover()))
                 .child(
                     row()
                         .h(theme.control_height(ControlSize::Md))
@@ -118,8 +118,8 @@ impl Workspace {
         } else if preference == Preference::Font {
             button
                 .debug_selector(|| "writing-font".into())
-                .bg(colors.surface)
-                .hover(|style| style.bg(colors.hover))
+                .bg(colors.control_bg())
+                .hover(|style| style.bg(colors.control_hover()))
                 .child(
                     row()
                         .h(theme.control_height(ControlSize::Md))
@@ -151,8 +151,8 @@ impl Workspace {
             };
             button
                 .debug_selector(move || selector.into())
-                .bg(colors.surface)
-                .hover(|style| style.bg(colors.hover))
+                .bg(colors.control_bg())
+                .hover(|style| style.bg(colors.control_hover()))
                 .child(
                     row()
                         .h(theme.control_height(ControlSize::Md))
@@ -173,8 +173,8 @@ impl Workspace {
             };
             button
                 .debug_selector(move || selector.into())
-                .bg(colors.surface)
-                .hover(|style| style.bg(colors.hover))
+                .bg(colors.control_bg())
+                .hover(|style| style.bg(colors.control_hover()))
                 .child(
                     row()
                         .h(px(26.))

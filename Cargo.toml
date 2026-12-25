@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/stwdiu-ui", "android", "android/gpui-mobile"]
+members = ["crates/contwr", "android", "android/gpui-mobile"]
 default-members = ["."]
 
 [workspace.dependencies]
@@ -38,7 +38,7 @@ semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 spellbook = "0.4"
-stwdiu-ui = { path = "crates/stwdiu-ui", features = ["lua"] }
+contwr = { path = "crates/contwr", features = ["lua"] }
 tempfile = "3"
 toml = "0.9"
 toml_edit = "0.25"
@@ -59,7 +59,7 @@ debug = 0
 [profile.dev.package.stwdiu]
 opt-level = 1
 
-[profile.dev.package.stwdiu-ui]
+[profile.dev.package.contwr]
 opt-level = 2
 
 [profile.dev.package.gpui-base]
@@ -71,4 +71,4 @@ opt-level = 2
 [dev-dependencies]
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support", "leak-detection"] }
 gpui-base = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "test-support"] }
-stwdiu-ui = { path = "crates/stwdiu-ui", features = ["lua", "test-support"] }
+contwr = { path = "crates/contwr", features = ["lua", "test-support"] }

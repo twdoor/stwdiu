@@ -1,9 +1,9 @@
-# Stwdiu UI kit — token source of truth.
+# Contwr UI kit — token source of truth.
 #
-# Derived from config/config.toml (the 9 colours the app ships) and from the
-# screenshots in docs/assets/. The 9 shipped colours are kept byte-for-byte in
-# [colors.dark] so the kit matches the current build on day one; every other
-# value is new and exists so controls never reach for a literal again.
+# Borderless editorial design tokens derived from config/config.toml (the 9
+# colours Stwdiu ships) and docs/assets/. The 9 shipped colours are kept
+# byte-for-byte in [colors.dark]; controls rely on tonal fills and recessed
+# wells (control_bg / control_well) instead of stroked borders.
 #
 # Colours are "#rrggbb" or "#rrggbbaa". Lengths are px, durations ms.
 

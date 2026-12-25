@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use stwdiu_ui::controls::TextInput;
+use contwr::controls::TextInput;
 use gpui::{App, Entity, Keystroke, Window};
 
 #[derive(Default)]

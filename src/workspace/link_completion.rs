@@ -1,13 +1,13 @@
-use stwdiu_ui::layout::preview_card;
-use stwdiu_ui::layout::row;
+use contwr::layout::preview_card;
+use contwr::layout::row;
 use std::{
     cell::Cell,
     ops::Range,
     path::{Path, PathBuf},
 };
 
-use stwdiu_ui::controls::TextInput;
-use stwdiu_ui::theme::ActiveTheme;
+use contwr::controls::TextInput;
+use contwr::theme::ActiveTheme;
 use gpui::{
     Anchor, AnyElement, App, Context, Entity, Keystroke, Pixels, Point, ScrollHandle, WeakEntity,
     Window, anchored, point, prelude::*, px,
@@ -345,7 +345,7 @@ impl Workspace {
                 anchored()
                     .anchor(anchor)
                     .position(point(x, y))
-                    .child(stwdiu_ui::surfaces::Cutout::floating(
+                    .child(contwr::surfaces::Cutout::floating(
                         "link-completion-cutout",
                         card,
                     ))
@@ -353,7 +353,7 @@ impl Workspace {
             );
         }
         Some(
-            stwdiu_ui::surfaces::Cutout::anchored(
+            contwr::surfaces::Cutout::anchored(
                 window,
                 "link-completion-cutout",
                 point(position.left(), position.bottom() + px(4.)),

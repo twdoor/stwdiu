@@ -1,15 +1,15 @@
-use stwdiu_ui::surfaces::{Cutout, PanelOrigin, content_opacity, scroll_edges, side_panel};
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::controls::IconButton;
-use stwdiu_ui::overlays::Tooltip;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::surfaces::{Cutout, PanelOrigin, content_opacity, scroll_edges, side_panel};
+use contwr::theme::corner_radius;
+use contwr::controls::IconButton;
+use contwr::overlays::Tooltip;
+use contwr::layout::column;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use std::{collections::BTreeSet, ops::Range, path::Path};
 
-use stwdiu_ui::controls::{ButtonVariant, Scrollbar, TextInput};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{ButtonVariant, Scrollbar, TextInput};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, Element, ElementId, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels,
@@ -256,7 +256,7 @@ impl Workspace {
             } else {
                 ButtonVariant::Ghost
             };
-            let glyph = stwdiu_ui::icons::resolve_icon(view_def.icon.as_deref(), IconName::Puzzle);
+            let glyph = contwr::icons::resolve_icon(view_def.icon.as_deref(), IconName::Puzzle);
             let label = view_def.name.clone();
             let full_id = view_def.full_id.clone();
             let toggle_id = SharedString::from(format!("plugin-panel-btn-{slot}-{}", view_def.full_id));
@@ -503,13 +503,10 @@ impl Workspace {
                         |page| {
                             // Keep the fade inside the page margins and clear of the scrollbar.
                             page.child(
-                                scroll_edges(
-                                    &pane.scroll,
-                                    cx.theme().colors.sunken,
-                                    px(WRITING_TOOLS_HEIGHT) * self.tools.amount,
-                                )
-                                .left(px(PAGE_PADDING / 2.))
-                                .right(px(PAGE_PADDING / 2.)),
+                                scroll_edges(&pane.scroll, cx.theme().colors.sunken)
+                                    .top_inset(px(WRITING_TOOLS_HEIGHT) * self.tools.amount)
+                                    .left(px(PAGE_PADDING / 2.))
+                                    .right(px(PAGE_PADDING / 2.)),
                             )
                         },
                     )

@@ -1,10 +1,10 @@
-use stwdiu_ui::layout::column;
+use contwr::layout::column;
 use std::{cell::Cell, ops::Range, path::Path, rc::Rc, sync::Arc};
 
 use anyhow::{Context as _, Result};
-use stwdiu_ui::controls::{Paste, TextInput};
-use stwdiu_ui::theme::{ActiveTheme, TextSize};
-use stwdiu_ui::markdown::MarkdownBlock;
+use contwr::controls::{Paste, TextInput};
+use contwr::theme::{ActiveTheme, TextSize};
+use contwr::markdown::MarkdownBlock;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, ElementId, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, ScrollHandle, SharedString, Stateful, Styled, Window, canvas, div,
@@ -767,7 +767,7 @@ impl Workspace {
                         (from < to).then(|| {
                             let range = from - block.span.start..to - block.span.start;
                             if !mention.automatic {
-                                styles.push((range.clone(), stwdiu_ui::markdown::Style::Link));
+                                styles.push((range.clone(), contwr::markdown::Style::Link));
                             }
                             (range, mention.url())
                         })
@@ -781,10 +781,10 @@ impl Workspace {
                             && (external_link(&link.target) || link.target.starts_with('#'))
                     })
                 {
-                    styles.push((link.label_span.clone(), stwdiu_ui::markdown::Style::Link));
+                    styles.push((link.label_span.clone(), contwr::markdown::Style::Link));
                     links.push((link.label_span, link.target));
                 }
-                let inline = stwdiu_ui::markdown::Inline {
+                let inline = contwr::markdown::Inline {
                     text: raw,
                     styles,
                     links,
@@ -1094,7 +1094,7 @@ impl Workspace {
     }
 }
 
-fn drop_cap_initial(paragraph: &stwdiu_ui::markdown::Inline) -> Option<usize> {
+fn drop_cap_initial(paragraph: &contwr::markdown::Inline) -> Option<usize> {
     static INITIAL: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r#"^[“‘"«‹']*\p{L}\p{M}*"#).unwrap());
     let end = INITIAL.find(&paragraph.text)?.end();
@@ -1104,9 +1104,9 @@ fn drop_cap_initial(paragraph: &stwdiu_ui::markdown::Inline) -> Option<usize> {
             range.start < end
                 && matches!(
                     style,
-                    stwdiu_ui::markdown::Style::Code
-                        | stwdiu_ui::markdown::Style::Math
-                        | stwdiu_ui::markdown::Style::Footnote
+                    contwr::markdown::Style::Code
+                        | contwr::markdown::Style::Math
+                        | contwr::markdown::Style::Footnote
                 )
         }))
     .then_some(end)
@@ -1115,7 +1115,7 @@ fn drop_cap_initial(paragraph: &stwdiu_ui::markdown::Inline) -> Option<usize> {
 #[test]
 fn drop_caps_keep_the_full_unicode_initial_and_skip_linked_openings() {
     let lead = "“E\u{301}";
-    let mut paragraph = stwdiu_ui::markdown::Inline {
+    let mut paragraph = contwr::markdown::Inline {
         text: format!("{lead}lan” and more"),
         ..Default::default()
     };
@@ -1142,7 +1142,7 @@ fn markdown_fragment_scrolls_to_an_explicit_heading_id(cx: &mut gpui::TestAppCon
             ),
         )
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(gpui::size(px(900.), px(600.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1178,7 +1178,7 @@ fn clicking_markdown_tasks_toggles_the_source_without_moving_the_caret(
     let page = vault.create(crate::vault::Kind::Text, "Tasks").unwrap();
     let source = "- [ ] Parent\n  - [X] Child\n\nAfter";
     vault.save(&page, source.into()).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(gpui::size(px(1040.), px(720.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1271,7 +1271,7 @@ End of the note."
         )
         .unwrap();
     let source = vault.editor_text(&page, &vault.entries[&page].text);
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(gpui::size(px(1040.), px(900.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1327,7 +1327,7 @@ fn rendered_formulas_match_the_writing_font_height(cx: &mut gpui::TestAppContext
             "Inline $\\rule{1em}{2em}$ math.\n\n$$\n\\rule{1em}{2em}\n$$\n\nEnd.".into(),
         )
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(gpui::size(px(1040.), px(720.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1384,7 +1384,7 @@ fn markdown_pastes_clipboard_images_as_rendered_vault_attachments(cx: &mut gpui:
     let config = tempfile::tempdir().unwrap();
     let mut vault = crate::vault::Vault::open(directory.path()).unwrap();
     let page = vault.create(crate::vault::Kind::Text, "Images").unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(gpui::size(px(1040.), px(720.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),

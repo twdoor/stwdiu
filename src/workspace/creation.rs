@@ -1,18 +1,18 @@
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::overlays::Tooltip;
-use stwdiu_ui::controls::Field;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::theme::corner_radius;
+use contwr::overlays::Tooltip;
+use contwr::controls::Field;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
-use stwdiu_ui::controls::{Button, ButtonVariant, Switch, TextInput};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{Button, ButtonVariant, Switch, TextInput};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{App, Context, Div, Entity, FocusHandle, Keystroke, Window, div, prelude::*, px};
 
 use super::{

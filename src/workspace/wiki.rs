@@ -1,18 +1,18 @@
-use stwdiu_ui::search::match_rank;
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::controls::IconButton;
-use stwdiu_ui::controls::Field;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::search::match_rank;
+use contwr::theme::corner_radius;
+use contwr::controls::IconButton;
+use contwr::controls::Field;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
 
-use stwdiu_ui::controls::{Button, ScrollArea, TextInput};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{Button, ScrollArea, TextInput};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, Context, IntoElement, MouseButton, ObjectFit, ParentElement, SharedString, Styled,
     Window, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative,
@@ -1304,7 +1304,7 @@ impl Workspace {
         backwards: bool,
         cx: &mut Context<Self>,
     ) {
-        use stwdiu_ui::markdown::{markdown_tree, mdast::Node};
+        use contwr::markdown::{markdown_tree, mdast::Node};
 
         let field = input.read(cx);
         let cursor = field.cursor();
@@ -1349,7 +1349,7 @@ fn wiki_cover_picker_persists_the_attachment_behind_the_entry_heading(
             "# Village\n\n*Tags: place*\n\n- **Population:** 12\n\nWiki body.\n".into(),
         )
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(gpui::size(px(1100.), px(760.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),

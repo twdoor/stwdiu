@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use chrono::{Days, NaiveDate};
-use stwdiu_ui::theme::{ActiveTheme, Mode, Palette, Theme};
+use contwr::theme::{ActiveTheme, Mode, Palette, Theme};
 use gpui::{App, Hsla, rgb};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};

@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use stwdiu_ui::controls::{Button, ButtonVariant, InputEvent, ScrollArea, TextInput};
-use stwdiu_ui::icons::{IconName, resolve_icon};
-use stwdiu_ui::theme::{ActiveTheme, ControlSize, corner_radius, page_radius};
+use contwr::controls::{Button, ButtonVariant, InputEvent, ScrollArea, TextInput};
+use contwr::icons::{IconName, resolve_icon};
+use contwr::theme::{ActiveTheme, ControlSize, corner_radius, page_radius};
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, IntoElement, ParentElement,
     SharedString, Styled, Window, div, prelude::*, px, relative,
@@ -26,7 +26,7 @@ use super::{
     plugin_whiteboard::WhiteboardView,
     view::icon_button,
 };
-use stwdiu_ui::layout::{column, icon, row, small_label};
+use contwr::layout::{column, icon, row, small_label};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PluginHookEvent {
@@ -1866,7 +1866,7 @@ impl Workspace {
             plugin_id,
             cx,
         };
-        stwdiu_ui::declarative::render_view(node, id_prefix, &host, cx)
+        contwr::declarative::render_view(node, id_prefix, &host, cx)
     }
 }
 
@@ -1877,12 +1877,12 @@ struct StwdiuViewHost<'a, 'b> {
     cx: &'a Context<'b, Workspace>,
 }
 
-impl stwdiu_ui::declarative::ViewHost<StwdiuNode> for StwdiuViewHost<'_, '_> {
+impl contwr::declarative::ViewHost<StwdiuNode> for StwdiuViewHost<'_, '_> {
     fn on_action(
         &self,
         action: &str,
         _payload: Option<String>,
-    ) -> stwdiu_ui::declarative::ActionCallback {
+    ) -> contwr::declarative::ActionCallback {
         let ws = self.cx.weak_entity();
         let slot = self.slot;
         let pid = self.plugin_id.to_owned();
@@ -1915,7 +1915,7 @@ impl stwdiu_ui::declarative::ViewHost<StwdiuNode> for StwdiuViewHost<'_, '_> {
         el.on_key_down(plugin_typing(input.clone()))
     }
 
-    fn on_open_link(&self) -> Option<stwdiu_ui::declarative::LinkCallback> {
+    fn on_open_link(&self) -> Option<contwr::declarative::LinkCallback> {
         let ws = self.cx.weak_entity();
         let slot = self.slot;
         Some(std::rc::Rc::new(move |path, split, window, cx| {
@@ -2005,8 +2005,8 @@ impl stwdiu_ui::declarative::ViewHost<StwdiuNode> for StwdiuViewHost<'_, '_> {
 
             StwdiuNode::Markdown { source } => {
                 let (clean, _) = super::markdown_syntax::Syntax::read(source).finish();
-                let tree = stwdiu_ui::markdown::markdown_tree(&clean);
-                let reader = stwdiu_ui::markdown::MarkdownReader::joined(&clean, &tree);
+                let tree = contwr::markdown::markdown_tree(&clean);
+                let reader = contwr::markdown::MarkdownReader::joined(&clean, &tree);
                 let mut blocks = Vec::new();
                 if let Some(children) = tree.children() {
                     for child in children {
@@ -2038,7 +2038,7 @@ impl stwdiu_ui::declarative::ViewHost<StwdiuNode> for StwdiuViewHost<'_, '_> {
                         find: None,
                     },
                     super::references::MarkdownLayout {
-                        size: stwdiu_ui::theme::TextSize::Sm,
+                        size: contwr::theme::TextSize::Sm,
                         body_px: None,
                         base: None,
                         image_radius: corner_radius(cx).into(),

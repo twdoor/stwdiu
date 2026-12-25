@@ -1,18 +1,18 @@
-use stwdiu_ui::search::match_rank;
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::controls::IconButton;
-use stwdiu_ui::overlays::Tooltip;
-use stwdiu_ui::controls::Field;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::search::match_rank;
+use contwr::theme::corner_radius;
+use contwr::controls::IconButton;
+use contwr::overlays::Tooltip;
+use contwr::controls::Field;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use std::path::PathBuf;
 
-use stwdiu_ui::controls::Scrollbar;
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::primitives::FocusScope;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::Scrollbar;
+use contwr::icons::IconName;
+use contwr::primitives::FocusScope;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     App, ClickEvent, Context, Div, DragMoveEvent, FontWeight, IntoElement, Keystroke, MouseButton,
     Role, Window, canvas, div, prelude::*, px,

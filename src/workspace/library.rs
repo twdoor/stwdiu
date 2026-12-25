@@ -1,16 +1,16 @@
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::controls::IconButton;
-use stwdiu_ui::overlays::Tooltip;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::theme::corner_radius;
+use contwr::controls::IconButton;
+use contwr::overlays::Tooltip;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
-use stwdiu_ui::controls::{ButtonVariant, ScrollArea};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{ButtonVariant, ScrollArea};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, Div, FontWeight, IntoElement, MouseButton,
     Render, SharedString, Window, div, prelude::*, px, rgb,

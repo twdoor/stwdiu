@@ -38,7 +38,7 @@ fn read_test_session(directory: &Path) -> Session {
 #[gpui::test]
 fn settings_color_picker_floats_over_palette(cx: &mut TestAppContext) {
     let config = tempfile::tempdir().unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(None, config.path().to_owned(), window, cx)
     });
@@ -90,7 +90,7 @@ fn settings_color_picker_floats_over_palette(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn panel_motion_reverses_without_jumping_and_honors_reduced_motion(cx: &mut TestAppContext) {
-    let mut reveal = stwdiu_ui::surfaces::Reveal::default();
+    let mut reveal = contwr::surfaces::Reveal::default();
     cx.update(|cx| assert!(reveal.set(true, cx)));
     cx.dispatcher.advance_clock(Duration::from_millis(38));
     let opening = cx.update(|cx| {
@@ -116,7 +116,7 @@ fn panel_motion_reverses_without_jumping_and_honors_reduced_motion(cx: &mut Test
 #[gpui::test]
 fn settings_reduce_motion_is_live_and_survives_theme_changes(cx: &mut TestAppContext) {
     let config = tempfile::tempdir().unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(None, config.path().to_owned(), window, cx)
     });
@@ -152,7 +152,7 @@ fn settings_reduce_motion_is_live_and_survives_theme_changes(cx: &mut TestAppCon
 #[gpui::test]
 fn settings_corner_radius_applies_and_persists(cx: &mut TestAppContext) {
     let config = tempfile::tempdir().unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(None, config.path().to_owned(), window, cx)
     });
@@ -171,11 +171,11 @@ fn settings_corner_radius_applies_and_persists(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(handle.into(), "home");
     app.update(|window, cx| {
         assert_eq!(
-            stwdiu_ui::theme::corner_radius(cx).to_pixels(window.rem_size()),
+            contwr::theme::corner_radius(cx).to_pixels(window.rem_size()),
             px(0.)
         );
         assert_eq!(
-            stwdiu_ui::surfaces::page_radius(cx).to_pixels(window.rem_size()),
+            contwr::surfaces::page_radius(cx).to_pixels(window.rem_size()),
             px(0.)
         );
     });
@@ -200,7 +200,7 @@ fn bookshelf_drag_persists_without_changing_vault_recency(cx: &mut TestAppContex
     )
     .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(None, config.path().to_owned(), window, cx)
     });
@@ -348,7 +348,7 @@ fn dashboard_tracks_saved_words_goal_and_focused_time(cx: &mut TestAppContext) {
     let draft = vault.create(Kind::Text, "Draft").unwrap();
     vault.save(&draft, "Imported words.".into()).unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -426,7 +426,7 @@ fn vault_home_browses_one_category_in_a_grid(cx: &mut TestAppContext) {
     vault.create(Kind::Manuscript, "Second").unwrap();
     let wiki = vault.create_wiki("World", "").unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -480,7 +480,7 @@ fn enter_shortcuts_apply_only_in_manuscripts(cx: &mut TestAppContext) {
     vault.attach(&manuscript, &chapter).unwrap();
     vault.attach(&manuscript, &following).unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(vault_dir.path().to_owned()),
@@ -641,7 +641,7 @@ fn manuscript_deletion_and_reattachment_preserve_the_editor_and_existing_file(
     let outline = vault.entries[&plan].text.clone();
     let files = vault.entries.len();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(vault_dir.path().to_owned()),
@@ -721,7 +721,7 @@ fn manuscript_shows_outline_sections_and_starts_planned_chapters_in_place(
     vault.import_outline_chapters(&book).unwrap();
     let source = vault.entries[&plan].text.clone();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(vault_dir.path().to_owned()),
@@ -861,7 +861,7 @@ fn manuscript_add_popup_grows_from_the_bottom_and_opens_chapter_actions(cx: &mut
         .unwrap();
     vault.attach(&book, &outline).unwrap();
     vault.save(&existing, "Already written.".into()).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1040.), px(900.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -964,7 +964,7 @@ fn manuscript_add_popup_only_opens_at_the_scroll_end(cx: &mut TestAppContext) {
         .save(&chapter, "Another paragraph in the manuscript.\n\n".repeat(90))
         .unwrap();
     vault.attach(&book, &chapter).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1040.), px(900.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1031,7 +1031,7 @@ fn double_clicking_document_titles_renames_every_markdown_kind(cx: &mut TestAppC
         (Kind::Wiki, "Wize", "New Wize"),
     ]
     .map(|(kind, title, renamed)| (kind, vault.create(kind, title).unwrap(), title, renamed));
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1000.), px(680.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1113,7 +1113,7 @@ fn adding_an_outline_keeps_drafts_and_renames_sync_across_views(cx: &mut TestApp
     assert!(vault.outline(&book).is_none());
     assert_eq!(vault.chapters(&book).len(), 3);
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1199,7 +1199,7 @@ fn manuscript_chapters_keep_their_edits_when_focus_and_panes_change(cx: &mut Tes
     vault.attach(&book, &outline).unwrap();
     vault.import_outline_chapters(&book).unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(vault_dir.path().to_owned()),
@@ -1233,7 +1233,7 @@ fn manuscript_chapters_keep_their_edits_when_focus_and_panes_change(cx: &mut Tes
                         .iter()
                         .any(|(range, style)| {
                             &chapter.text()[range.clone()] == "draft"
-                                && *style == stwdiu_ui::markdown::Style::Strong
+                                && *style == contwr::markdown::Style::Strong
                         })
                 );
             })
@@ -1307,7 +1307,7 @@ fn panes_open_in_edit_mode_and_keep_their_own_changes(cx: &mut TestAppContext) {
     let mut vault = Vault::open(vault_dir.path()).unwrap();
     let left = vault.create(Kind::Text, "Draft").unwrap();
     let right = vault.create(Kind::Text, "Notes").unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(vault_dir.path().to_owned()),
@@ -1404,7 +1404,7 @@ fn outline_shortcuts_create_inline_siblings_and_open_notes(cx: &mut TestAppConte
     let mut vault = Vault::open(directory.path()).unwrap();
     let outline = vault.create(Kind::Outline, "Story").unwrap();
     let path = directory.path().join(&outline);
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1000.), px(680.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1484,7 +1484,7 @@ fn links_open_beside_and_the_split_divider_drags(cx: &mut TestAppContext) {
     let wiki = vault.create_wiki("World", "").unwrap();
     let label = "[A link]";
     vault.save(&draft, format!("{label}(Target.md)")).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1590,7 +1590,7 @@ fn command_panel_opens_files_and_preserves_pane_history(cx: &mut TestAppContext)
     let draft = vault.create(Kind::Text, "Draft").unwrap();
     let wiki = vault.create(Kind::Wiki, "A place").unwrap();
     let outline = vault.create(Kind::Outline, "Plan").unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1733,7 +1733,7 @@ fn command_panel_filters_and_runs_commands_with_mouse_and_keyboard(cx: &mut Test
     let config = tempfile::tempdir().unwrap();
     let mut vault = Vault::open(directory.path()).unwrap();
     vault.create(Kind::Text, "New manuscript").unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1828,7 +1828,7 @@ fn search_dialogs_reuse_the_toolbar_band_without_duplicating_the_search_bar(
     vault
         .save_editor_text(&path, "Searchable prose.".into())
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1892,7 +1892,7 @@ fn clicking_outside_an_outline_title_cancels_the_edit(cx: &mut TestAppContext) {
     let path = directory.path().join(&outline);
     vault.create(Kind::Text, "Scene").unwrap();
     vault.save(&outline, original.into()).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1000.), px(680.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -1928,7 +1928,7 @@ fn imported_and_inserted_scene_breaks_share_the_same_markdown_rule() {
 
 #[gpui::test]
 fn wiki_hover_card_stays_open_under_the_pointer_and_follows_the_link(cx: &mut TestAppContext) {
-    use stwdiu_ui::theme::ActiveTheme;
+    use contwr::theme::ActiveTheme;
 
     let directory = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
@@ -1951,7 +1951,7 @@ fn wiki_hover_card_stays_open_under_the_pointer_and_follows_the_link(cx: &mut Te
             ),
         )
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1000.), px(680.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -2006,7 +2006,7 @@ fn wiki_hover_card_stays_open_under_the_pointer_and_follows_the_link(cx: &mut Te
 
 #[test]
 fn wiki_hover_excerpt_uses_only_the_first_prose_paragraph() {
-    use stwdiu_ui::markdown::{MarkdownBlock, Style};
+    use contwr::markdown::{MarkdownBlock, Style};
 
     let bold = "é".repeat(240);
     let source = format!(
@@ -2040,7 +2040,7 @@ fn outline_enter_inserts_a_sibling_and_alt_enter_inserts_a_child(cx: &mut TestAp
     vault
         .save(&outline, "- Opening\n- Ending\n".into())
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1000.), px(680.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -2105,7 +2105,7 @@ fn outline_chapter_link_stays_under_the_pointer_when_actions_appear(cx: &mut Tes
             "- First section [[Arrival]]\n  - A scene\n- Next section\n".into(),
         )
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1000.), px(680.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -2167,7 +2167,7 @@ fn wiki_sidebar_fuzzy_matches_categories_titles_aliases_and_tags(cx: &mut TestAp
     vault.create_in(Kind::Wiki, &root, "Weather").unwrap();
     vault.set_metadata(&entry, true, "Star Sailor").unwrap();
     vault.set_metadata(&entry, false, "night-watch").unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -2228,7 +2228,7 @@ fn wiki_category_defaults_and_infobox_stay_connected_to_markdown(cx: &mut TestAp
     let root = vault.create_wiki("Sangea", "").unwrap();
     let category = vault.create_wiki_category(&root, "Characters", "").unwrap();
     let species = vault.create_in(Kind::Wiki, &root, "Demikin").unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -2410,7 +2410,7 @@ fn history_and_continue_restore_a_manuscript_chapter_and_caret(cx: &mut TestAppC
     vault.save(&second, text).unwrap();
     vault.attach(&book, &first).unwrap();
     vault.attach(&book, &second).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -2496,7 +2496,7 @@ fn wiki_entries_edit_and_select_across_paragraphs(cx: &mut TestAppContext) {
     let target = vault.create(Kind::Wiki, "Currency").unwrap();
     let original = "# Copper\n\n<!-- twome: wiki -->\n\n*Also known as: Coppers*\n\n## Minting\n\nFirst [[Currency|coins]].\n\nSecond paragraph.\n\nThird paragraph.";
     vault.save(&page, original.into()).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -2720,7 +2720,7 @@ fn files_browser_moves_a_selection_and_preserves_the_open_editor(cx: &mut TestAp
     vault.save(&first, "First draft".into()).unwrap();
     vault.save(&second, "[[./Crossing.md]]".into()).unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -2797,7 +2797,7 @@ fn deleting_an_open_file_requires_confirmation_and_keeps_a_recoverable_copy(cx: 
     vault.save(&path, "My draft.".into()).unwrap();
     let art = vault.create_folder("Texts/Art").unwrap();
     fs::write(directory.path().join(&art).join("map.png"), b"image bytes").unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()), config.path().to_owned(), window, cx,
@@ -2871,7 +2871,7 @@ fn dragging_files_opens_folders_and_moves_the_selection(cx: &mut TestAppContext)
     vault.create_folder("Drafts/Book").unwrap();
     vault.save(&second, "[[./Crossing.md]]".into()).unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()), config.path().to_owned(), window, cx,
@@ -2943,7 +2943,7 @@ fn manuscript_panel_opens_on_hover_and_reorders_chapters(cx: &mut TestAppContext
     vault.attach(&book, &first).unwrap();
     vault.attach(&book, &second).unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -3098,7 +3098,7 @@ fn creation_picker_preserves_the_title_and_links_the_exact_outline(cx: &mut Test
     vault
         .create_in(Kind::Outline, Path::new("Manuscripts/Outlines"), "Plan")
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(730.), px(560.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -3162,7 +3162,7 @@ fn creation_from_files_keeps_the_folder_and_rejects_duplicate_names(cx: &mut Tes
     let mut vault = Vault::open(directory.path()).unwrap();
     let folder = Path::new("Drafts/Act One");
     let existing = vault.create_in(Kind::Text, folder, "Night").unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(820.), px(620.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -3214,7 +3214,7 @@ fn creation_panels_use_folder_and_initial_content(cx: &mut TestAppContext) {
     let config = tempfile::tempdir().unwrap();
     let mut vault = Vault::open(directory.path()).unwrap();
     let outline = vault.create(Kind::Outline, "Plan").unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -3303,7 +3303,7 @@ fn local_template_documents_use_the_shared_editor_and_keep_their_binding(cx: &mu
     vault.create_folder("Outlines").unwrap();
     vault.create(Kind::Text, "Scratch").unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -3522,7 +3522,7 @@ default = ""
     )
     .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -3596,7 +3596,7 @@ fn splitting_a_templated_chapter_keeps_the_binding_through_undo(cx: &mut TestApp
     let book = vault.create(Kind::Manuscript, "Draft").unwrap();
     vault.attach(&book, chapter).unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -3653,7 +3653,7 @@ fn live_markdown_is_shared_across_text_wiki_and_manuscript(cx: &mut TestAppConte
         .save(&entry, format!("# Village\n\n{source}"))
         .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -3733,8 +3733,8 @@ fn live_markdown_is_shared_across_text_wiki_and_manuscript(cx: &mut TestAppConte
 
 #[gpui::test]
 fn explicit_wikilinks_use_the_link_color_and_solid_underline(cx: &mut TestAppContext) {
-    use stwdiu_ui::theme::ActiveTheme;
-    use stwdiu_ui::markdown::MarkdownBlock;
+    use contwr::theme::ActiveTheme;
+    use contwr::markdown::MarkdownBlock;
 
     let directory = tempfile::tempdir().unwrap();
     let mut vault = Vault::open(directory.path()).unwrap();
@@ -3752,7 +3752,7 @@ fn explicit_wikilinks_use_the_link_color_and_solid_underline(cx: &mut TestAppCon
             .all(|(_, url)| internal_path(url) == Some(oak.clone()))
     );
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     cx.update(|cx| {
         let theme = cx.theme();
         let highlights =
@@ -3776,7 +3776,7 @@ fn markdown_pairs_only_skip_generated_closers_and_wrap_selections(cx: &mut TestA
     let note = vault.create(Kind::Text, "Note").unwrap();
     let prefix = "Start ";
     vault.save(&note, prefix.into()).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1000.), px(680.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -3873,7 +3873,7 @@ fn markdown_link_completion_supports_text_files_and_preserves_a_display_name(
     let docks = vault.create(Kind::Text, "North Docks").unwrap();
     let original = "[[Missing|Display name]] and ";
     vault.save(&note, original.into()).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1000.), px(680.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -3936,7 +3936,7 @@ fn markdown_hover_opens_previews_for_links_and_wiki_mentions(cx: &mut TestAppCon
     let oak = vault.create(Kind::Wiki, "Oak").unwrap();
     let source = "First paragraph.\n\nOak and [[Oak|the oak]] and [site](https://example.com).";
     vault.save(&note, source.into()).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1000.), px(680.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -3990,7 +3990,7 @@ fn wiki_heading_sizes_follow_the_markers_as_they_are_typed(cx: &mut TestAppConte
             "# Heading test\n\n# Section\n\nThe paragraph.".into(),
         )
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -4067,7 +4067,7 @@ fn manuscript_drop_cap_wraps_two_lines_and_stays_while_editing(cx: &mut TestAppC
             .repeat(5);
     vault.save(&chapter, paragraph).unwrap();
     vault.attach(&book, &chapter).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -4118,7 +4118,7 @@ fn wiki_description_joins_soft_lines_and_preserves_explicit_breaks(cx: &mut Test
     let paragraphs = vault
         .create_wiki_category(&root, "Paragraphs", "First line.\n\nSecond line.")
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -4162,7 +4162,7 @@ fn image_menu_opens_edits_replaces_and_removes_a_linked_image(cx: &mut TestAppCo
         .join("image.svg");
     fs::write(&original, svg).unwrap();
     vault.save(&page, source.into()).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1040.), px(720.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -4261,7 +4261,7 @@ fn wiki_cover_can_open_and_be_removed_without_removing_the_file(cx: &mut TestApp
         .set_wiki_cover(&page, "svg", include_bytes!("../../stwdiu_colored.svg"))
         .unwrap();
     let asset = vault.wiki_cover(&page).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1040.), px(720.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -4310,7 +4310,7 @@ fn writing_tools_retract_without_reflow_and_typing_dismisses_navigation(cx: &mut
     vault
         .save(&draft, "The first line.\n\nThe second line.".into())
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -4332,7 +4332,7 @@ fn writing_tools_retract_without_reflow_and_typing_dismisses_navigation(cx: &mut
     let bar = app.debug_bounds("writing-tools").unwrap();
     let painted_height = |app: &mut gpui::VisualTestContext| {
         app.update(|window, cx| {
-            use stwdiu_ui::theme::ActiveTheme;
+            use contwr::theme::ActiveTheme;
             let bounds = bar.scale(window.scale_factor());
             let backing = window
                 .painted_quads()
@@ -4435,7 +4435,7 @@ fn split_search_opens_in_the_empty_pane_and_preserves_the_original(cx: &mut Test
     let draft = vault.create(Kind::Text, "Draft").unwrap();
     let other = vault.create(Kind::Text, "Research").unwrap();
     vault.create(Kind::Outline, "Outline").unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(900.), px(680.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -4490,7 +4490,7 @@ fn first_chapter_is_available_on_a_quiet_page_and_counts_only_the_draft(cx: &mut
         .save(&draft, "# Short draft\n\nOne line.".into())
         .unwrap();
     assert_eq!(vault.entries[&draft].draft_words, 2);
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(570.), px(510.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -4535,7 +4535,7 @@ fn narrow_split_outline_keeps_chapter_links_below_the_title(cx: &mut TestAppCont
     vault
         .save(&outline, "- Arrival [[Arrival]]\n".into())
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(900.), px(510.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -4580,7 +4580,7 @@ fn chapter_actions_share_the_left_navigator_and_preserve_the_draft(cx: &mut Test
     vault.save(&outline, "- A turning point\n".into()).unwrap();
     vault.attach(&book, &outline).unwrap();
     let before = vault.entries[&book].text.clone();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(570.), px(510.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -4660,7 +4660,7 @@ fn chapter_search_and_edge_hover_return_to_the_draft(cx: &mut TestAppContext) {
             path
         })
         .collect();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(900.), px(510.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -4740,11 +4740,11 @@ fn chapter_search_and_edge_hover_return_to_the_draft(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cutouts_grow_on_both_axes_and_shrink_to_their_anchor(cx: &mut TestAppContext) {
-    use stwdiu_ui::surfaces::{Cutout, PanelOrigin};
+    use contwr::surfaces::{Cutout, PanelOrigin};
     use gpui::{IntoElement, Styled, div, point};
 
     let config = tempfile::tempdir().unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(770.), px(510.)), |window, cx| {
         Workspace::with_config_dir(None, config.path().to_owned(), window, cx)
     });
@@ -4785,7 +4785,7 @@ fn cutouts_grow_on_both_axes_and_shrink_to_their_anchor(cx: &mut TestAppContext)
 #[gpui::test]
 fn writing_font_picker_filters_and_commits_inside_settings(cx: &mut TestAppContext) {
     let config = tempfile::tempdir().unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(None, config.path().to_owned(), window, cx)
     });
@@ -4795,7 +4795,7 @@ fn writing_font_picker_filters_and_commits_inside_settings(cx: &mut TestAppConte
         .update(cx, |view, window, cx| {
             view.font_choices = ["Georgia", "DejaVu Serif", "DejaVu Sans"]
                 .into_iter()
-                .map(|name| stwdiu_ui::controls::Choice::new(name, name))
+                .map(|name| contwr::controls::Choice::new(name, name))
                 .collect();
             view.show_form(0, Form::Settings, window, cx);
         })
@@ -4822,7 +4822,7 @@ fn icon_tooltip_grows_from_the_hover_point_and_leaves_the_toolbar_in_place(
 ) {
     let directory = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1000.), px(640.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -4835,10 +4835,10 @@ fn icon_tooltip_grows_from_the_hover_point_and_leaves_the_toolbar_in_place(
     let toggle = app.debug_bounds("toggle-sidebar").unwrap();
     let pointer = toggle.center();
     app.simulate_mouse_move(pointer, None, gpui::Modifiers::default());
-    assert!(app.debug_bounds("stwdiu-tooltip").is_none());
+    assert!(app.debug_bounds("contwr-tooltip").is_none());
     cx.dispatcher.advance_clock(Duration::from_millis(500));
     app.update(|window, cx| window.simulate_next_frame(cx));
-    let tooltip = app.debug_bounds("stwdiu-tooltip").unwrap();
+    let tooltip = app.debug_bounds("contwr-tooltip").unwrap();
     // A small move on the same button must not drag the origin along with it.
     app.simulate_mouse_move(
         pointer + gpui::point(px(6.), px(0.)),
@@ -4861,7 +4861,7 @@ fn icon_tooltip_grows_from_the_hover_point_and_leaves_the_toolbar_in_place(
     });
     cx.dispatcher.advance_clock(Duration::from_millis(120));
     app.update(|window, cx| window.simulate_next_frame(cx));
-    assert_eq!(app.debug_bounds("stwdiu-tooltip"), Some(tooltip));
+    assert_eq!(app.debug_bounds("contwr-tooltip"), Some(tooltip));
     assert_eq!(app.debug_bounds("toggle-sidebar"), Some(toggle));
     app.simulate_mouse_move(
         gpui::point(px(500.), px(400.)),
@@ -4869,7 +4869,7 @@ fn icon_tooltip_grows_from_the_hover_point_and_leaves_the_toolbar_in_place(
         gpui::Modifiers::default(),
     );
     app.update(|window, cx| window.simulate_next_frame(cx));
-    assert!(app.debug_bounds("stwdiu-tooltip").is_none());
+    assert!(app.debug_bounds("contwr-tooltip").is_none());
 }
 
 #[gpui::test]
@@ -4880,7 +4880,7 @@ fn writing_shortcuts_toggle_markdown_and_respect_focus(cx: &mut TestAppContext) 
         .unwrap()
         .create(Kind::Text, "Draft")
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(Some(dir.path().into()), config.path().into(), window, cx)
     });
@@ -4935,7 +4935,7 @@ fn writing_shortcuts_toggle_markdown_and_respect_focus(cx: &mut TestAppContext) 
 fn shortcut_settings_record_reassign_remove_and_reset(cx: &mut TestAppContext) {
     use crate::actions::Action;
     let config = tempfile::tempdir().unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(None, config.path().into(), window, cx)
     });
@@ -5005,7 +5005,7 @@ fn live_shortcuts_keep_the_last_valid_map_and_allow_unbinding_undo(cx: &mut Test
         .unwrap()
         .create(Kind::Text, "Draft")
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(Some(dir.path().into()), config.path().into(), window, cx)
     });
@@ -5071,7 +5071,7 @@ fn writing_menu_respects_word_selection_focus_and_command_order(cx: &mut TestApp
         .unwrap()
         .create(Kind::Text, "Draft")
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(Some(dir.path().into()), config.path().into(), window, cx)
     });
@@ -5159,7 +5159,7 @@ fn link_picker_navigates_multiple_results_and_uses_selected_words(cx: &mut TestA
             .link_with_selection(&draft, &note, "two\nlines")
             .is_err()
     );
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(Some(dir.path().into()), config.path().into(), window, cx)
     });
@@ -5185,7 +5185,7 @@ fn link_picker_navigates_multiple_results_and_uses_selected_words(cx: &mut TestA
 #[gpui::test]
 fn writing_preferences_survive_tab_changes_and_palette_routes(cx: &mut TestAppContext) {
     let config = tempfile::tempdir().unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(540.), px(640.)), |window, cx| {
         Workspace::with_config_dir(None, config.path().into(), window, cx)
     });
@@ -5236,7 +5236,7 @@ fn narrow_windows_keep_the_active_editor_and_restore_the_split(cx: &mut TestAppC
     let mut vault = Vault::open(directory.path()).unwrap();
     let draft = vault.create(Kind::Text, "Draft").unwrap();
     let notes = vault.create(Kind::Text, "Notes").unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -5322,7 +5322,7 @@ fn narrow_windows_keep_the_active_editor_and_restore_the_split(cx: &mut TestAppC
 fn new_vault_uses_a_name_and_a_native_parent_folder_picker(cx: &mut TestAppContext) {
     let config = tempfile::tempdir().unwrap();
     let parent = tempfile::tempdir().unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(800.), px(650.)), |window, cx| {
         Workspace::with_config_dir(None, config.path().to_owned(), window, cx)
     });
@@ -5383,7 +5383,7 @@ fn image_viewer_zooms_at_pointer_pans_resets_and_closes(cx: &mut TestAppContext)
     vault
         .save(&page, "Before.\n\n![Art](../art.svg)\n\nAfter.".into())
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1040.), px(720.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -5472,7 +5472,7 @@ fn library_covers_are_portable_replaceable_and_optional(cx: &mut TestAppContext)
     session.visit(vault.root.clone(), Some(page));
     session.vaults[0].set_cover_color(Some(0x668ac3));
     session.save(config.path()).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(None, config.path().to_owned(), window, cx)
     });
@@ -5542,7 +5542,7 @@ fn desktop_outline_drag_shows_live_ghost_preview_and_nests(cx: &mut TestAppConte
     vault
         .save(&plan, "# Plan\n\n- Opening\n- Middle\n- Finale\n".into())
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -5623,7 +5623,7 @@ fn spellcheck_uses_wiki_terms_suggests_and_persists_custom_words(cx: &mut TestAp
         )
         .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -5715,7 +5715,7 @@ fn find_and_replace_works_across_manuscript_chapters(cx: &mut TestAppContext) {
         )
         .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -5789,7 +5789,7 @@ fn vault_search_finds_prose_and_jumps_to_match(cx: &mut TestAppContext) {
         .save_editor_text(&other, "Nothing to see here.".into())
         .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -5838,7 +5838,7 @@ fn per_vault_spellcheck_language_switches_automatically_between_vaults(cx: &mut 
     Vault::open(en_vault_dir.path()).unwrap();
     crate::spellcheck::save_vault_language(ro_vault_dir.path(), Some("ro_RO")).unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(ro_vault_dir.path().to_owned()),
@@ -5899,7 +5899,7 @@ fn multilingual_vault_and_global_spellcheck_accepts_secondary_language_words(
     Vault::open(folklore_vault.path()).unwrap();
     Vault::open(other_vault.path()).unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(folklore_vault.path().to_owned()),
@@ -6067,7 +6067,7 @@ fn export_command_opens_print_preview_and_exports_ieee_pdf_epub_and_markdown(
         )
         .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -6240,7 +6240,7 @@ fn export_manuscript_uses_live_unsaved_chapter_edits(cx: &mut TestAppContext) {
         .create_chapter(&book, Path::new("Chapters"), "Chapter Two", "Harbour lights glowed.")
         .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -6297,7 +6297,7 @@ fn typewriter_mode_and_focus_dimming_toggle_and_dim_inactive_blocks(cx: &mut Tes
         )
         .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -6372,7 +6372,7 @@ fn smart_typography_converts_quotes_dashes_and_ellipses_while_preserving_code(
         .save_editor_text(&note, "# Typography\n\n".into())
         .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -6457,7 +6457,7 @@ fn v2_lua_plugin_supports_commands_views_panels_blocks_hooks_and_settings(cx: &m
 
     crate::plugins::PluginRegistry::set_vault_trusted(config.path(), directory.path(), true)
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -6600,7 +6600,7 @@ fn settings_header_tabs_and_actions_stay_inside_panel_without_overlap(cx: &mut T
         .unwrap();
         let _vault = Vault::open(directory.path()).unwrap();
 
-        cx.update(stwdiu_ui::init_for_tests);
+        cx.update(contwr::init_for_tests);
         let handle = cx.open_window(size(px(width), px(810.)), |window, cx| {
             Workspace::with_config_dir(
                 Some(directory.path().to_owned()),
@@ -6682,7 +6682,7 @@ fn responsive_panels_keep_actions_and_results_in_short_windows(cx: &mut TestAppC
             .save_editor_text(&path, "Searchable prose.".into())
             .unwrap();
     }
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(960.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -6766,7 +6766,7 @@ fn responsive_find_and_replace_stays_inside_a_split_pane(cx: &mut TestAppContext
     let mut vault = Vault::open(directory.path()).unwrap();
     let draft = vault.create(Kind::Text, "Draft").unwrap();
     let notes = vault.create(Kind::Text, "Notes").unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -6934,7 +6934,7 @@ end
     )
     .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -7067,7 +7067,7 @@ fn kanban_template_native_edit_and_drag(cx: &mut TestAppContext) {
     vault.create(Kind::Text, "South Gate").unwrap();
     drop(vault);
     crate::plugins::test_fixtures::install_kanban_fixture(config.path());
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()), config.path().to_owned(), window, cx,
@@ -7254,7 +7254,7 @@ function on_action() end
             "<!-- twome: template local.board.board -->\n# Long\n\n## Ready\n".into(),
         )
         .unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(760.), px(520.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -7360,7 +7360,7 @@ end
         )
         .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -7515,7 +7515,7 @@ fn official_canvas_and_sprints_work_in_workspace(cx: &mut TestAppContext) {
     crate::plugins::test_fixtures::install_canvas_fixture(config.path());
     crate::plugins::test_fixtures::install_writing_sprints_fixture(config.path());
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -7643,7 +7643,7 @@ end
         .unwrap();
     vault.create_file(&doc_b, body_b.into()).unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -7764,7 +7764,7 @@ end
     )
     .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1100.), px(760.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -7905,7 +7905,7 @@ end
         .unwrap();
     drop(vault);
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1200.), px(780.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),
@@ -8093,7 +8093,7 @@ end
     )
     .unwrap();
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(1200.), px(780.)), |window, cx| {
         Workspace::with_config_dir(
             Some(directory.path().to_owned()),

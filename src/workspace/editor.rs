@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
 };
 
-use stwdiu_ui::controls::{InputEvent, TextInput, Undo};
+use contwr::controls::{InputEvent, TextInput, Undo};
 use gpui::{App, AppContext, Context, Entity, KeyDownEvent, Keystroke, Subscription, Window};
 
 use super::activity::writing_words;
@@ -436,7 +436,7 @@ impl Workspace {
                 .placeholder("Start writing…", window, cx)
                 .highlighter(
                     if view.live() {
-                        stwdiu_ui::markdown::markdown_highlights
+                        contwr::markdown::markdown_highlights
                     } else {
                         super::live::raw_markdown_highlights
                     },

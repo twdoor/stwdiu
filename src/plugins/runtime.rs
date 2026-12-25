@@ -23,7 +23,7 @@ use crate::{
 
 use super::{
     Permission, SettingValue,
-    ui::{UiNode, UiTone, parse_stwdiu_ui_node, register_ui_module},
+    ui::{UiNode, UiTone, parse_contwr_node, register_ui_module},
 };
 
 const LUA_MEMORY_LIMIT: usize = 16 * 1024 * 1024;
@@ -931,7 +931,7 @@ impl PluginRuntime {
     ) -> Result<CallOutput<UiNode>> {
         self.invoke(handler, input, |_, func| {
             let val: Value = func.call(()).map_err(|err| anyhow!("{err}"))?;
-            parse_stwdiu_ui_node(val)
+            parse_contwr_node(val)
         })
     }
 
@@ -961,7 +961,7 @@ impl PluginRuntime {
     ) -> Result<CallOutput<UiNode>> {
         self.invoke(handler, input, |_, func| {
             let val: Value = func.call(source).map_err(|err| anyhow!("{err}"))?;
-            parse_stwdiu_ui_node(val)
+            parse_contwr_node(val)
         })
     }
 

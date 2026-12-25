@@ -6,8 +6,8 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::markdown::MarkdownBlock;
+use contwr::icons::IconName;
+use contwr::markdown::MarkdownBlock;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, ElementId, IntoElement, MouseButton, ParentElement,
     Pixels, Point, Stateful, Styled, WeakEntity, Window, div, prelude::*,
@@ -23,7 +23,7 @@ use super::{
     references::DrawImage,
 };
 
-pub(super) use stwdiu_ui::overlays::ImageViewer;
+pub(super) use contwr::overlays::ImageViewer;
 
 #[derive(Clone)]
 struct ImagePreview {
@@ -228,7 +228,7 @@ impl Workspace {
         let file = preview.file.clone();
         let url = preview.url.clone();
         let alt = preview.alt.clone();
-        let loader: stwdiu_ui::overlays::ImageLoader = Rc::new(move |window, cx| {
+        let loader: contwr::overlays::ImageLoader = Rc::new(move |window, cx| {
             crate::workspace::markdown_images::load_picture(
                 "image-preview-picture".into(),
                 file.clone(),

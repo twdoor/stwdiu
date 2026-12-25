@@ -1,16 +1,16 @@
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::icons::resolve_icon;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::theme::corner_radius;
+use contwr::icons::resolve_icon;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use stwdiu_ui::controls::{Button, ButtonVariant};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
-use stwdiu_ui::markdown::{Inline, MarkdownBlock, Style};
+use contwr::controls::{Button, ButtonVariant};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
+use contwr::markdown::{Inline, MarkdownBlock, Style};
 use gpui::{
     AnyElement, App, Context, ElementId, FontWeight, IntoElement, MouseButton, ParentElement,
     SharedString, Styled, Window, div, prelude::*, px, relative,
@@ -516,7 +516,7 @@ pub(super) fn field_grid(
         );
     }
     Some(
-        stwdiu_ui::layout::grid(
+        contwr::layout::grid(
             SharedString::from(format!("{id}/grid")),
             u16::from(columns.clamp(1, 4)),
             px(164.),

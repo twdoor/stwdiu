@@ -1,11 +1,11 @@
-use stwdiu_ui::surfaces::{page_radius, paper_shadows};
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
+use contwr::surfaces::{page_radius, paper_shadows};
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::ActiveTheme;
+use contwr::icons::IconName;
+use contwr::theme::ActiveTheme;
 use gpui::{
     AnyElement, Bounds, Context, DispatchPhase, LongPressEvent, Pixels, Point, ScrollEvent,
     ScrollHandle, Task, TouchDragEvent, TouchPhase, Window, canvas, div, point, prelude::*, px,

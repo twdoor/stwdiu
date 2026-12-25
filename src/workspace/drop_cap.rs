@@ -1,7 +1,7 @@
 use std::{ops::Range, rc::Rc};
 
-use stwdiu_ui::theme::ActiveTheme;
-use stwdiu_ui::markdown::Inline;
+use contwr::theme::ActiveTheme;
+use contwr::markdown::Inline;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,

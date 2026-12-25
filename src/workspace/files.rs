@@ -1,5 +1,5 @@
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::row;
+use contwr::layout::column;
+use contwr::layout::row;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -7,15 +7,15 @@ use std::{
     time::Duration,
 };
 
-use stwdiu_ui::controls::{Button, ButtonVariant};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{Button, ButtonVariant};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     Context, CursorStyle, Div, DragMoveEvent, ParentElement, ScrollHandle, Stateful, Styled, Task,
     Window, div, prelude::*, px,
 };
 
-use stwdiu_ui::theme::corner_radius;
+use contwr::theme::corner_radius;
 
 use super::{
     Form, Page, Workspace,

@@ -1,23 +1,23 @@
-use stwdiu_ui::overlays::Tooltip;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::overlays::Tooltip;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
 use chrono::Local;
-use stwdiu_ui::controls::{Button, ButtonVariant, ScrollArea};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{Button, ButtonVariant, ScrollArea};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, IntoElement, SharedString, div,
     prelude::*, px,
 };
 
-use stwdiu_ui::theme::corner_radius;
+use contwr::theme::corner_radius;
 
 use super::{
     Form, Page, Workspace,
@@ -245,7 +245,7 @@ impl Workspace {
                         body.child(self.resume_card(slot, vault, &recent, pane_width, cx))
                     })
                     .child(
-                        stwdiu_ui::layout::grid(
+                        contwr::layout::grid(
                             ("creation-tiles", slot),
                             4,
                             px(158.),
@@ -300,7 +300,7 @@ impl Workspace {
                                 }),
                             ))
                             .child(
-                                stwdiu_ui::layout::grid(
+                                contwr::layout::grid(
                                     ("browse-documents", slot),
                                     3,
                                     px(220.),
@@ -478,7 +478,7 @@ impl Workspace {
                     .gap_3()
                     .px_5()
                     .py_3()
-                    .rounded(stwdiu_ui::surfaces::page_radius(cx))
+                    .rounded(contwr::surfaces::page_radius(cx))
                     .bg(paper)
                     .focus_visible(|style| style.bg(colors.active))
                     .cursor_pointer()
@@ -789,7 +789,7 @@ fn home_glyph(kind: Kind, cx: &App) -> Div {
         .justify_center()
         .rounded(corner_radius(cx))
         .bg(tint.opacity(0.16))
-        .child(icon(kind_icon(kind), tint).size(stwdiu_ui::theme::IconSize::Md))
+        .child(icon(kind_icon(kind), tint).size(contwr::theme::IconSize::Md))
 }
 
 fn kind_color(kind: Kind, mut accent: Hsla) -> Hsla {

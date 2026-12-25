@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use stwdiu_ui::markdown::{markdown_tree, mdast::Node};
+use contwr::markdown::{markdown_tree, mdast::Node};
 use percent_encoding::{
     AsciiSet, CONTROLS, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode,
 };

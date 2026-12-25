@@ -1,23 +1,23 @@
-use stwdiu_ui::surfaces::Cutout;
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::controls::IconButton;
-use stwdiu_ui::overlays::Tooltip;
+use contwr::surfaces::Cutout;
+use contwr::theme::corner_radius;
+use contwr::controls::IconButton;
+use contwr::overlays::Tooltip;
 use crate::workspace::file_query;
-use stwdiu_ui::search::match_rank;
-use stwdiu_ui::controls::Field;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
+use contwr::search::match_rank;
+use contwr::controls::Field;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
-use stwdiu_ui::controls::{InputEvent, Scrollbar, TextInput};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::primitives::{FocusRing, FocusScope};
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{InputEvent, Scrollbar, TextInput};
+use contwr::icons::IconName;
+use contwr::primitives::{FocusRing, FocusScope};
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, Bounds, Context, Div, Entity, FocusHandle, Keystroke, Pixels, Role, ScrollStrategy,
     Subscription, UniformListScrollHandle, Window, div, point, prelude::*, px, uniform_list,
@@ -258,7 +258,7 @@ impl Workspace {
                             "An entry in your reference library".into()
                         }
                     };
-                    let glyph = stwdiu_ui::icons::resolve_icon(
+                    let glyph = contwr::icons::resolve_icon(
                         template.icon.as_deref(),
                         kind_icon(kind),
                     );

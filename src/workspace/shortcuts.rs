@@ -1,10 +1,10 @@
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::controls::Field;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::panel_message;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::theme::corner_radius;
+use contwr::controls::Field;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::panel_message;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use super::{
     Form, Workspace,
     view::{button, icon_button},
@@ -15,9 +15,9 @@ use crate::{
     },
 };
 use anyhow::Result;
-use stwdiu_ui::controls::{Button, ButtonVariant, ScrollArea};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{Button, ButtonVariant, ScrollArea};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{Context, Div, Keystroke, ScrollHandle, Window, div, prelude::*, px};
 
 #[derive(Default)]

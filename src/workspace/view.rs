@@ -1,15 +1,15 @@
 use std::{borrow::Cow, path::Path, rc::Rc};
 
-use stwdiu_ui::controls::{Button, ButtonVariant, Field, IconButton, ScrollArea};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::layout::{column, icon, panel_message, preview_card, row, small_label};
-use stwdiu_ui::primitives::FocusScope;
-use stwdiu_ui::surfaces::{
+use contwr::controls::{Button, ButtonVariant, Field, IconButton, ScrollArea};
+use contwr::icons::IconName;
+use contwr::layout::{column, icon, panel_message, preview_card, row, small_label};
+use contwr::primitives::FocusScope;
+use contwr::surfaces::{
     Cutout, PanelOrigin, content_opacity, ease, exit_fraction, page_radius, pane_surface, paper,
     progress, side_panel, toolbar_panel,
 };
-use stwdiu_ui::theme::{ActiveTheme, ControlSize, IconSize, TextSize, corner_radius};
-use stwdiu_ui::markdown::{MarkdownBlock, MarkdownReader, MarkdownRenderer, markdown_tree, mdast};
+use contwr::theme::{ActiveTheme, ControlSize, IconSize, TextSize, corner_radius};
+use contwr::markdown::{MarkdownBlock, MarkdownReader, MarkdownRenderer, markdown_tree, mdast};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, IntoElement, KeyDownEvent,
     MouseButton, NavigationDirection, ParentElement, Render, SharedString, Styled,
@@ -137,11 +137,11 @@ impl Render for Workspace {
             return div()
                 .size_full()
                 .key_context("Root")
-                .on_action(|_: &stwdiu_ui::primitives::FocusNext, window, cx| {
-                    stwdiu_ui::primitives::focus_next(window, cx);
+                .on_action(|_: &contwr::primitives::FocusNext, window, cx| {
+                    contwr::primitives::focus_next(window, cx);
                 })
-                .on_action(|_: &stwdiu_ui::primitives::FocusPrev, window, cx| {
-                    stwdiu_ui::primitives::focus_prev(window, cx);
+                .on_action(|_: &contwr::primitives::FocusPrev, window, cx| {
+                    contwr::primitives::focus_prev(window, cx);
                 })
                 .child(self.mobile_view(window, cx));
         }
@@ -217,11 +217,11 @@ impl Render for Workspace {
         div()
             .size_full()
             .key_context("Root")
-            .on_action(|_: &stwdiu_ui::primitives::FocusNext, window, cx| {
-                stwdiu_ui::primitives::focus_next(window, cx);
+            .on_action(|_: &contwr::primitives::FocusNext, window, cx| {
+                contwr::primitives::focus_next(window, cx);
             })
-            .on_action(|_: &stwdiu_ui::primitives::FocusPrev, window, cx| {
-                stwdiu_ui::primitives::focus_prev(window, cx);
+            .on_action(|_: &contwr::primitives::FocusPrev, window, cx| {
+                contwr::primitives::focus_prev(window, cx);
             })
             .child(
                 column()

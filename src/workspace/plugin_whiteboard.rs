@@ -1,10 +1,10 @@
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::overlays::Tooltip;
+use contwr::theme::corner_radius;
+use contwr::overlays::Tooltip;
 use std::{collections::HashSet, rc::Rc};
 
-use stwdiu_ui::controls::{InputEvent, TextInput};
-use stwdiu_ui::icons::{Icon, IconName};
-use stwdiu_ui::theme::{ActiveTheme, Elevation, HUE_NAMES, IconSize, Palette};
+use contwr::controls::{InputEvent, TextInput};
+use contwr::icons::{Icon, IconName};
+use contwr::theme::{ActiveTheme, Elevation, HUE_NAMES, IconSize, Palette};
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, ElementId, Entity, FocusHandle, Hsla,
     IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,

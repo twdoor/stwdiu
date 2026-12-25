@@ -47,9 +47,9 @@ fn main() {
     }
 
     gpui_platform::application()
-        .with_assets(stwdiu_ui::Assets)
+        .with_assets(contwr::Assets)
         .run(move |cx: &mut App| {
-            if let Err(error) = stwdiu_ui::init(cx) {
+            if let Err(error) = contwr::init(cx) {
                 eprintln!("Start Stwdiu: {error:#}");
                 cx.quit();
                 return;

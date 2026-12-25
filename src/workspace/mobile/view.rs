@@ -1,14 +1,14 @@
-use stwdiu_ui::surfaces::page_radius;
-use stwdiu_ui::controls::IconButton;
-use stwdiu_ui::controls::Field;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::surfaces::pane_surface;
-use stwdiu_ui::layout::panel_message;
-use stwdiu_ui::surfaces::paper;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::controls::{Button, ButtonVariant};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::surfaces::page_radius;
+use contwr::controls::IconButton;
+use contwr::controls::Field;
+use contwr::layout::column;
+use contwr::surfaces::pane_surface;
+use contwr::layout::panel_message;
+use contwr::surfaces::paper;
+use contwr::layout::row;
+use contwr::controls::{Button, ButtonVariant};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{App, Context, Div, KeyDownEvent, Window, div, prelude::*, px};
 
 use super::{Destination, Form, Location, Workspace};
@@ -851,7 +851,7 @@ impl Workspace {
                     let panel = panels[0];
                     let id = panel.full_id.clone();
                     let selector = format!("mobile-panel/{id}");
-                    let glyph = stwdiu_ui::icons::resolve_icon(
+                    let glyph = contwr::icons::resolve_icon(
                         panel.icon.as_deref(),
                         IconName::Puzzle,
                     );
@@ -884,7 +884,7 @@ impl Workspace {
                         .children(panels.into_iter().map(|panel| {
                             let id = panel.full_id.clone();
                             let selector = format!("mobile-panel/{id}");
-                            let glyph = stwdiu_ui::icons::resolve_icon(
+                            let glyph = contwr::icons::resolve_icon(
                                 panel.icon.as_deref(),
                                 IconName::Puzzle,
                             );

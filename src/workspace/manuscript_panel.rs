@@ -1,5 +1,5 @@
-use stwdiu_ui::surfaces::{Cutout, PanelOrigin, Reveal, content_opacity, page_radius};
-use stwdiu_ui::layout::column;
+use contwr::surfaces::{Cutout, PanelOrigin, Reveal, content_opacity, page_radius};
+use contwr::layout::column;
 use std::{path::Path, time::Duration};
 
 use gpui::{

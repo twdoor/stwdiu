@@ -1,11 +1,11 @@
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
 use std::path::Path;
 
-use stwdiu_ui::controls::Button;
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::Button;
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{ClickEvent, Context, Div, Role, div, prelude::*, px};
 
 use super::{
@@ -144,7 +144,7 @@ impl Workspace {
                             .bg(colors.surface),
                     )
             });
-        let radius = stwdiu_ui::theme::corner_radius(cx);
+        let radius = contwr::theme::corner_radius(cx);
         let content = column()
             .id("mobile-library")
             .flex_1()
@@ -211,7 +211,7 @@ impl Workspace {
             .w(px(BOOK_WIDTH))
             .h(px(BOOK_HEIGHT))
             .flex_shrink_0()
-            .rounded(stwdiu_ui::theme::corner_radius(cx))
+            .rounded(contwr::theme::corner_radius(cx))
             .child(cover.face(0., cx))
             .children(self.touch_book_hold(path, scroll))
             .on_click(cx.listener(move |view, _, window, cx| {
@@ -414,7 +414,7 @@ impl Workspace {
                             .role(Role::Button)
                             .h(px(54.))
                             .flex_shrink_0()
-                            .rounded(stwdiu_ui::theme::corner_radius(cx))
+                            .rounded(contwr::theme::corner_radius(cx))
                             .bg(if selected {
                                 colors.accent.opacity(0.16)
                             } else {
@@ -441,7 +441,7 @@ impl Workspace {
                             ))
                             .child(div().flex_1().truncate().child(item.name.clone()))
                             .child(
-                                stwdiu_ui::controls::IconButton::new(
+                                contwr::controls::IconButton::new(
                                     ("file-actions", index),
                                     IconName::Ellipsis,
                                 )

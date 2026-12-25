@@ -7,10 +7,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use stwdiu_ui::controls::TextInput;
-use stwdiu_ui::icons::{Icon, IconName};
-use stwdiu_ui::primitives::hold;
-use stwdiu_ui::theme::{ActiveTheme, IconSize};
+use contwr::controls::TextInput;
+use contwr::icons::{Icon, IconName};
+use contwr::primitives::hold;
+use contwr::theme::{ActiveTheme, IconSize};
 use gpui::{
     AbsoluteLength, AnyElement, App, Asset, ClipboardEntry, Context as ViewContext, ElementId,
     Entity, Image, ImageAssetLoader, ImageFormat, InteractiveElement, IntoElement, ParentElement,

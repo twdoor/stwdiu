@@ -1,11 +1,11 @@
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
 use std::ops::Range;
 
-use stwdiu_ui::controls::{Copy, Cut, Paste};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::ActiveTheme;
+use contwr::controls::{Copy, Cut, Paste};
+use contwr::icons::IconName;
+use contwr::theme::ActiveTheme;
 use gpui::{App, Context, Div, Keystroke, MouseButton, Role, Window, prelude::*, px};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -93,7 +93,7 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .h(px(if compact { 34. } else { 36. }))
-                        .rounded(stwdiu_ui::theme::corner_radius(cx))
+                        .rounded(contwr::theme::corner_radius(cx))
                         .justify_center()
                         .text_color(color)
                         .text_size(px(13.))
@@ -185,7 +185,7 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .px_2p5()
                 .py_1()
-                .rounded(stwdiu_ui::theme::corner_radius(cx))
+                .rounded(contwr::theme::corner_radius(cx))
                 .bg(if accent {
                     colors.accent.opacity(0.16)
                 } else {

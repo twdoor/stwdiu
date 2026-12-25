@@ -1,15 +1,15 @@
 use anyhow::{Result, bail, ensure};
 use mlua::{Lua, Table, Value};
 use serde::{Deserialize, Serialize};
-use stwdiu_ui::canvas::{Topic as CanvasTopic, Viewport as CanvasViewport};
-use stwdiu_ui::declarative::ViewNode;
-use stwdiu_ui::lua::{
+use contwr::canvas::{Topic as CanvasTopic, Viewport as CanvasViewport};
+use contwr::declarative::ViewNode;
+use contwr::lua::{
     ParseLimits, attach_builder, bump_count, make_node_table, merge_opts, opt_bool, opt_coord,
     opt_extent, opt_f32, opt_height, opt_string, opt_tone, parse_view_node_with,
     register_ui_module as register_base_ui_module,
 };
 
-pub(crate) use stwdiu_ui::theme::Tone as UiTone;
+pub(crate) use contwr::theme::Tone as UiTone;
 
 const MAX_WHITEBOARD_SHAPE_POINTS: usize = 2_000;
 const MAX_WHITEBOARD_TOTAL_POINTS: usize = 20_000;
@@ -131,7 +131,7 @@ impl MindMapViewportSpec {
     }
 }
 
-/// Stwdiu domain-specific plugin UI nodes plugged into `stwdiu_ui::declarative::ViewNode`.
+/// Stwdiu domain-specific plugin UI nodes plugged into `contwr::declarative::ViewNode`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum StwdiuNode {
     Link {
@@ -192,7 +192,7 @@ impl UiNodeExt for UiNode {
     }
 }
 
-pub(crate) fn parse_stwdiu_ui_node(value: Value) -> Result<UiNode> {
+pub(crate) fn parse_contwr_node(value: Value) -> Result<UiNode> {
     let limits = ParseLimits::default();
     let mut custom = |kind: &str, table: &Table, _depth: usize, count: &mut usize| -> Result<StwdiuNode> {
         parse_stwdiu_node(kind, table, count, limits)
@@ -418,7 +418,7 @@ fn parse_mindmap_topic(
     })
 }
 
-/// Registers `stwdiu-ui`'s standard Lua/Luau builders plus Stwdiu's domain builders (`link`,
+/// Registers `contwr`'s standard Lua/Luau builders plus Stwdiu's domain builders (`link`,
 /// `markdown`, `kanban`, `whiteboard`, `mindmap`).
 pub(crate) fn register_ui_module(lua: &Lua) -> mlua::Result<Table> {
     let ui = register_base_ui_module(lua)?;
@@ -495,7 +495,7 @@ mod tests {
         let ui = register_ui_module(&lua)?;
         lua.globals().set("ui", ui)?;
         let val: Value = lua.load(script).eval()?;
-        parse_stwdiu_ui_node(val)
+        parse_contwr_node(val)
     }
 
     #[test]

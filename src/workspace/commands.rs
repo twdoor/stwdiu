@@ -1,19 +1,19 @@
-use stwdiu_ui::surfaces::page_radius;
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::controls::IconButton;
-use stwdiu_ui::overlays::Tooltip;
+use contwr::surfaces::page_radius;
+use contwr::theme::corner_radius;
+use contwr::controls::IconButton;
+use contwr::overlays::Tooltip;
 use crate::workspace::file_query;
-use stwdiu_ui::search::match_rank;
-use stwdiu_ui::controls::Field;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::surfaces::toolbar_panel;
+use contwr::search::match_rank;
+use contwr::controls::Field;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
+use contwr::surfaces::toolbar_panel;
 use std::path::PathBuf;
 
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::primitives::FocusScope;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::icons::IconName;
+use contwr::primitives::FocusScope;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     ClickEvent, Context, Div, Keystroke, ParentElement, Role, SharedString, Styled, Window, div,
     prelude::*, px,
@@ -115,14 +115,14 @@ impl Workspace {
                         .templates
                         .find_local(id)
                         .and_then(|(_, t)| t.icon.as_deref())
-                        .map(|icon| stwdiu_ui::icons::resolve_icon(Some(icon), action.icon()))
+                        .map(|icon| contwr::icons::resolve_icon(Some(icon), action.icon()))
                         .unwrap_or_else(|| action.icon());
                     (format!("command-template/{id}"), glyph)
                 }
                 Action::PluginCommand(id) => {
                     if let Some((_, cmd)) = self.plugins.command(id) {
                         details.insert(0, &cmd.plugin_name);
-                        let glyph = stwdiu_ui::icons::resolve_icon(cmd.icon.as_deref(), action.icon());
+                        let glyph = contwr::icons::resolve_icon(cmd.icon.as_deref(), action.icon());
                         (format!("command-plugin/{id}"), glyph)
                     } else {
                         (format!("command-plugin/{id}"), action.icon())
@@ -131,7 +131,7 @@ impl Workspace {
                 Action::PluginView(id) => {
                     if let Some((_, view)) = self.plugins.view(id) {
                         details.insert(0, &view.plugin_name);
-                        let glyph = stwdiu_ui::icons::resolve_icon(view.icon.as_deref(), action.icon());
+                        let glyph = contwr::icons::resolve_icon(view.icon.as_deref(), action.icon());
                         (format!("command-plugin-view/{id}"), glyph)
                     } else {
                         (format!("command-plugin-view/{id}"), action.icon())
@@ -614,9 +614,9 @@ impl Workspace {
                 {
                     self.focus_pane(slot, window, cx);
                     if redo {
-                        window.dispatch_action(Box::new(stwdiu_ui::controls::Redo), cx);
+                        window.dispatch_action(Box::new(contwr::controls::Redo), cx);
                     } else {
-                        window.dispatch_action(Box::new(stwdiu_ui::controls::Undo), cx);
+                        window.dispatch_action(Box::new(contwr::controls::Undo), cx);
                     }
                 }
             }

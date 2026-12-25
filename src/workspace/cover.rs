@@ -1,22 +1,22 @@
-use stwdiu_ui::layout::column;
+use contwr::layout::column;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
 };
 
-use stwdiu_ui::theme::ActiveTheme;
+use contwr::theme::ActiveTheme;
 use gpui::{
     App, Bounds, BoxShadow, Div, FontWeight, Hsla, IntoElement, ObjectFit, PathBuilder, RenderOnce,
     Window, black, canvas, div, fill, img, linear_color_stop, linear_gradient, point, prelude::*,
     px, rgb, size, white,
 };
 
-use stwdiu_ui::surfaces::{Reveal, page_radius};
+use contwr::surfaces::{Reveal, page_radius};
 use super::{
     markdown_images::load_local_picture,
     view::display_name,
 };
-use stwdiu_ui::theme::corner_radius;
+use contwr::theme::corner_radius;
 
 pub(super) const BOOK_WIDTH: f32 = 148.;
 pub(super) const BOOK_HEIGHT: f32 = 200.;

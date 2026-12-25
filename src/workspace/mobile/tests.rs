@@ -35,7 +35,7 @@ fn open_local_draft(
 #[gpui::test]
 fn mobile_draft_saves_on_idle_and_pause_and_restores_the_caret(cx: &mut TestAppContext) {
     let files = tempfile::tempdir().unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let open = |cx: &mut TestAppContext| {
         cx.open_window(size(px(360.), px(640.)), |window, cx| {
             Workspace::mobile(
@@ -95,7 +95,7 @@ fn mobile_never_replaces_an_unreadable_draft(cx: &mut TestAppContext) {
         path: PathBuf::from("Texts/Draft.md"),
     };
     library.save(&files.path().join("config")).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(320.), px(540.)), |window, cx| {
         Workspace::mobile(
             files.path().to_owned(),
@@ -354,7 +354,7 @@ fn shared_vault_browses_saves_and_reopens_a_nested_document(cx: &mut TestAppCont
         (".twome/private.md".into(), "skip".into()),
         ("picture.png".into(), "skip".into()),
     ]);
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let open = |cx: &mut TestAppContext| {
         cx.open_window(size(px(360.), px(640.)), |window, cx| {
             Workspace::mobile(files.path().to_owned(), provider.clone(), window, cx)
@@ -530,7 +530,7 @@ fn new_file_finishes_queued_saves_before_leaving_and_forget_keeps_the_original(
         path: "Texts".into(),
     };
     library.save(&files.path().join("config")).unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let handle = cx.open_window(size(px(360.), px(640.)), |window, cx| {
         Workspace::mobile(files.path().to_owned(), provider.clone(), window, cx)
     });
@@ -633,7 +633,7 @@ fn tap(app: &mut VisualTestContext, selector: &'static str) {
 
 #[gpui::test]
 fn a_swipe_over_live_text_scrolls_the_page_with_and_without_focus(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), ONE);
     provider.docs.lock().unwrap().insert(
@@ -672,7 +672,7 @@ fn a_swipe_over_live_text_scrolls_the_page_with_and_without_focus(cx: &mut TestA
 
 #[gpui::test]
 fn tapping_chapters_edits_in_place_and_only_saves_the_active_draft(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let manuscript = provider.read("", Path::new(BOOK)).unwrap();
@@ -703,7 +703,7 @@ fn tapping_chapters_edits_in_place_and_only_saves_the_active_draft(cx: &mut Test
 
 #[gpui::test]
 fn manuscript_search_and_outline_actions_use_the_shared_controls(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let handle = open_story(cx, files.path(), &provider);
@@ -768,7 +768,7 @@ fn manuscript_search_and_outline_actions_use_the_shared_controls(cx: &mut TestAp
 
 #[gpui::test]
 fn linked_and_standalone_lists_can_attach_an_existing_chapter(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let book = provider.read("", Path::new(BOOK)).unwrap();
@@ -811,7 +811,7 @@ fn linked_and_standalone_lists_can_attach_an_existing_chapter(cx: &mut TestAppCo
 
 #[gpui::test]
 fn chapters_wait_for_writes_and_restore_the_manuscript_after_restart(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let handle = open_story(cx, files.path(), &provider);
@@ -871,7 +871,7 @@ fn chapters_wait_for_writes_and_restore_the_manuscript_after_restart(cx: &mut Te
 
 #[gpui::test]
 fn outline_edits_preserve_links_and_conflicts_block_navigation(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), PLAN);
     let handle = open_story(cx, files.path(), &provider);
@@ -928,7 +928,7 @@ fn outline_edits_preserve_links_and_conflicts_block_navigation(cx: &mut TestAppC
 fn restored_wiki_references_load_in_background_and_body_edits_preserve_metadata(
     cx: &mut TestAppContext,
 ) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), TWO);
     let handle = open_story(cx, files.path(), &provider);
@@ -1074,7 +1074,7 @@ fn long_press_formats_a_word_and_clipboard_actions_respect_the_hidden_title(
     use crate::actions::Action;
     use gpui::{AppContext, InputEvent as _, TouchEvent, TouchId, TouchPhase};
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let (handle, _) = open_local_draft(cx, files.path());
     cx.simulate_input(handle.into(), "The quiet shore");
@@ -1146,7 +1146,7 @@ fn long_press_formats_a_word_and_clipboard_actions_respect_the_hidden_title(
 
 #[gpui::test]
 fn link_search_keeps_the_selected_label_and_returns_to_the_editor(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), TWO);
     let handle = open_story(cx, files.path(), &provider);
@@ -1191,7 +1191,7 @@ fn link_search_keeps_the_selected_label_and_returns_to_the_editor(cx: &mut TestA
 
 #[gpui::test]
 fn editor_keys_continue_a_list_and_only_delete_the_selection(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let (handle, _) = open_local_draft(cx, files.path());
     cx.simulate_input(handle.into(), "- First");
@@ -1230,7 +1230,7 @@ fn story_home(files: &Path) -> Arc<FakeProvider> {
 
 #[gpui::test]
 fn vault_home_uses_desktop_collections_history_and_command_panel(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let handle = open_story(cx, files.path(), &provider);
@@ -1321,7 +1321,7 @@ fn vault_home_uses_desktop_collections_history_and_command_panel(cx: &mut TestAp
 
 #[gpui::test]
 fn mobile_commands_prioritize_selected_text_and_open_provider_files(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let handle = open_story(cx, files.path(), &provider);
@@ -1373,7 +1373,7 @@ fn mobile_commands_prioritize_selected_text_and_open_provider_files(cx: &mut Tes
 
 #[gpui::test]
 fn continue_writing_resumes_the_chapter_and_its_cursor(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let handle = open_story(cx, files.path(), &provider);
@@ -1440,7 +1440,7 @@ fn continue_writing_resumes_the_chapter_and_its_cursor(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn revoked_grants_leave_the_library_available_for_reopening(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     provider.denied.store(true, Ordering::Relaxed);
@@ -1472,7 +1472,7 @@ fn revoked_grants_leave_the_library_available_for_reopening(cx: &mut TestAppCont
 #[gpui::test]
 fn new_wiki_entries_use_the_chosen_folder_and_shared_template(cx: &mut TestAppContext) {
     use crate::actions::Action;
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let path = Path::new("Wikis/Islands");
@@ -1535,7 +1535,7 @@ fn submit_field(
 
 #[gpui::test]
 fn linked_creation_and_split_keep_the_book_and_outline_in_sync(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let handle = open_story(cx, files.path(), &provider);
@@ -1624,7 +1624,7 @@ fn linked_creation_and_split_keep_the_book_and_outline_in_sync(cx: &mut TestAppC
 
 #[gpui::test]
 fn new_draft_from_outline_and_move_rewrite_the_linked_files(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), PLAN);
     let handle = open_story(cx, files.path(), &provider);
@@ -1664,7 +1664,7 @@ fn new_draft_from_outline_and_move_rewrite_the_linked_files(cx: &mut TestAppCont
 
 #[gpui::test]
 fn duplicate_makes_independent_chapters_and_preserves_originals(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let handle = open_story(cx, files.path(), &provider);
@@ -1691,7 +1691,7 @@ fn duplicate_makes_independent_chapters_and_preserves_originals(cx: &mut TestApp
 
 #[gpui::test]
 fn failed_linked_writes_roll_back_new_chapters_and_earlier_writes(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let handle = open_story(cx, files.path(), &provider);
@@ -1725,7 +1725,7 @@ fn failed_linked_writes_roll_back_new_chapters_and_earlier_writes(cx: &mut TestA
 #[gpui::test]
 fn settings_shelves_and_project_navigation_use_shared_components(cx: &mut TestAppContext) {
     use crate::actions::Action;
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let handle = open_story(cx, files.path(), &provider);
@@ -1773,7 +1773,7 @@ fn settings_shelves_and_project_navigation_use_shared_components(cx: &mut TestAp
 #[gpui::test]
 fn phone_split_waits_for_edits_and_restores_each_history(cx: &mut TestAppContext) {
     use crate::actions::Action;
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let handle = open_story(cx, files.path(), &provider);
@@ -1833,7 +1833,7 @@ fn phone_split_waits_for_edits_and_restores_each_history(cx: &mut TestAppContext
 #[gpui::test]
 fn wiki_cover_is_written_into_the_provider_before_markdown_references_it(cx: &mut TestAppContext) {
     use std::io::Cursor;
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), PERSON);
     let mut png = Cursor::new(Vec::new());
@@ -1891,7 +1891,7 @@ fn wiki_cover_is_written_into_the_provider_before_markdown_references_it(cx: &mu
 
 #[gpui::test]
 fn rendered_wiki_edits_save_tasks_and_image_changes_with_metadata(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), PERSON);
     provider.docs.lock().unwrap().insert(
@@ -1921,7 +1921,7 @@ fn rendered_wiki_edits_save_tasks_and_image_changes_with_metadata(cx: &mut TestA
 
 #[gpui::test]
 fn wiki_category_fields_survive_reopening_and_seed_new_entries(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), PERSON);
     let folder = Path::new("Wiki/People");
@@ -1959,7 +1959,7 @@ fn wiki_category_fields_survive_reopening_and_seed_new_entries(cx: &mut TestAppC
 
 #[gpui::test]
 fn trash_keeps_hidden_contents_and_blocks_unsaved_drafts(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), ONE);
     let handle = open_story(cx, files.path(), &provider);
@@ -2014,7 +2014,7 @@ fn trash_keeps_hidden_contents_and_blocks_unsaved_drafts(cx: &mut TestAppContext
 fn shared_device_records_merge_goals_and_recent_files_without_writing_peers(
     cx: &mut TestAppContext,
 ) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
     let provider = story(first.path(), BOOK);
@@ -2052,7 +2052,7 @@ fn shared_device_records_merge_goals_and_recent_files_without_writing_peers(
 
 #[gpui::test]
 fn empty_chapter_backspace_is_undoable_and_keeps_the_file(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let handle = open_story(cx, files.path(), &provider);
@@ -2094,7 +2094,7 @@ fn empty_chapter_backspace_is_undoable_and_keeps_the_file(cx: &mut TestAppContex
 
 #[gpui::test]
 fn tablet_shows_both_documents_and_switches_writer_after_saving(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let handle = cx.open_window(size(px(1080.), px(720.)), |window, cx| {
@@ -2135,7 +2135,7 @@ fn tablet_shows_both_documents_and_switches_writer_after_saving(cx: &mut TestApp
 fn template_import_validates_before_replacing_and_creates_a_bound_document(
     cx: &mut TestAppContext,
 ) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let handle = open_story(cx, files.path(), &provider);
@@ -2193,7 +2193,7 @@ fn template_import_validates_before_replacing_and_creates_a_bound_document(
 
 #[gpui::test]
 fn restored_text_completes_links_without_dismissing_the_keyboard(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), ONE);
     let handle = open_story(cx, files.path(), &provider);
@@ -2231,7 +2231,7 @@ fn restored_text_completes_links_without_dismissing_the_keyboard(cx: &mut TestAp
 fn restored_compiled_manuscript_converts_to_links_and_keeps_numbered_copies(
     cx: &mut TestAppContext,
 ) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let path = Path::new("Collected/Collected.md");
     let provider = story(files.path(), path.to_str().unwrap());
@@ -2286,7 +2286,7 @@ fn restored_compiled_manuscript_converts_to_links_and_keeps_numbered_copies(
 
 #[gpui::test]
 fn undo_split_restores_the_selected_prose_and_selection(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let handle = open_story(cx, files.path(), &provider);
@@ -2332,7 +2332,7 @@ fn undo_split_restores_the_selected_prose_and_selection(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn manually_linking_a_section_also_adds_the_chapter_to_the_manuscript(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), PLAN);
     let third = PathBuf::from("Texts/Third.md");
@@ -2363,7 +2363,7 @@ fn manually_linking_a_section_also_adds_the_chapter_to_the_manuscript(cx: &mut T
 
 #[gpui::test]
 fn planned_chapter_starts_in_place_and_undo_restores_the_original_plan(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), BOOK);
     let plan = "# Plan\n\n- Horizon\n- Landfall [[First]]\n- Night [[Second]]\n";
@@ -2403,7 +2403,7 @@ fn planned_chapter_starts_in_place_and_undo_restores_the_original_plan(cx: &mut 
 
 #[gpui::test]
 fn reopening_a_saved_index_reads_only_new_or_changed_documents(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let category = "Wiki/People/.twome-category.toml";
@@ -2486,7 +2486,7 @@ fn reopening_a_saved_index_reads_only_new_or_changed_documents(cx: &mut TestAppC
 fn saved_index_respects_grants_and_recovers_from_failed_scans_and_corruption(
     cx: &mut TestAppContext,
 ) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let handle = open_story(cx, files.path(), &provider);
@@ -2611,7 +2611,7 @@ fn index_tracks_confirmed_writes_without_publishing_pending_edits() {
 
 #[gpui::test]
 fn background_check_keeps_open_panes_and_the_active_chapter_intact(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), PLAN);
     let handle = open_story(cx, files.path(), &provider);
@@ -2676,7 +2676,7 @@ fn background_check_keeps_open_panes_and_the_active_chapter_intact(cx: &mut Test
 fn revoked_grant_keeps_an_interrupted_draft_recoverable_without_exposing_the_index(
     cx: &mut TestAppContext,
 ) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let handle = open_story(cx, files.path(), &provider);
@@ -2717,7 +2717,7 @@ fn revoked_grant_keeps_an_interrupted_draft_recoverable_without_exposing_the_ind
 #[gpui::test]
 fn on_device_vault_supports_full_overview_files_manuscripts_and_wikis(cx: &mut TestAppContext) {
     use crate::actions::Action;
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let handle = cx.open_window(size(px(360.), px(640.)), |window, cx| {
         Workspace::mobile(
@@ -2865,7 +2865,7 @@ fn system_bars_sync_with_theme_and_pending_pick_recovers_after_restart(cx: &mut 
         }
     }
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = Arc::new(ChromeProvider::default());
     *provider.pending.lock().unwrap() = Some(("tree:recovered".into(), "Recovered".into()));
@@ -2957,7 +2957,7 @@ fn text_point(
 
 #[gpui::test]
 fn holding_a_wiki_reference_previews_until_tapped_or_dismissed(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), ONE);
     provider.docs.lock().unwrap().insert(
@@ -3029,7 +3029,7 @@ fn holding_a_wiki_reference_previews_until_tapped_or_dismissed(cx: &mut TestAppC
 
 #[gpui::test]
 fn holding_a_wiki_link_in_outline_source_shows_the_preview(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), PLAN);
     provider.docs.lock().unwrap().insert(
@@ -3061,7 +3061,7 @@ fn holding_a_wiki_link_in_outline_source_shows_the_preview(cx: &mut TestAppConte
 
 #[gpui::test]
 fn holding_regular_links_opens_them_but_code_still_selects(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story(files.path(), ONE);
     provider.docs.lock().unwrap().insert(
@@ -3125,7 +3125,7 @@ fn drag_touch(
 
 #[gpui::test]
 fn mobile_long_press_book_opens_library_menu_and_moves_to_shelf(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = Arc::new(FakeProvider::default());
     provider
@@ -3197,7 +3197,7 @@ fn mobile_long_press_book_opens_library_menu_and_moves_to_shelf(cx: &mut TestApp
 
 #[gpui::test]
 fn mobile_touch_drag_reorders_outline_sections_and_manuscript_chapters(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = Arc::new(FakeProvider::default());
     {
@@ -3313,7 +3313,7 @@ fn mobile_touch_drag_reorders_outline_sections_and_manuscript_chapters(cx: &mut 
 
 #[gpui::test]
 fn mobile_bars_auto_hide_on_scroll_and_typing_and_reveal_on_tap(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = Arc::new(FakeProvider::default());
     let long_chapter = (0..60)
@@ -3404,7 +3404,7 @@ fn mobile_bars_auto_hide_on_scroll_and_typing_and_reveal_on_tap(cx: &mut TestApp
 #[gpui::test]
 fn external_keyboard_gates_shortcuts_ui_and_dispatch(cx: &mut TestAppContext) {
     use crate::actions::Action;
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let handle = open_story(cx, files.path(), &provider);
@@ -3483,7 +3483,7 @@ fn mobile_parity_vault_search_find_replace_export_spellcheck_and_soft_keyboard_t
     cx: &mut TestAppContext,
 ) {
     use crate::actions::Action;
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
 
     // Install a minimal English dictionary in the mobile config directory.
@@ -3669,7 +3669,7 @@ fn mobile_parity_vault_search_find_replace_export_spellcheck_and_soft_keyboard_t
 #[gpui::test]
 fn mobile_update_requires_permission_and_matching_checksum(cx: &mut TestAppContext) {
     let files = tempfile::tempdir().unwrap();
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let provider = Arc::new(FakeProvider::default());
     provider.update_available.store(true, Ordering::Relaxed);
     let handle = cx.open_window(size(px(360.), px(640.)), |window, cx| {
@@ -3694,7 +3694,7 @@ fn mobile_update_requires_permission_and_matching_checksum(cx: &mut TestAppConte
 
 #[gpui::test]
 fn responsive_mobile_settings_reflow_and_scroll_after_rotation(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     provider.hardware_keyboard.store(true, Ordering::Relaxed);
@@ -3756,7 +3756,7 @@ fn responsive_mobile_settings_reflow_and_scroll_after_rotation(cx: &mut TestAppC
 
 #[gpui::test]
 fn mobile_plugin_browser_scrolls_and_searches_a_large_catalog(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let handle = open_story(cx, files.path(), &provider);
@@ -3817,7 +3817,7 @@ fn mobile_official_plugin_registry_toggles_fetches_installs_updates_and_uninstal
         sha256_hex,
     };
 
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
 
@@ -4037,7 +4037,7 @@ end
 
 #[gpui::test]
 fn kanban_template_uses_mobile_provider_autosave(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     crate::plugins::test_fixtures::install_kanban_fixture(&files.path().join("config"));
@@ -4116,7 +4116,7 @@ fn kanban_template_uses_mobile_provider_autosave(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn kanban_template_tap_completion_and_follow(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let path = "Boards/Outline.md";
     let provider = story(files.path(), path);
@@ -4171,7 +4171,7 @@ fn kanban_template_tap_completion_and_follow(cx: &mut TestAppContext) {
 #[gpui::test]
 fn whiteboard_touch_draw_move_and_edit(cx: &mut TestAppContext) {
     use gpui::{TouchPhase, point};
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     crate::plugins::test_fixtures::install_canvas_fixture(&files.path().join("config"));
@@ -4260,7 +4260,7 @@ fn whiteboard_touch_draw_move_and_edit(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn sprint_panel_opens_and_closes_on_mobile(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     crate::plugins::test_fixtures::install_writing_sprints_fixture(&files.path().join("config"));
     let (handle, _) = open_local_draft(cx, files.path());
@@ -4282,7 +4282,7 @@ fn sprint_panel_opens_and_closes_on_mobile(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn mindmap_fits_phone_and_renames_inside_topic(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     crate::plugins::test_fixtures::install_canvas_fixture(&files.path().join("config"));
@@ -4354,7 +4354,7 @@ fn mindmap_fits_phone_and_renames_inside_topic(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn smart_typography_does_not_corrupt_short_plugin_json_saves_on_mobile(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let board_path = "Boards/Empty.md";
@@ -4526,7 +4526,7 @@ fn mobile_dictionary_download_preserves_latin1_bytes_without_curl() {
 
 #[gpui::test]
 fn mobile_metadata_sync_merges_dictionary_and_plugin_effects_use_saf(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     provider
@@ -4594,7 +4594,7 @@ end
 
 #[gpui::test]
 fn mobile_standalone_plugin_view_panels_and_mindmap_toolbar_work(cx: &mut TestAppContext) {
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
     let provider = story_home(files.path());
     let pdir = files.path().join("config/plugins/multi");

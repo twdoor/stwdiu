@@ -275,7 +275,7 @@ impl Workspace {
         let Some(phone) = &self.mobile else {
             return;
         };
-        let rgba: gpui::Rgba = stwdiu_ui::theme::ActiveTheme::theme(cx).colors.bg.into();
+        let rgba: gpui::Rgba = contwr::theme::ActiveTheme::theme(cx).colors.bg.into();
         let r = (rgba.r.clamp(0., 1.) * 255.).round() as u32;
         let g = (rgba.g.clamp(0., 1.) * 255.).round() as u32;
         let b = (rgba.b.clamp(0., 1.) * 255.).round() as u32;

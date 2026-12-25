@@ -1,11 +1,11 @@
-use stwdiu_ui::surfaces::{Reveal, scroll_edges};
-use stwdiu_ui::overlays::Tooltip;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::controls::ScrollArea;
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::ActiveTheme;
+use contwr::surfaces::{Reveal, scroll_edges};
+use contwr::overlays::Tooltip;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
+use contwr::controls::ScrollArea;
+use contwr::icons::IconName;
+use contwr::theme::ActiveTheme;
 use gpui::{
     ClickEvent, Context, Div, FontWeight, MouseButton, ScrollHandle, SharedString, Window, div,
     prelude::*, px,
@@ -17,7 +17,7 @@ use super::{
     view::{display_name, icon_button, kind_icon},
 };
 use crate::vault::Vault;
-use stwdiu_ui::theme::corner_radius;
+use contwr::theme::corner_radius;
 
 #[derive(Default)]
 pub(super) struct Sidebar {
@@ -151,7 +151,7 @@ impl Workspace {
                                     .children(self.plugin_views_sidebar_group(cx)),
                             ),
                     )
-                    .child(scroll_edges(&self.sidebar.scroll, colors.bg, px(0.)).right(px(8.))),
+                    .child(scroll_edges(&self.sidebar.scroll, colors.bg).right(px(8.))),
             )
     }
 
@@ -373,7 +373,7 @@ impl Workspace {
                 view_id: view_def.id.clone(),
             };
             let selected = active == &page || active_doc_view == Some(view_def.full_id.as_str());
-            let glyph = stwdiu_ui::icons::resolve_icon(view_def.icon.as_deref(), IconName::Puzzle);
+            let glyph = contwr::icons::resolve_icon(view_def.icon.as_deref(), IconName::Puzzle);
             let selector = format!("project-plugin-view/{}", view_def.full_id);
             let full_id = view_def.full_id.clone();
             let tip = if view_def.description.is_empty() {

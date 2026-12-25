@@ -1,8 +1,8 @@
 use std::{collections::BTreeSet, ops::Range, path::Path, rc::Rc};
 
-use stwdiu_ui::controls::Highlight;
-use stwdiu_ui::theme::ActiveTheme;
-use stwdiu_ui::markdown::{MarkdownBlock, MarkdownReader, Style, alert, is_toc, markdown_tree, mdast};
+use contwr::controls::Highlight;
+use contwr::theme::ActiveTheme;
+use contwr::markdown::{MarkdownBlock, MarkdownReader, Style, alert, is_toc, markdown_tree, mdast};
 use gpui::{App, FontWeight};
 use pulldown_cmark::{Event, Options, Parser};
 
@@ -207,7 +207,7 @@ pub(super) fn blank_lines(
 }
 
 pub(super) fn source_highlights(text: &str, cx: &App) -> Vec<(Range<usize>, Style)> {
-    let mut styles: Vec<_> = stwdiu_ui::markdown::markdown_highlights(text, cx)
+    let mut styles: Vec<_> = contwr::markdown::markdown_highlights(text, cx)
         .into_iter()
         .flat_map(|(range, highlight)| {
             [
@@ -232,7 +232,7 @@ pub(super) fn source_highlights(text: &str, cx: &App) -> Vec<(Range<usize>, Styl
 }
 
 pub(super) fn raw_markdown_highlights(text: &str, cx: &App) -> Vec<(Range<usize>, Highlight)> {
-    let mut highlights = stwdiu_ui::markdown::markdown_highlights(text, cx);
+    let mut highlights = contwr::markdown::markdown_highlights(text, cx);
     let link_color = Highlight::new(cx.theme().colors.link);
     highlights.extend(
         written_links(text)

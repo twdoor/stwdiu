@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
-use stwdiu_ui::controls::TextInput;
-use stwdiu_ui::theme::ActiveTheme;
-use stwdiu_ui::markdown::{Inline, Style};
+use contwr::controls::TextInput;
+use contwr::theme::ActiveTheme;
+use contwr::markdown::{Inline, Style};
 use gpui::{
     AnyElement, App, ClickEvent, Context, DispatchPhase, Entity, HitboxBehavior, MouseButton,
     SharedString, StyledText, TouchDragEvent, TouchPhase, WeakEntity, Window, canvas, div,

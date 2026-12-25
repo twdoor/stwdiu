@@ -321,7 +321,7 @@ impl Workspace {
     // is a body to display, without taking focus from the keyboard.
     pub(in crate::workspace) fn index_mobile_links(
         &mut self,
-        input: &gpui::Entity<stwdiu_ui::controls::TextInput>,
+        input: &gpui::Entity<contwr::controls::TextInput>,
         cx: &mut Context<Self>,
     ) {
         let Some(phone) = self.mobile.as_ref() else {

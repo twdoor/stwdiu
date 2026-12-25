@@ -23,9 +23,9 @@ fn android_main(app: AndroidApp) {
         return;
     };
     Application::with_platform(platform.into_rc())
-        .with_assets(stwdiu_ui::Assets)
+        .with_assets(contwr::Assets)
         .run(move |cx| {
-            if let Err(error) = stwdiu_ui::init(cx) {
+            if let Err(error) = contwr::init(cx) {
                 log::error!("Start Stwdiu: {error:#}");
                 cx.quit();
                 return;

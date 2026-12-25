@@ -1,11 +1,11 @@
-use stwdiu_ui::layout::row;
+use contwr::layout::row;
 use std::rc::Rc;
 
-use stwdiu_ui::canvas::{Frame, InfiniteCanvas, Topic, Viewport, at, finish};
-use stwdiu_ui::controls::{InputEvent, TextInput};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::primitives::{FocusNext, tab_stop};
-use stwdiu_ui::theme::ActiveTheme;
+use contwr::canvas::{Frame, InfiniteCanvas, Topic, Viewport, at, finish};
+use contwr::controls::{InputEvent, TextInput};
+use contwr::icons::IconName;
+use contwr::primitives::{FocusNext, tab_stop};
+use contwr::theme::ActiveTheme;
 use gpui::{
     App, Context, Entity, FocusHandle, FontWeight, MouseButton, PathBuilder, Pixels, Role,
     SharedString, Size, Subscription, Window, canvas, div, prelude::*, px,
@@ -17,7 +17,7 @@ use super::{
     plugin_links::{LinkMode, PluginLinks},
 };
 use crate::plugins::ui::StwdiuNode;
-use stwdiu_ui::theme::corner_radius;
+use contwr::theme::corner_radius;
 
 struct Node {
     key: SharedString,
@@ -433,7 +433,7 @@ impl RenderOnce for MindMapView {
                             }
                         })
                 })
-                .child(stwdiu_ui::layout::icon(glyph, fg))
+                .child(contwr::layout::icon(glyph, fg))
         };
         let toolbar = (!editing_now && (can_add || can_edit || can_delete || can_fit)).then(|| {
             let add_child_map = toolbar_map.clone();

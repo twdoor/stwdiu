@@ -1,17 +1,17 @@
-use stwdiu_ui::icons::resolve_icon;
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::controls::IconButton;
-use stwdiu_ui::controls::Field;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::panel_message;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::icons::resolve_icon;
+use contwr::theme::corner_radius;
+use contwr::controls::IconButton;
+use contwr::controls::Field;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::panel_message;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use std::collections::BTreeMap;
 
-use stwdiu_ui::controls::{Button, ButtonVariant, InputEvent, Scrollbar, Switch, TextInput};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{Button, ButtonVariant, InputEvent, Scrollbar, Switch, TextInput};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     Axis, ClickEvent, Context, Div, Entity, FontWeight, ListAlignment, ListOffset, ListState, Role,
     Subscription, Window, div, list, prelude::*, px,
@@ -1254,7 +1254,7 @@ pub(super) fn sample_catalog() -> catalog::PluginCatalog {
 #[gpui::test]
 fn plugin_browser_merges_and_filters_one_hundred_plugins(cx: &mut gpui::TestAppContext) {
     use gpui::{VisualTestContext, size};
-    cx.update(stwdiu_ui::init_for_tests);
+    cx.update(contwr::init_for_tests);
     let config = tempfile::tempdir().unwrap();
     let vault = tempfile::tempdir().unwrap();
     for (root, id) in [

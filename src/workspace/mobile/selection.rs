@@ -1,6 +1,6 @@
 use std::{ops::Range, time::Duration};
 
-use stwdiu_ui::theme::ActiveTheme;
+use contwr::theme::ActiveTheme;
 use gpui::{
     Bounds, Context, Corners, DispatchPhase, LongPressEvent, Pixels, Point, Task, TouchDragEvent,
     TouchPhase, canvas, fill, point, prelude::*, px, size,

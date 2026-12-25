@@ -1,23 +1,23 @@
-use stwdiu_ui::surfaces::page_radius;
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::controls::IconButton;
-use stwdiu_ui::controls::Field;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::panel_message;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
-use stwdiu_ui::surfaces::toolbar_panel;
+use contwr::surfaces::page_radius;
+use contwr::theme::corner_radius;
+use contwr::controls::IconButton;
+use contwr::controls::Field;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::panel_message;
+use contwr::layout::row;
+use contwr::layout::small_label;
+use contwr::surfaces::toolbar_panel;
 use std::{
     collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
 };
 
-use stwdiu_ui::controls::{Button, ButtonVariant, InputEvent, TextInput};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::primitives::FocusScope;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{Button, ButtonVariant, InputEvent, TextInput};
+use contwr::icons::IconName;
+use contwr::primitives::FocusScope;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Keystroke, MouseButton,
     ParentElement, Role, ScrollHandle, SharedString, Styled, Subscription, Window, div,

@@ -1,8 +1,8 @@
 use std::{ops::Range, rc::Rc, sync::Arc};
 
-use stwdiu_ui::controls::Checkbox;
-use stwdiu_ui::theme::{ActiveTheme, Palette, TextSize};
-use stwdiu_ui::markdown::{Inline, Latex, MarkdownBlock, MarkdownRenderer, Style};
+use contwr::controls::Checkbox;
+use contwr::theme::{ActiveTheme, Palette, TextSize};
+use contwr::markdown::{Inline, Latex, MarkdownBlock, MarkdownRenderer, Style};
 use gpui::prelude::*;
 use gpui::{
     AbsoluteLength, AnyElement, App, Bounds, ElementId, FontStyle, FontWeight, HighlightStyle,
@@ -405,8 +405,8 @@ fn scale_inline_math(inline: &mut Inline, scale: f32) {
 #[test]
 fn scaling_inline_math_keeps_neighboring_styles_and_formula_links() {
     let source = "[$x$](https://example.com) then $y$ and **bold**";
-    let tree = stwdiu_ui::markdown::markdown_tree(source);
-    let reader = stwdiu_ui::markdown::MarkdownReader::joined(source, &tree);
+    let tree = contwr::markdown::markdown_tree(source);
+    let reader = contwr::markdown::MarkdownReader::joined(source, &tree);
     let mut blocks = Vec::new();
     reader.block(&tree.children().unwrap()[0], &mut blocks);
     let [MarkdownBlock::Paragraph(inline)] = blocks.as_mut_slice() else {

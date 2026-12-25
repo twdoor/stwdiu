@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 [target.'cfg(target_os = "android")'.dependencies]
 anyhow = "1"
 android-activity.workspace = true
-stwdiu-ui = { path = "../crates/stwdiu-ui" }
+contwr = { path = "../crates/contwr" }
 gpui-mobile = { path = "gpui-mobile", features = ["clipboard", "file_selector"] }
 jni.workspace = true
 log = "0.4"

@@ -1,15 +1,15 @@
-use stwdiu_ui::theme::corner_radius;
-use stwdiu_ui::controls::IconButton;
-use stwdiu_ui::controls::Field;
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
-use stwdiu_ui::layout::small_label;
+use contwr::theme::corner_radius;
+use contwr::controls::IconButton;
+use contwr::controls::Field;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
+use contwr::layout::small_label;
 use std::{collections::HashMap, fs, path::PathBuf, sync::Arc};
 
-use stwdiu_ui::controls::{Button, ButtonVariant, InputEvent, TextInput};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, ControlSize};
+use contwr::controls::{Button, ButtonVariant, InputEvent, TextInput};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, App, AppContext, AvailableSpace, Bounds, Context, Entity, FontStyle, FontWeight,
     Keystroke, ParentElement, Role, SharedString, Styled, Subscription, TextRun, Window, canvas,

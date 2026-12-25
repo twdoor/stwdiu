@@ -1,11 +1,11 @@
-use stwdiu_ui::layout::column;
-use stwdiu_ui::layout::icon;
-use stwdiu_ui::layout::row;
+use contwr::layout::column;
+use contwr::layout::icon;
+use contwr::layout::row;
 use std::{cell::RefCell, rc::Rc};
 
-use stwdiu_ui::controls::{InputEvent, Scrollbar, TextInput};
-use stwdiu_ui::icons::IconName;
-use stwdiu_ui::theme::{ActiveTheme, Elevation};
+use contwr::controls::{InputEvent, Scrollbar, TextInput};
+use contwr::icons::IconName;
+use contwr::theme::{ActiveTheme, Elevation};
 use gpui::{
     AnyElement, App, Axis, Bounds, Context, DispatchPhase, Div, Entity, FontWeight, LongPressEvent,
     MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString,
@@ -21,7 +21,7 @@ use super::{
 use crate::{
     plugins::ui::{KanbanCardSpec, KanbanColumnSpec, StwdiuNode, UiTone},
 };
-use stwdiu_ui::theme::corner_radius;
+use contwr::theme::corner_radius;
 
 struct Board {
     links: PluginLinks,
