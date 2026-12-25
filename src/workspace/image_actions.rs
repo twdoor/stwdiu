@@ -212,6 +212,26 @@ impl Workspace {
         .into_any_element()
     }
 
+    pub(super) fn open_vault_image_preview(
+        &mut self,
+        slot: usize,
+        alt: String,
+        file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_image_preview(
+            ImagePreview {
+                slot,
+                alt,
+                url: String::new(),
+                file: Some(file),
+            },
+            window,
+            cx,
+        );
+    }
+
     fn open_image_preview(
         &mut self,
         preview: ImagePreview,

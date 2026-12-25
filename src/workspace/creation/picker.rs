@@ -257,6 +257,7 @@ impl Workspace {
                         TemplateKey::Builtin(Kind::Wiki) => {
                             "An entry in your reference library".into()
                         }
+                        TemplateKey::Builtin(Kind::Card) => "A task card on a Kanban board".into(),
                     };
                     let glyph = contwr::icons::resolve_icon(
                         template.icon.as_deref(),

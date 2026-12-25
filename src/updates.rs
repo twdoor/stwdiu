@@ -87,10 +87,11 @@ pub fn install_android(
     provider: &dyn crate::mobile_storage::VaultProvider,
     directory: &std::path::Path,
     update: &Update,
+    mode: crate::config::AndroidInstaller,
 ) -> Result<crate::mobile_storage::ApkInstallStatus> {
     use crate::mobile_storage::ApkInstallStatus;
     ensure!(update.can_verify, "This release has no checksum");
-    if !provider.request_install_permission()? {
+    if mode == crate::config::AndroidInstaller::Session && !provider.request_install_permission()? {
         return Ok(ApkInstallStatus::PermissionRequested);
     }
     let (manifest, url) = android_download_urls(update);
@@ -100,7 +101,7 @@ pub fn install_android(
     let apk = staging.path().join(ANDROID_ASSET);
     let actual = provider.download_file(&url, &apk, 512 * 1024 * 1024)?;
     verify_sha256_hex(expected, &actual, ANDROID_ASSET)?;
-    provider.install_apk(&apk, &update.version.to_string())?;
+    provider.install_apk(&apk, &update.version.to_string(), mode)?;
     Ok(ApkInstallStatus::Prompted)
 }
 

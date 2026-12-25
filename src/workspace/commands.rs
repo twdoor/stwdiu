@@ -22,18 +22,19 @@ use gpui::{
 use crate::{
     actions::Action,
     config::keybinds::shortcut,
-    vault::Kind,
+    vault::{Kind, VaultModule},
 };
 
 use super::{
-    Form, Workspace,
+    Form, Page, Workspace,
     settings::Tab,
-    view::kind_icon,
+    view::{display_name, kind_icon},
 };
 
 #[derive(Clone)]
 enum Target {
     Document(PathBuf),
+    Page(Page),
     Action(Action),
 }
 
@@ -83,6 +84,56 @@ impl Workspace {
                     },
                 ))
             }));
+            if self.module_enabled(VaultModule::Moodboards) {
+                results.extend(vault.moodboards.iter().filter_map(|(path, (board, _))| {
+                    let display = crate::vault::portable_path(path);
+                    let title = if board.title.trim().is_empty() {
+                        path.parent().map_or_else(|| "Moodboard".into(), display_name)
+                    } else {
+                        board.title.clone()
+                    };
+                    let rank = match_rank(&title, &query)
+                        .map(|rank| (rank, 0))
+                        .into_iter()
+                        .chain(match_rank(&display, &query).map(|rank| (rank, 1)))
+                        .min()?;
+                    Some((
+                        rank,
+                        CommandRow {
+                            id: format!("command-board/{display}").into(),
+                            label: title.into(),
+                            detail: Some(display.into_owned().into()),
+                            icon: IconName::LayoutGrid,
+                            target: Target::Page(Page::Moodboard(path.clone())),
+                        },
+                    ))
+                }));
+            }
+            if self.module_enabled(VaultModule::Kanban) {
+                results.extend(vault.kanbans.iter().filter_map(|(path, (board, _))| {
+                    let display = crate::vault::portable_path(path);
+                    let title = if board.title.trim().is_empty() {
+                        path.parent().map_or_else(|| "Kanban".into(), display_name)
+                    } else {
+                        board.title.clone()
+                    };
+                    let rank = match_rank(&title, &query)
+                        .map(|rank| (rank, 0))
+                        .into_iter()
+                        .chain(match_rank(&display, &query).map(|rank| (rank, 1)))
+                        .min()?;
+                    Some((
+                        rank,
+                        CommandRow {
+                            id: format!("command-kanban/{display}").into(),
+                            label: title.into(),
+                            detail: Some(display.into_owned().into()),
+                            icon: IconName::Columns2,
+                            target: Target::Page(Page::Kanban(path.clone())),
+                        },
+                    ))
+                }));
+            }
         }
 
         for action in self.actions() {
@@ -238,6 +289,9 @@ impl Workspace {
                     self.open_link(slot, path, beside, window, cx);
                 }
             }
+            Target::Page(page) => {
+                self.open_project_page(slot, page, beside, window, cx);
+            }
             Target::Action(Action::PluginView(id)) => {
                 self.open_plugin_view(slot, &id, beside, window, cx)
             }
@@ -388,6 +442,8 @@ impl Workspace {
             Refresh | NewText | NewManuscript | NewOutline | NewWiki | NewFolder | SearchVault => {
                 true
             }
+            NewMoodboard => self.module_enabled(VaultModule::Moodboards),
+            NewKanban => self.module_enabled(VaultModule::Kanban),
             Find | Replace | Export => pane.document().is_some(),
             Save => {
                 if self.mobile.is_some() {
@@ -641,6 +697,8 @@ impl Workspace {
             NewOutline => self.show_form(slot, Form::new_document(Kind::Outline), window, cx),
             NewEntry => self.show_form(slot, Form::new_document(Kind::Wiki), window, cx),
             NewWiki => self.show_form(slot, Form::NewWiki, window, cx),
+            NewMoodboard => self.show_form(slot, Form::NewMoodboard, window, cx),
+            NewKanban => self.show_form(slot, Form::NewKanban, window, cx),
             NewFolder => self.show_new_vault_folder(slot, false, window, cx),
             NewCategory => self.show_form(slot, Form::NewCategory, window, cx),
             Rename => {
@@ -701,7 +759,7 @@ impl Workspace {
         let has_keyboard = self.platform().hardware_keyboard;
 
         let can_open_beside = results.get(selected).is_some_and(|result| match &result.target {
-            Target::Document(_) => true,
+            Target::Document(_) | Target::Page(_) => true,
             Target::Action(Action::PluginView(id)) => self
                 .plugins
                 .view(id)
@@ -883,7 +941,7 @@ impl Workspace {
             icon: glyph,
             target,
         } = result;
-        let file = matches!(target, Target::Document(_));
+        let file = matches!(target, Target::Document(_) | Target::Page(_));
         let beside = target.clone();
         let selector = id.clone();
         let split_selector = format!("{id}/open-beside");

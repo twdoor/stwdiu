@@ -3,6 +3,7 @@ package org.twdoor.twome;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
@@ -71,7 +72,11 @@ final class AppUpdater {
                     value = true;
                     break;
                 case "installApk":
-                    installApk(activity, new File(args.getString("apk")), args.getString("version"));
+                    installApk(
+                            activity,
+                            new File(args.getString("apk")),
+                            args.getString("version"),
+                            args.optString("mode", "session"));
                     value = true;
                     break;
                 default:
@@ -190,12 +195,18 @@ final class AppUpdater {
     }
 
     @SuppressWarnings("deprecation")
-    private static void installApk(Activity activity, File apk, String version) throws IOException {
+    private static void installApk(Activity activity, File apk, String version, String mode)
+            throws IOException {
         PackageInfo info = activity.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
         if (info == null || !activity.getPackageName().equals(info.packageName)
                 || !version.equals(info.versionName)) {
             throw new IOException("Downloaded APK does not match this app and release.");
         }
+        if ("system".equals(mode)) {
+            installViaSystemChooser(activity, apk, version);
+            return;
+        }
+        UpdateApkProvider.clearStaged(activity);
         PackageInstaller installer = activity.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
@@ -224,6 +235,50 @@ final class AppUpdater {
         } catch (IOException | RuntimeException error) {
             installer.abandonSession(sessionId);
             throw error;
+        }
+    }
+
+    private static void installViaSystemChooser(Activity activity, File apk, String version)
+            throws IOException {
+        File staged = UpdateApkProvider.stagedApk(activity);
+        File parent = staged.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw new IOException("Could not create staged APK folder.");
+        }
+        File part = new File(staged.getPath() + ".part");
+        try (InputStream in = new FileInputStream(apk);
+             OutputStream out = new FileOutputStream(part)) {
+            byte[] buf = new byte[65_536];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            out.flush();
+        } catch (IOException error) {
+            part.delete();
+            throw error;
+        }
+        if (staged.exists() && !staged.delete()) {
+            part.delete();
+            throw new IOException("Could not replace previously staged APK.");
+        }
+        if (!part.renameTo(staged)) {
+            part.delete();
+            throw new IOException("Could not finalize staged APK.");
+        }
+
+        Uri uri = UpdateApkProvider.contentUri(activity);
+        Intent view = new Intent(Intent.ACTION_VIEW);
+        view.setDataAndType(uri, UpdateApkProvider.APK_MIME);
+        view.setClipData(ClipData.newRawUri("Stwdiu update", uri));
+        view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+
+        Intent chooser = Intent.createChooser(view, "Install Stwdiu " + version);
+        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            activity.startActivity(chooser);
+        } catch (ActivityNotFoundException missing) {
+            throw new IOException("No APK installer app is available.");
         }
     }
 }

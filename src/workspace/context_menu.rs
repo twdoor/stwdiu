@@ -63,7 +63,7 @@ pub(super) enum Content {
 type RunAction = dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
 pub(super) struct Action {
-    label: &'static str,
+    label: String,
     glyph: IconName,
     run: Rc<RunAction>,
     danger: bool,
@@ -71,12 +71,12 @@ pub(super) struct Action {
 
 impl Action {
     pub fn new(
-        label: &'static str,
+        label: impl Into<String>,
         glyph: IconName,
         run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
         Self {
-            label,
+            label: label.into(),
             glyph,
             run: Rc::new(run),
             danger: false,
@@ -137,7 +137,7 @@ impl Workspace {
                 let run = action.run.clone();
                 styled_item(
                     "action",
-                    action.label.into(),
+                    action.label.clone(),
                     action.glyph,
                     action.danger,
                     cx,

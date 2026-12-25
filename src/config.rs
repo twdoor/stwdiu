@@ -839,6 +839,47 @@ fn write_toml(directory: &Path, path: &Path, content: &str, replace: bool) -> Re
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AndroidInstaller {
+    #[default]
+    Session,
+    System,
+}
+
+impl AndroidInstaller {
+    pub const ALL: [Self; 2] = [Self::Session, Self::System];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::System => "system",
+        }
+    }
+
+    pub fn from_config(raw: &str) -> Self {
+        match raw.trim() {
+            "system" => Self::System,
+            _ => Self::Session,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Session => "Built-in",
+            Self::System => "System / Shizuku",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Session => "Uses Android's built-in in-app package installer.",
+            Self::System => {
+                "Opens the verified APK in Android's installer chooser (works with Shizuku / Install with Options, App Manager, etc.)."
+            }
+        }
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn include_prereleases(directory: &Path) -> bool {
     read_toml(&directory.join("config.toml"), true)
@@ -858,6 +899,37 @@ pub fn write_include_prereleases(directory: &Path, include: bool) -> Result<()> 
         .as_table_like_mut()
         .context("Expected an [updates] table in config.toml")?;
     updates.insert("include_prereleases", toml_edit::value(include));
+    write_toml(directory, &path, &document.to_string(), true)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn android_installer(directory: &Path) -> AndroidInstaller {
+    read_toml(&directory.join("config.toml"), true)
+        .ok()
+        .flatten()
+        .and_then(|config| {
+            config
+                .get("updates")?
+                .get("android_installer")?
+                .as_str()
+                .map(AndroidInstaller::from_config)
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn write_android_installer(directory: &Path, mode: AndroidInstaller) -> Result<()> {
+    let path = directory.join("config.toml");
+    if !path.is_file() {
+        initialize(directory)?;
+    }
+    let mut document: toml_edit::DocumentMut = fs::read_to_string(&path)?.parse()?;
+    let updates = document
+        .entry("updates")
+        .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_like_mut()
+        .context("Expected an [updates] table in config.toml")?;
+    updates.insert("android_installer", toml_edit::value(mode.as_str()));
     write_toml(directory, &path, &document.to_string(), true)
 }
 
@@ -1120,6 +1192,13 @@ mod tests {
         assert!(fs::read_to_string(&file).unwrap().starts_with(LEGACY_DEFAULT));
         write_include_prereleases(directory.path(), false).unwrap();
         assert!(!include_prereleases(directory.path()));
+
+        assert_eq!(android_installer(directory.path()), AndroidInstaller::Session);
+        write_android_installer(directory.path(), AndroidInstaller::System).unwrap();
+        assert_eq!(android_installer(directory.path()), AndroidInstaller::System);
+        assert!(fs::read_to_string(&file).unwrap().starts_with(LEGACY_DEFAULT));
+        write_android_installer(directory.path(), AndroidInstaller::Session).unwrap();
+        assert_eq!(android_installer(directory.path()), AndroidInstaller::Session);
     }
 
     #[test]

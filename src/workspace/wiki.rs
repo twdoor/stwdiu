@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
 
-use contwr::controls::{Button, ScrollArea, TextInput};
+use contwr::controls::{Button, ButtonVariant, Checkbox, ScrollArea, TextInput};
 use contwr::icons::IconName;
 use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{
@@ -24,10 +24,20 @@ use crate::{
 
 use super::{
     Form, Page, Workspace,
+    context_menu::Action,
+    kanban_view::board_title,
     markdown_view::ReadingMode,
+    moodboard_view::parse_board_color,
+    sidebar::{VaultDragKind, VaultItemDrag, vault_drag_preview},
     view::{button, display_name, icon_button},
 };
-use crate::vault::{Kind, Vault, wiki_fact_name, wiki_facts, wiki_root};
+use crate::{
+    gdd::{
+        WikiPropertyKind, format_bool_value, parse_bool_value, parse_range_value,
+        parse_tags_value,
+    },
+    vault::{Kind, Vault, VaultModule, wiki_fact_name, wiki_facts, wiki_root},
+};
 
 impl Workspace {
     pub(super) fn wiki_rail_width(&self, slot: usize, pane_width: f32) -> f32 {
@@ -323,6 +333,12 @@ impl Workspace {
             let selected = pane.page == Page::Wiki(path.clone());
             let toggle = path.clone();
             let id = format!("category/{}", crate::vault::portable_path(path));
+            let drag_payload = VaultItemDrag {
+                path: path.clone(),
+                title: title.clone(),
+                kind: VaultDragKind::WikiFolder,
+                glyph: IconName::Folder,
+            };
             rows.push(
                 row()
                     .id(SharedString::from(id.clone()))
@@ -338,6 +354,7 @@ impl Workspace {
                         gpui::transparent_black()
                     })
                     .hover(|style| style.bg(colors.hover))
+                    .on_drag(drag_payload, |drag, _, _, cx| vault_drag_preview(drag, cx))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |view, event, window, cx| {
@@ -407,6 +424,12 @@ impl Workspace {
             let context_path = path.clone();
             let selected = pane.document() == Some(path);
             let id = format!("entry/{}", crate::vault::portable_path(path));
+            let entry_drag = VaultItemDrag {
+                path: path.clone(),
+                title: entry.title.clone(),
+                kind: VaultDragKind::Document,
+                glyph: IconName::FileText,
+            };
             rows.push(
                 row()
                     .id(SharedString::from(id.clone()))
@@ -423,6 +446,7 @@ impl Workspace {
                         gpui::transparent_black()
                     })
                     .hover(|style| style.bg(colors.hover))
+                    .on_drag(entry_drag, |drag, _, _, cx| vault_drag_preview(drag, cx))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |view, event, window, cx| {
@@ -486,29 +510,95 @@ impl Workspace {
                 .text_color(colors.fg_muted),
             )
             .child(
-                row()
+                column()
                     .gap_2()
-                    .flex_wrap()
-                    .child(small_label("Facts for entries here", colors.fg_muted))
-                    .children(category.facts.into_iter().enumerate().map(|(index, fact)| {
-                        let folder = here.clone();
+                    .child(
                         row()
-                            .gap_1()
-                            .px_2()
-                            .rounded(corner_radius(cx))
-                            .bg(colors.surface)
-                            .child(fact)
-                            .child(icon_button(
-                                ("remove-category-fact", index),
-                                "Remove default fact",
-                                IconName::X,
-                                cx,
-                                move |view, window, cx| {
-                                    view.remove_category_fact(&folder, index, window, cx)
+                            .gap_2()
+                            .flex_wrap()
+                            .child(small_label("Facts for entries here", colors.fg_muted))
+                            .children(
+                                category
+                                    .all_properties()
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(index, prop)| {
+                                        let folder_kind = here.clone();
+                                        let folder_remove = here.clone();
+                                        let name_kind = prop.name.clone();
+                                        let name_remove = prop.name.clone();
+                                        let kind_label = prop.kind.label();
+                                        row()
+                                            .gap_1()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded(corner_radius(cx))
+                                            .bg(colors.surface)
+                                            .child(prop.name)
+                                            .child(
+                                                Button::new(
+                                                    SharedString::from(format!(
+                                                        "category-prop-kind-{index}"
+                                                    )),
+                                                    kind_label,
+                                                )
+                                                .size(ControlSize::Sm)
+                                                .variant(ButtonVariant::Ghost)
+                                                .on_click(cx.listener(
+                                                    move |view, _, window, cx| {
+                                                        view.cycle_category_property_kind(
+                                                            &folder_kind,
+                                                            &name_kind,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                            )
+                                            .child(icon_button(
+                                                ("remove-category-fact", index),
+                                                "Remove default fact",
+                                                IconName::X,
+                                                cx,
+                                                move |view, window, cx| {
+                                                    view.remove_category_property(
+                                                        &folder_remove,
+                                                        &name_remove,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                },
+                                            ))
+                                    }),
+                            )
+                            .child(self.wiki_add_field(slot, Form::CategoryFact, "Add fact", cx)),
+                    )
+                    .when(self.form == Some((slot, Form::CategoryFact)), |col| {
+                        let selected = self.pending_category_property_kind;
+                        col.child(
+                            row().flex_wrap().gap_1().children(WikiPropertyKind::ALL.into_iter().map(
+                                |kind| {
+                                    Button::new(
+                                        SharedString::from(format!(
+                                            "category-new-kind-{}",
+                                            kind.label()
+                                        )),
+                                        kind.label(),
+                                    )
+                                    .size(ControlSize::Sm)
+                                    .variant(if selected == kind {
+                                        ButtonVariant::Subtle
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    })
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.pending_category_property_kind = kind;
+                                        cx.notify();
+                                    }))
                                 },
-                            ))
-                    }))
-                    .child(self.wiki_add_field(slot, Form::CategoryFact, "Add fact", cx)),
+                            )),
+                        )
+                    }),
             )
     }
 
@@ -734,6 +824,15 @@ impl Workspace {
         form: Form,
         input: &str,
     ) -> Result<i64> {
+        Self::edit_category_with_kind(category, form, input, WikiPropertyKind::Text)
+    }
+
+    pub(super) fn edit_category_with_kind(
+        category: &mut crate::vault::WikiCategory,
+        form: Form,
+        input: &str,
+        kind: WikiPropertyKind,
+    ) -> Result<i64> {
         let mut word_delta = 0;
         if form == Form::CategoryDescription {
             if category.description == input {
@@ -746,12 +845,20 @@ impl Workspace {
             let name = wiki_fact_name(input)?;
             ensure!(
                 !category
-                    .facts
+                    .all_properties()
                     .iter()
-                    .any(|fact| fact.eq_ignore_ascii_case(name)),
+                    .any(|prop| prop.name.eq_ignore_ascii_case(name)),
                 "That fact already exists"
             );
-            category.facts.push(name.to_owned());
+            if kind == WikiPropertyKind::Text {
+                category.facts.push(name.to_owned());
+            } else {
+                category.properties.push(crate::gdd::WikiPropertyDef {
+                    name: name.to_owned(),
+                    kind,
+                    ..Default::default()
+                });
+            }
         }
         Ok(word_delta)
     }
@@ -770,12 +877,14 @@ impl Workspace {
                 Err(error) => return self.set_status(error, cx),
             };
             let input = input.to_owned();
+            let kind = self.pending_category_property_kind;
             self.mutate_vault(
                 window,
                 cx,
                 move |vault| {
                     let mut category = vault.wiki_category(&folder).cloned().unwrap_or_default();
-                    let word_delta = Self::edit_category(&mut category, form, &input)?;
+                    let word_delta =
+                        Self::edit_category_with_kind(&mut category, form, &input, kind)?;
                     vault.save_wiki_category(&folder, category)?;
                     Ok(word_delta)
                 },
@@ -830,10 +939,10 @@ impl Workspace {
         }
     }
 
-    pub(super) fn remove_category_fact(
+    pub(super) fn cycle_category_property_kind(
         &mut self,
         folder: &Path,
-        index: usize,
+        name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -845,8 +954,36 @@ impl Workspace {
         else {
             return;
         };
-        if index < category.facts.len() {
-            category.facts.remove(index);
+        let next = category
+            .property_def(name)
+            .map(|def| def.kind.next())
+            .unwrap_or(WikiPropertyKind::Number);
+        category.set_property_kind(name, next);
+        let folder = folder.to_owned();
+        self.mutate_vault(
+            window,
+            cx,
+            move |vault| vault.save_wiki_category(&folder, category),
+            |_, (), _, cx| cx.notify(),
+        );
+    }
+
+    pub(super) fn remove_category_property(
+        &mut self,
+        folder: &Path,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut category) = self
+            .vault
+            .as_ref()
+            .and_then(|vault| vault.wiki_category(folder))
+            .cloned()
+        else {
+            return;
+        };
+        if category.remove_property_by_name(name) {
             let folder = folder.to_owned();
             self.mutate_vault(
                 window,
@@ -855,6 +992,77 @@ impl Workspace {
                 |_, (), _, cx| cx.notify(),
             );
         }
+    }
+
+    fn set_wiki_fact_value(
+        &mut self,
+        slot: usize,
+        path: &Path,
+        index: usize,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.save_pane(slot, cx) {
+            return;
+        }
+        let Some(vault) = self.vault.as_mut() else {
+            return;
+        };
+        match vault.set_wiki_fact(path, Some(index), Some(value)) {
+            Ok(()) => {
+                self.sync_renamed_editor(path, cx);
+                self.sync_mobile(cx);
+            }
+            Err(error) => self.set_status(error, cx),
+        }
+        cx.notify();
+    }
+
+    fn quick_create_task_for_wiki(
+        &mut self,
+        board_path: PathBuf,
+        doc_path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let board_name = self
+            .vault
+            .as_ref()
+            .and_then(|v| v.kanbans.get(&board_path))
+            .map(|(b, _)| board_title(&board_path, b))
+            .unwrap_or_else(|| display_name(board_path.parent().unwrap_or(&board_path)));
+        self.mutate_vault(
+            window,
+            cx,
+            move |vault| vault.create_kanban_card_for_doc(&board_path, None, &doc_path, None),
+            move |view, _, _, cx| {
+                view.set_notice(format!("Added task to {board_name}"), cx);
+            },
+        );
+    }
+
+    fn quick_pin_wiki_to_moodboard(
+        &mut self,
+        board_path: PathBuf,
+        doc_path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let board_name = self
+            .vault
+            .as_ref()
+            .and_then(|v| v.moodboards.get(&board_path))
+            .map(|(b, _)| b.title.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| display_name(board_path.parent().unwrap_or(&board_path)));
+        self.mutate_vault(
+            window,
+            cx,
+            move |vault| vault.pin_doc_to_moodboard(&board_path, &doc_path),
+            move |view, _, _, cx| {
+                view.set_notice(format!("Pinned to {board_name}"), cx);
+            },
+        );
     }
 
     fn remove_wiki_field(
@@ -1000,19 +1208,158 @@ impl Workspace {
                         } else {
                             "Add cover"
                         };
-                        let path = path.to_owned();
-                        div()
-                            .self_start()
-                            .debug_selector(|| "wiki-add-cover".into())
-                            .child(button(
-                                "wiki-cover-picker",
-                                label,
-                                IconName::Image,
-                                cx,
-                                move |view, window, cx| {
-                                    view.pick_wiki_cover(slot, path.clone(), window, cx)
-                                },
-                            ))
+                        let cover_path = path.to_owned();
+                        let show_task =
+                            self.module_enabled(VaultModule::Kanban) && !vault.kanbans.is_empty();
+                        let show_pin = self.module_enabled(VaultModule::Moodboards)
+                            && !vault.moodboards.is_empty();
+                        let kanbans: Vec<(PathBuf, String)> = if show_task {
+                            vault
+                                .kanbans
+                                .iter()
+                                .map(|(p, (b, _))| (p.clone(), board_title(p, b)))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let moodboards: Vec<(PathBuf, String)> = if show_pin {
+                            vault
+                                .moodboards
+                                .iter()
+                                .map(|(p, (b, _))| {
+                                    let name = if b.title.trim().is_empty() {
+                                        display_name(p.parent().unwrap_or(p))
+                                    } else {
+                                        b.title.clone()
+                                    };
+                                    (p.clone(), name)
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let task_doc = path.to_owned();
+                        let pin_doc = path.to_owned();
+                        row()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .self_start()
+                                    .debug_selector(|| "wiki-add-cover".into())
+                                    .child(button(
+                                        "wiki-cover-picker",
+                                        label,
+                                        IconName::Image,
+                                        cx,
+                                        move |view, window, cx| {
+                                            view.pick_wiki_cover(
+                                                slot,
+                                                cover_path.clone(),
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                            )
+                            .when(show_task, |r| {
+                                r.child(
+                                    div()
+                                        .debug_selector(|| "wiki-create-task".into())
+                                        .child(
+                                            Button::new("wiki-create-task-btn", "New task")
+                                                .size(ControlSize::Sm)
+                                                .icon(IconName::Columns2)
+                                                .on_click(cx.listener(
+                                                    move |view, event: &gpui::ClickEvent, window, cx| {
+                                                        if kanbans.len() == 1 {
+                                                            view.quick_create_task_for_wiki(
+                                                                kanbans[0].0.clone(),
+                                                                task_doc.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        } else {
+                                                            let actions = kanbans
+                                                                .iter()
+                                                                .map(|(bp, name)| {
+                                                                    let bp = bp.clone();
+                                                                    let dp = task_doc.clone();
+                                                                    Action::new(
+                                                                        name.clone(),
+                                                                        IconName::Columns2,
+                                                                        move |view, window, cx| {
+                                                                            view.quick_create_task_for_wiki(
+                                                                                bp.clone(),
+                                                                                dp.clone(),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    )
+                                                                })
+                                                                .collect();
+                                                            view.open_actions_at(
+                                                                event.position(),
+                                                                window,
+                                                                actions,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    },
+                                                )),
+                                        ),
+                                )
+                            })
+                            .when(show_pin, |r| {
+                                r.child(
+                                    div()
+                                        .debug_selector(|| "wiki-pin-board".into())
+                                        .child(
+                                            Button::new("wiki-pin-board-btn", "Pin to board")
+                                                .size(ControlSize::Sm)
+                                                .icon(IconName::LayoutGrid)
+                                                .on_click(cx.listener(
+                                                    move |view, event: &gpui::ClickEvent, window, cx| {
+                                                        if moodboards.len() == 1 {
+                                                            view.quick_pin_wiki_to_moodboard(
+                                                                moodboards[0].0.clone(),
+                                                                pin_doc.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        } else {
+                                                            let actions = moodboards
+                                                                .iter()
+                                                                .map(|(bp, name)| {
+                                                                    let bp = bp.clone();
+                                                                    let dp = pin_doc.clone();
+                                                                    Action::new(
+                                                                        name.clone(),
+                                                                        IconName::LayoutGrid,
+                                                                        move |view, window, cx| {
+                                                                            view.quick_pin_wiki_to_moodboard(
+                                                                                bp.clone(),
+                                                                                dp.clone(),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    )
+                                                                })
+                                                                .collect();
+                                                            view.open_actions_at(
+                                                                event.position(),
+                                                                window,
+                                                                actions,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    },
+                                                )),
+                                        ),
+                                )
+                            })
                     }),
             )
             .child(
@@ -1024,7 +1371,183 @@ impl Workspace {
                     .bg(colors.surface)
                     .rounded(corner_radius(cx))
                     .children(facts.into_iter().enumerate().map(|(index, fact)| {
+                        let prop = vault.wiki_property_def(path, fact.name);
+                        let kind = prop.as_ref().map(|p| p.kind).unwrap_or(WikiPropertyKind::Text);
+                        let unit = prop.as_ref().and_then(|p| p.unit.as_deref());
+                        let range_min = prop.as_ref().and_then(|p| p.min);
+                        let range_max = prop.as_ref().and_then(|p| p.max);
                         let target = vault.wiki_fact_target(path, fact.value);
+                        let is_editing = self.form == Some((slot, Form::WikiFact(Some(index))));
+                        let value_el = match kind {
+                            WikiPropertyKind::Toggle => {
+                                let checked = parse_bool_value(fact.value);
+                                let doc_path = path.to_owned();
+                                let ws = cx.weak_entity();
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .debug_selector(move || format!("wiki-fact-toggle-{index}"))
+                                    .child(
+                                        Checkbox::new(
+                                            SharedString::from(format!("wiki-fact-toggle-{index}")),
+                                            checked,
+                                        )
+                                        .label(if checked { "Yes" } else { "No" })
+                                        .on_change(move |next, _, cx| {
+                                            let doc_path = doc_path.clone();
+                                            let _ = ws.update(cx, |view, cx| {
+                                                view.set_wiki_fact_value(
+                                                    slot,
+                                                    &doc_path,
+                                                    index,
+                                                    format_bool_value(next),
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                    )
+                            }
+                            WikiPropertyKind::Color => {
+                                let swatch = if fact.value.trim().is_empty() {
+                                    colors.sunken
+                                } else {
+                                    parse_board_color(fact.value, colors)
+                                };
+                                row()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .when(!is_editing, |r| {
+                                        r.child(
+                                            div()
+                                                .size(px(14.))
+                                                .flex_shrink_0()
+                                                .rounded(px(4.))
+                                                .border_1()
+                                                .border_color(colors.border)
+                                                .bg(swatch),
+                                        )
+                                    })
+                                    .child(
+                                        self.wiki_editable_text(
+                                            slot,
+                                            Form::WikiFact(Some(index)),
+                                            if fact.value.is_empty() {
+                                                "Set color".to_owned()
+                                            } else {
+                                                fact.value.to_owned()
+                                            },
+                                            cx,
+                                        )
+                                        .flex_1()
+                                        .min_w_0(),
+                                    )
+                            }
+                            WikiPropertyKind::Tags => {
+                                let tags = parse_tags_value(fact.value);
+                                let label_el = if tags.is_empty() {
+                                    div()
+                                        .text_color(colors.fg_muted)
+                                        .child("Set tags")
+                                        .into_any_element()
+                                } else {
+                                    row()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .children(tags.into_iter().map(|tag| {
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded(corner_radius(cx))
+                                                .bg(colors.sunken)
+                                                .text_size(px(11.))
+                                                .child(format!("#{tag}"))
+                                        }))
+                                        .into_any_element()
+                                };
+                                self.wiki_editable_text(
+                                    slot,
+                                    Form::WikiFact(Some(index)),
+                                    label_el,
+                                    cx,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                            }
+                            WikiPropertyKind::Range => {
+                                let parsed = parse_range_value(fact.value, range_min, range_max);
+                                let display_text = if fact.value.is_empty() {
+                                    "Set value".to_owned()
+                                } else if let Some(u) = unit {
+                                    format!("{} {u}", fact.value)
+                                } else {
+                                    fact.value.to_owned()
+                                };
+                                let label_el = if let Some((_, _, _, ratio)) = parsed {
+                                    column()
+                                        .w_full()
+                                        .gap_1()
+                                        .child(div().text_size(px(12.)).child(display_text))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .h(px(5.))
+                                                .rounded_full()
+                                                .bg(colors.sunken)
+                                                .overflow_hidden()
+                                                .child(
+                                                    div()
+                                                        .h_full()
+                                                        .w(relative(ratio))
+                                                        .bg(colors.accent),
+                                                ),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div().child(display_text).into_any_element()
+                                };
+                                self.wiki_editable_text(
+                                    slot,
+                                    Form::WikiFact(Some(index)),
+                                    label_el,
+                                    cx,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                            }
+                            WikiPropertyKind::Number => {
+                                let display_text = if fact.value.is_empty() {
+                                    "Set value".to_owned()
+                                } else if let Some(u) = unit {
+                                    format!("{} {u}", fact.value)
+                                } else {
+                                    fact.value.to_owned()
+                                };
+                                self.wiki_editable_text(
+                                    slot,
+                                    Form::WikiFact(Some(index)),
+                                    display_text,
+                                    cx,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                            }
+                            WikiPropertyKind::Text | WikiPropertyKind::Link => {
+                                self.wiki_editable_text(
+                                    slot,
+                                    Form::WikiFact(Some(index)),
+                                    if fact.value.is_empty() {
+                                        "Set value".to_owned()
+                                    } else {
+                                        fact.value.to_owned()
+                                    },
+                                    cx,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                            }
+                        };
                         row()
                             .id(("wiki-fact", index))
                             .group("wiki-fact")
@@ -1040,44 +1563,54 @@ impl Workspace {
                                     .text_color(colors.fg_muted)
                                     .child(fact.name.to_owned()),
                             )
-                            .child(
-                                self.wiki_editable_text(
-                                    slot,
-                                    Form::WikiFact(Some(index)),
-                                    if fact.value.is_empty() {
-                                        "Set value".to_owned()
-                                    } else {
-                                        fact.value.to_owned()
-                                    },
-                                    cx,
-                                )
-                                .flex_1()
-                                .min_w_0()
-                                .when_some(
-                                    target
-                                        .as_ref()
-                                        .filter(|_| self.mobile.is_some() && slot == 0),
-                                    |field, path| {
-                                        field
-                                            .relative()
-                                            .child(self.wiki_hold_layer(path.clone(), cx))
-                                    },
-                                ),
-                            )
+                            .child(value_el.when_some(
+                                target
+                                    .as_ref()
+                                    .filter(|_| self.mobile.is_some() && slot == 0),
+                                |field, path| {
+                                    field
+                                        .relative()
+                                        .child(self.wiki_hold_layer(path.clone(), cx))
+                                },
+                            ))
                             .children(target.map(|target| {
                                 icon_button(
                                     ("fact-link", index),
-                                    "Open linked wiki entry",
+                                    "Open linked item",
                                     IconName::ArrowUpRight,
                                     cx,
                                     move |view, window, cx| {
-                                        view.open_link(
-                                            slot,
-                                            target.clone(),
-                                            window.modifiers().secondary(cx),
-                                            window,
-                                            cx,
-                                        )
+                                        let beside = window.modifiers().secondary(cx);
+                                        let is_asset = view
+                                            .vault
+                                            .as_ref()
+                                            .is_some_and(|v| v.assets.contains_key(&target));
+                                        if is_asset {
+                                            if let Some(file) = view
+                                                .vault
+                                                .as_ref()
+                                                .and_then(|v| v.asset_file(&target))
+                                            {
+                                                let alt = display_name(&target);
+                                                view.open_vault_image_preview(
+                                                    slot, alt, file, window, cx,
+                                                );
+                                            }
+                                            return;
+                                        }
+                                        let page = view
+                                            .vault
+                                            .as_ref()
+                                            .and_then(|v| Self::page_for_path(v, &target));
+                                        match page {
+                                            Some(Page::Document(doc)) => {
+                                                view.open_link(slot, doc, beside, window, cx)
+                                            }
+                                            Some(other) => {
+                                                view.open_project_page(slot, other, beside, window, cx)
+                                            }
+                                            None => {}
+                                        }
                                     },
                                 )
                                 .size(size)
@@ -1400,4 +1933,169 @@ fn wiki_cover_picker_persists_the_attachment_behind_the_entry_heading(
     let body = reopened.editor_text(&page, &entry.text);
     assert!(body.contains("More prose."));
     assert!(!body.contains("twome:cover"));
+}
+
+#[gpui::test]
+fn wiki_gdd_typed_properties_live_embeds_and_production_actions(
+    cx: &mut gpui::TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    crate::vault::save_vault_modules(directory.path(), &crate::vault::VaultModules::game_dev())
+        .unwrap();
+
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let board = vault.create_moodboard(Path::new("Boards"), "Bosses").unwrap();
+    let asset = vault
+        .store_asset(
+            None,
+            Some("warden"),
+            "svg",
+            include_bytes!("../../stwdiu_colored.svg"),
+        )
+        .unwrap();
+    let (mut mb, _) = vault.moodboards[&board].clone();
+    mb.add_item(crate::moodboard::BoardItem {
+        kind: crate::moodboard::BoardItemKind::Asset,
+        path: Some(
+            crate::vault::portable_path(&crate::vault::relative_path(&board, &asset)).into_owned(),
+        ),
+        caption: Some("Warden ref".into()),
+        x: 40.0,
+        y: 40.0,
+        w: 220.0,
+        h: 160.0,
+        ..Default::default()
+    });
+    mb.add_item(crate::moodboard::BoardItem {
+        kind: crate::moodboard::BoardItemKind::Swatch,
+        color: Some("#d46a7e".into()),
+        title: Some("Telegraph".into()),
+        x: 300.0,
+        y: 40.0,
+        w: 140.0,
+        h: 100.0,
+        ..Default::default()
+    });
+    vault.save_moodboard(&board, mb).unwrap();
+
+    let kanban = vault.create_kanban(Path::new("Kanban"), "Sprint").unwrap();
+    let card_path = vault
+        .create_kanban_card(
+            &kanban,
+            "backlog",
+            crate::kanban::KanbanCard {
+                meta: crate::kanban::KanbanCardMeta {
+                    title: "Warden rig".into(),
+                    priority: crate::kanban::CardPriority::High,
+                    labels: vec!["combat".into()],
+                    ..Default::default()
+                },
+                body: "- [ ] Animate idle\n".into(),
+            },
+        )
+        .unwrap();
+
+    let wiki = vault.create_wiki("GDD", "Game design").unwrap();
+    let starter = crate::gdd::find_gdd_starter("enemy").unwrap();
+    let enemies = vault
+        .create_wiki_category_with_schema(&wiki, "Enemies", starter.category(""))
+        .unwrap();
+    let entry = vault
+        .create_wiki_from_gdd_starter(&enemies, "Iron Warden", starter, "")
+        .unwrap();
+    let rel_asset = crate::vault::portable_path(&crate::vault::relative_path(&entry, &asset))
+        .into_owned();
+    let mut source = vault.entries[&entry].text.clone();
+    source.push_str(&format!(
+        "\n```moodboard\nBoards/Bosses\n```\n\n```kanban\nKanban/Sprint\nlabel = combat\n```\n\n```gallery\n![Warden]({rel_asset})\n```\n"
+    ));
+    vault.save(&entry, source).unwrap();
+
+    cx.update(contwr::init_for_tests);
+    let handle = cx.open_window(gpui::size(px(1200.), px(2200.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, entry.clone(), window, cx)
+        })
+        .unwrap();
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    cx.run_until_parked();
+
+    let find_bounds = |app: &mut gpui::VisualTestContext, prefix: &str| {
+        (0..40).find_map(|i| {
+            let sel: &'static str = Box::leak(format!("{prefix}{i}").into_boxed_str());
+            app.debug_bounds(sel)
+        })
+    };
+
+    // Toggle typed `Boss` property in the infobox.
+    let boss_index = wiki_facts(&vault.entries[&entry].text)
+        .iter()
+        .position(|fact| fact.name == "Boss")
+        .unwrap();
+    let toggle_sel: &'static str =
+        Box::leak(format!("wiki-fact-toggle-{boss_index}").into_boxed_str());
+    let toggle_bounds = app.debug_bounds(toggle_sel).unwrap();
+    app.simulate_click(toggle_bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    let updated_entry = Vault::open(directory.path()).unwrap().entries[&entry]
+        .text
+        .clone();
+    let boss_fact = wiki_facts(&updated_entry)
+        .into_iter()
+        .find(|f| f.name == "Boss")
+        .unwrap()
+        .value
+        .to_owned();
+    assert_eq!(boss_fact, "true");
+
+    // Verify all four live embeds render.
+    assert!(find_bounds(&mut app, "embed-moodboard-").is_some());
+    assert!(find_bounds(&mut app, "embed-kanban-").is_some());
+    assert!(find_bounds(&mut app, "embed-gallery-").is_some());
+    assert!(find_bounds(&mut app, "embed-swatches-").is_some());
+
+    // Toggle the live Kanban checklist checkbox without revealing raw markdown.
+    let check_bounds = (0..40)
+        .find_map(|i| {
+            let sel: &'static str =
+                Box::leak(format!("embed-kanban-check-{i}-0-0").into_boxed_str());
+            app.debug_bounds(sel)
+        })
+        .expect("embedded kanban checklist checkbox");
+    app.simulate_click(check_bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    let updated_card = Vault::open(directory.path()).unwrap().entries[&card_path]
+        .text
+        .clone();
+    assert!(updated_card.contains("- [x] Animate idle"));
+    assert!(find_bounds(&mut app, "embed-kanban-").is_some());
+
+    // Cross-surface quick actions create a linked task and pin the wiki doc to the moodboard.
+    let task_btn = app.debug_bounds("wiki-create-task").unwrap();
+    app.simulate_click(task_btn.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    let pin_btn = app.debug_bounds("wiki-pin-board").unwrap();
+    app.simulate_click(pin_btn.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+
+    let reopened = Vault::open(directory.path()).unwrap();
+    let refs = reopened.incoming_refs(&entry);
+    assert!(
+        refs.iter()
+            .any(|r| matches!(r, crate::vault::RefSource::KanbanCard(_))),
+        "expected linked kanban card ref, got {refs:?}"
+    );
+    assert!(
+        refs.contains(&crate::vault::RefSource::Moodboard(board)),
+        "expected moodboard ref, got {refs:?}"
+    );
 }

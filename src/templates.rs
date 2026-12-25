@@ -397,7 +397,15 @@ static WIKI: LazyLock<Template> = LazyLock::new(|| {
     Template::builtin(
         "twome.wiki",
         DocumentView::Wiki,
-        |title| format!("# {title}\n\n<!-- twome: wiki -->\n\n*Also known as:*\n\n## Overview\n\n"),
+        |title| format!("# {title}\n\n<!-- twome: wiki -->\n\n*Also known as:*\n\n"),
+        RendererStyle::default(),
+    )
+});
+static CARD: LazyLock<Template> = LazyLock::new(|| {
+    Template::builtin(
+        "twome.card",
+        DocumentView::Markdown { prose: false },
+        |title| format!("# {title}\n\n"),
         RendererStyle::default(),
     )
 });
@@ -408,6 +416,7 @@ pub(crate) fn builtin(kind: Kind) -> &'static Template {
         Kind::Manuscript => &MANUSCRIPT,
         Kind::Outline => &OUTLINE,
         Kind::Wiki => &WIKI,
+        Kind::Card => &CARD,
     }
 }
 

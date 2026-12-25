@@ -48,6 +48,10 @@ impl VaultStore for SafStore {
         if patch.is_empty() {
             return Ok(());
         }
+        ensure!(
+            patch.asset_moves.is_empty(),
+            "Moving binary assets is not supported on SAF storage yet"
+        );
         if let Some(trashed) = &patch.trashed {
             return super::trash(
                 self.provider.as_ref(),
@@ -90,6 +94,12 @@ impl VaultStore for SafStore {
                 let parent = change.path.parent().context("Missing wiki category")?;
                 validate(parent)?;
                 ensure!(wiki_root(parent).is_some(), "Choose a wiki category");
+            } else if change
+                .path
+                .file_name()
+                .is_some_and(|name| name == MOODBOARD_FILE || name == KANBAN_FILE)
+            {
+                validate(&change.path)?;
             } else {
                 let work = WorkingFile::new(&self.files, &self.folder, change.path.clone())?;
                 let local = work.root.join(&change.path);

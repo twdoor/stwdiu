@@ -27,7 +27,7 @@ impl Check {
 }
 
 // Bump when parsed Entry data or its meaning changes.
-const FORMAT: i64 = 1;
+const FORMAT: i64 = 2;
 
 impl Index {
     pub fn new(root: &Path, tree: &str) -> Self {
@@ -79,6 +79,24 @@ impl Index {
                 ensure!(wiki_root(folder).is_some(), "Invalid wiki category");
                 docs.categories
                     .insert(folder.to_owned(), serde_json::from_slice(data)?);
+            } else if path
+                .file_name()
+                .is_some_and(|name| name == MOODBOARD_FILE)
+            {
+                validate(&path)?;
+                docs.moodboards
+                    .insert(path.clone(), serde_json::from_slice(data)?);
+            } else if path
+                .file_name()
+                .is_some_and(|name| name == KANBAN_FILE)
+            {
+                validate(&path)?;
+                docs.kanbans
+                    .insert(path.clone(), serde_json::from_slice(data)?);
+            } else if classify_asset(&path).is_some() {
+                validate(&path)?;
+                docs.assets
+                    .insert(path.clone(), serde_json::from_slice(data)?);
             } else {
                 validate(&path)?;
                 ensure!(is_markdown(&path), "Invalid document");
@@ -140,6 +158,15 @@ impl Index {
                 serde_json::to_vec(category)?,
             )?;
         }
+        for (path, board) in &docs.moodboards {
+            save(path, serde_json::to_vec(board)?)?;
+        }
+        for (path, board) in &docs.kanbans {
+            save(path, serde_json::to_vec(board)?)?;
+        }
+        for (path, asset) in &docs.assets {
+            save(path, serde_json::to_vec(asset)?)?;
+        }
         let mut folder = tx.prepare_cached("INSERT OR IGNORE INTO files(path) VALUES (?)")?;
         for path in &docs.folders {
             folder.execute([portable_path(path).as_ref()])?;
@@ -161,6 +188,9 @@ impl Index {
         );
         if delta.entries.is_empty()
             && delta.categories.is_empty()
+            && delta.moodboards.is_empty()
+            && delta.kanbans.is_empty()
+            && delta.assets.is_empty()
             && delta.versions.len() == versions.len()
             && delta.folders == folders
         {
@@ -201,6 +231,18 @@ impl Index {
                             path.parent().unwrap().into(),
                             (toml::from_str(text)?, text.into()),
                         );
+                    } else if path
+                        .file_name()
+                        .is_some_and(|name| name == MOODBOARD_FILE)
+                    {
+                        docs.moodboards
+                            .insert(path.into(), (Moodboard::parse(text)?, text.into()));
+                    } else if path
+                        .file_name()
+                        .is_some_and(|name| name == KANBAN_FILE)
+                    {
+                        docs.kanbans
+                            .insert(path.into(), (KanbanBoard::parse(text)?, text.into()));
                     } else {
                         docs.entries
                             .insert(path.into(), Entry::read(path, text.into()));

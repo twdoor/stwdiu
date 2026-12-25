@@ -12,10 +12,12 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    kanban::{KANBAN_FILE, KanbanBoard},
+    moodboard::{MOODBOARD_FILE, Moodboard},
     templates,
     vault::{
-        Entry, Kind, Vault, WIKI_CATEGORY_FILE, WikiCategory, file_title, is_markdown,
-        portable_path, visible_path, wiki_root,
+        AssetEntry, Entry, Kind, Vault, WIKI_CATEGORY_FILE, WikiCategory, classify_asset,
+        file_title, is_markdown, portable_path, visible_path, wiki_root,
     },
 };
 
@@ -32,6 +34,8 @@ pub struct FileVersion {
     pub modified: u64,
     pub size: u64,
 }
+
+pub use crate::config::AndroidInstaller;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApkInstallStatus {
@@ -99,7 +103,12 @@ pub trait VaultProvider: Send + Sync + 'static {
     fn request_install_permission(&self) -> Result<bool> {
         anyhow::bail!("APK installation is unavailable on this provider")
     }
-    fn install_apk(&self, _apk: &Path, _version: &str) -> Result<()> {
+    fn install_apk(
+        &self,
+        _apk: &Path,
+        _version: &str,
+        _mode: crate::config::AndroidInstaller,
+    ) -> Result<()> {
         anyhow::bail!("APK installation is unavailable on this provider")
     }
 }
@@ -143,6 +152,8 @@ pub(crate) enum Location {
     Folder { id: u64, path: PathBuf },
     Overview { id: u64, path: PathBuf },
     Editor { id: u64, path: PathBuf },
+    Moodboard { id: u64, path: PathBuf },
+    Kanban { id: u64, path: PathBuf },
     PluginView {
         id: u64,
         plugin_id: String,
@@ -158,6 +169,8 @@ impl Location {
             | Self::Folder { id, .. }
             | Self::Editor { id, .. }
             | Self::Overview { id, .. }
+            | Self::Moodboard { id, .. }
+            | Self::Kanban { id, .. }
             | Self::PluginView { id, .. } => Some(*id),
         }
     }
@@ -267,7 +280,7 @@ pub(crate) fn list(
     tree: &str,
     path: &Path,
 ) -> Result<Vec<FolderItem>> {
-    list_items(provider, tree, path, false)
+    list_items(provider, tree, path, false, false)
 }
 
 fn list_items(
@@ -275,6 +288,7 @@ fn list_items(
     tree: &str,
     path: &Path,
     metadata: bool,
+    index_extras: bool,
 ) -> Result<Vec<FolderItem>> {
     if !path.as_os_str().is_empty() {
         validate(path)?;
@@ -287,7 +301,12 @@ fn list_items(
         let path = Path::new(&entry.name);
         path.file_name() == Some(path.as_os_str())
             && validate(path).is_ok()
-            && (entry.folder || is_markdown(path))
+            && (entry.folder
+                || is_markdown(path)
+                || (index_extras
+                    && (entry.name == MOODBOARD_FILE
+                        || entry.name == KANBAN_FILE
+                        || classify_asset(path).is_some())))
     });
     items.sort_by_cached_key(|entry| (!entry.folder, entry.name.to_lowercase()));
     items.dedup_by(|a, b| a.name == b.name && a.folder == b.folder);
@@ -468,6 +487,9 @@ pub(crate) struct Documents {
     pub scanned: bool,
     folders: BTreeSet<PathBuf>,
     categories: BTreeMap<PathBuf, (WikiCategory, String)>,
+    moodboards: BTreeMap<PathBuf, (Moodboard, String)>,
+    kanbans: BTreeMap<PathBuf, (KanbanBoard, String)>,
+    assets: BTreeMap<PathBuf, AssetEntry>,
     versions: index::Versions,
 }
 
@@ -486,8 +508,20 @@ impl Documents {
         vault
             .wiki_categories
             .retain(|folder, _| self.versions.contains_key(&folder.join(WIKI_CATEGORY_FILE)));
+        vault
+            .moodboards
+            .retain(|path, _| self.versions.contains_key(path));
+        vault
+            .kanbans
+            .retain(|path, _| self.versions.contains_key(path));
+        vault
+            .assets
+            .retain(|path, _| self.versions.contains_key(path));
         vault.entries.append(&mut self.entries);
         vault.wiki_categories.append(&mut self.categories);
+        vault.moodboards.append(&mut self.moodboards);
+        vault.kanbans.append(&mut self.kanbans);
+        vault.assets.append(&mut self.assets);
         vault.folders = self.folders;
         vault.skipped = self.skipped;
         Self::reindex(vault);
@@ -498,6 +532,9 @@ impl Documents {
             vault.entries = self.entries;
             vault.folders = self.folders;
             vault.wiki_categories = self.categories;
+            vault.moodboards = self.moodboards;
+            vault.kanbans = self.kanbans;
+            vault.assets = self.assets;
             vault.skipped = self.skipped;
         } else {
             // Opening an indexed file still verifies its contents with the
@@ -527,6 +564,7 @@ impl Documents {
             .filter(|p| wiki_root(p).is_some())
             .cloned()
             .collect();
+        vault.index_boards();
         vault.index_wiki();
         vault.index_exports();
     }
@@ -559,7 +597,8 @@ impl Documents {
         let mut bytes = 64 * 1024 * 1024usize;
         while let Some(folder) = folders.pop() {
             ensure!(!cancel.load(Ordering::Relaxed), "Stopped opening the vault");
-            let items = match list_items(provider, tree, &folder, wiki_root(&folder).is_some()) {
+            let items =
+                match list_items(provider, tree, &folder, wiki_root(&folder).is_some(), true) {
                 Ok(items) => items,
                 // A failed root listing must not look like an empty vault.
                 // A directly opened file is still usable without its links.
@@ -591,6 +630,12 @@ impl Documents {
                     }
                     continue;
                 }
+                if let Some(kind) = classify_asset(&path) {
+                    let size = item.version.as_ref().map_or(0, |v| v.size);
+                    documents.versions.insert(path.clone(), item.version);
+                    documents.assets.insert(path, AssetEntry { kind, size });
+                    continue;
+                }
                 if let Some(version) = &item.version
                     && version.size <= bytes as u64
                     && known.get(&path) == Some(&item.version)
@@ -614,6 +659,30 @@ impl Documents {
                                     documents
                                         .categories
                                         .insert(folder.clone(), (category, text));
+                                }
+                                Err(_) => documents.skipped += 1,
+                            }
+                            continue;
+                        }
+                        if path
+                            .file_name()
+                            .is_some_and(|name| name == MOODBOARD_FILE)
+                        {
+                            match Moodboard::parse(&text) {
+                                Ok(board) => {
+                                    documents.moodboards.insert(path, (board, text));
+                                }
+                                Err(_) => documents.skipped += 1,
+                            }
+                            continue;
+                        }
+                        if path
+                            .file_name()
+                            .is_some_and(|name| name == KANBAN_FILE)
+                        {
+                            match KanbanBoard::parse(&text) {
+                                Ok(board) => {
+                                    documents.kanbans.insert(path, (board, text));
                                 }
                                 Err(_) => documents.skipped += 1,
                             }

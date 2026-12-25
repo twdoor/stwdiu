@@ -7,17 +7,77 @@ use contwr::controls::ScrollArea;
 use contwr::icons::IconName;
 use contwr::theme::ActiveTheme;
 use gpui::{
-    ClickEvent, Context, Div, FontWeight, MouseButton, ScrollHandle, SharedString, Window, div,
-    prelude::*, px,
+    App, ClickEvent, Context, Div, Entity, FontWeight, MouseButton, ScrollHandle, SharedString,
+    Window, div, prelude::*, px,
 };
+
+use std::path::{Path, PathBuf};
 
 use super::{
     Form, Page, Workspace,
     home::{Catalog, Collection, CollectionId},
-    view::{display_name, icon_button, kind_icon},
+    view::{display_name, icon_button},
 };
 use crate::vault::Vault;
-use contwr::theme::corner_radius;
+use contwr::theme::{Elevation, corner_radius};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VaultDragKind {
+    Document,
+    WikiFolder,
+    Moodboard,
+    Kanban,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct VaultItemDrag {
+    pub path: PathBuf,
+    pub title: String,
+    pub kind: VaultDragKind,
+    pub glyph: IconName,
+}
+
+pub(super) struct VaultItemDragView {
+    title: String,
+    glyph: IconName,
+    bg: gpui::Hsla,
+    border: gpui::Hsla,
+    fg: gpui::Hsla,
+    accent: gpui::Hsla,
+    radius: gpui::Rems,
+}
+
+impl gpui::Render for VaultItemDragView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        row()
+            .gap_1p5()
+            .px_2p5()
+            .py_1()
+            .rounded(self.radius)
+            .bg(self.bg)
+            .border_1()
+            .border_color(self.border)
+            .text_color(self.fg)
+            .text_size(px(12.))
+            .shadow(cx.theme().elevation(Elevation::Floating))
+            .child(icon(self.glyph, self.accent))
+            .child(self.title.clone())
+    }
+}
+
+pub(super) fn vault_drag_preview(drag: &VaultItemDrag, cx: &mut App) -> Entity<VaultItemDragView> {
+    let title = drag.title.clone();
+    let glyph = drag.glyph;
+    cx.new(move |cx| VaultItemDragView {
+        title,
+        glyph,
+        bg: cx.theme().colors.surface,
+        border: cx.theme().colors.accent,
+        fg: cx.theme().colors.fg,
+        accent: cx.theme().colors.accent,
+        radius: corner_radius(cx),
+    })
+}
 
 #[derive(Default)]
 pub(super) struct Sidebar {
@@ -170,6 +230,8 @@ impl Workspace {
         let form = group.form;
         let new_label = match form {
             Form::New(key) => self.templates.get(key).action_label("New"),
+            Form::NewMoodboard => "New moodboard".to_owned(),
+            Form::NewKanban => "New kanban".to_owned(),
             _ => "New wiki".to_owned(),
         };
         let wiki = self.wiki_context(slot).map(|(_, root)| root);
@@ -237,10 +299,49 @@ impl Workspace {
             let page = group.page(path);
             let (label, selected) = match &page {
                 Page::Wiki(root) => (display_name(root), wiki.as_ref() == Some(root)),
+                Page::Moodboard(manifest) => {
+                    let title = vault.moodboards.get(manifest).map_or_else(
+                        || display_name(manifest.parent().unwrap_or(manifest)),
+                        |(board, _)| {
+                            if board.title.trim().is_empty() {
+                                display_name(manifest.parent().unwrap_or(manifest))
+                            } else {
+                                board.title.clone()
+                            }
+                        },
+                    );
+                    (title, active == &page)
+                }
+                Page::Kanban(manifest) => {
+                    let title = vault.kanbans.get(manifest).map_or_else(
+                        || display_name(manifest.parent().unwrap_or(manifest)),
+                        |(board, _)| {
+                            if board.title.trim().is_empty() {
+                                display_name(manifest.parent().unwrap_or(manifest))
+                            } else {
+                                board.title.clone()
+                            }
+                        },
+                    );
+                    (title, active == &page)
+                }
                 _ => (vault.entries[*path].title.clone(), active == &page),
             };
             let context = page.clone();
             let selector = format!("project-item/{}", crate::vault::portable_path(path));
+            let drag_kind = match &page {
+                Page::Wiki(_) => Some(VaultDragKind::WikiFolder),
+                Page::Moodboard(_) => Some(VaultDragKind::Moodboard),
+                Page::Kanban(_) => Some(VaultDragKind::Kanban),
+                Page::Document(_) => Some(VaultDragKind::Document),
+                _ => None,
+            };
+            let drag_payload = drag_kind.map(|kind| VaultItemDrag {
+                path: (*path).clone(),
+                title: label.clone(),
+                kind,
+                glyph: group.glyph(),
+            });
             section = section.child(
                 row()
                     .id(SharedString::from(selector.clone()))
@@ -257,8 +358,11 @@ impl Workspace {
                     .when(selected, |r| r.bg(colors.active).text_color(colors.accent))
                     .hover(|style| style.bg(colors.hover))
                     .focus_visible(|style| style.bg(colors.active))
+                    .when_some(drag_payload, |r, payload| {
+                        r.on_drag(payload, |drag, _, _, cx| vault_drag_preview(drag, cx))
+                    })
                     .child(icon(
-                        kind_icon(group.kind),
+                        group.glyph(),
                         if selected {
                             colors.accent
                         } else {
@@ -272,6 +376,10 @@ impl Workspace {
                             let actions = match &context {
                                 Page::Wiki(root) => Self::wiki_context_actions(slot, root),
                                 Page::Document(path) => view.document_context_actions(slot, path),
+                                Page::Moodboard(path) | Page::Kanban(path) => {
+                                    let folder = path.parent().unwrap_or(Path::new(""));
+                                    vec![Self::delete_folder_action(slot, folder)]
+                                }
                                 Page::Home | Page::Export(_) | Page::PluginView { .. } => return,
                             };
                             view.show_context_actions(event, window, actions, cx);

@@ -20,6 +20,8 @@ use crate::{
 pub(super) enum HomeStart {
     Overview,
     Folder(PathBuf),
+    Moodboard(PathBuf),
+    Kanban(PathBuf),
     PluginView { plugin_id: String, view_id: String },
     Resume,
     Refresh(Option<PathBuf>),
@@ -104,6 +106,10 @@ impl Workspace {
                 HomeStart::Folder(path) | HomeStart::Refresh(Some(path)) => {
                     self.browse_mobile(id, path, window, cx)
                 }
+                HomeStart::Moodboard(path) => {
+                    self.open_mobile_moodboard(id, path, false, window, cx)
+                }
+                HomeStart::Kanban(path) => self.open_mobile_kanban(id, path, false, window, cx),
                 HomeStart::PluginView { plugin_id, view_id } => {
                     self.open_mobile_plugin_view(id, plugin_id, view_id, false, window, cx)
                 }
@@ -176,6 +182,12 @@ impl Workspace {
                     HomeStart::Overview | HomeStart::Refresh(None) => {}
                     HomeStart::Folder(path) | HomeStart::Refresh(Some(path)) => {
                         view.browse_mobile(id, path, window, cx)
+                    }
+                    HomeStart::Moodboard(path) => {
+                        view.open_mobile_moodboard(id, path, false, window, cx)
+                    }
+                    HomeStart::Kanban(path) => {
+                        view.open_mobile_kanban(id, path, false, window, cx)
                     }
                     HomeStart::PluginView { plugin_id, view_id } => {
                         view.open_mobile_plugin_view(id, plugin_id, view_id, false, window, cx)
@@ -293,7 +305,7 @@ impl Workspace {
         window.focus(&self.focus, cx);
     }
 
-    pub(super) fn show_mobile_home(
+    pub(in crate::workspace) fn show_mobile_home(
         &mut self,
         id: u64,
         window: &mut Window,
@@ -754,6 +766,88 @@ impl Workspace {
         );
     }
 
+    pub(super) fn open_mobile_moodboard(
+        &mut self,
+        id: u64,
+        path: PathBuf,
+        push_trail: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.phone().indexed {
+            return self.load_mobile_home(id, HomeStart::Moodboard(path), window, cx);
+        }
+        if !self
+            .vault
+            .as_ref()
+            .is_some_and(|v| v.moodboards.contains_key(&path))
+        {
+            return self.show_mobile_home(id, window, cx);
+        }
+        if push_trail {
+            let current = self.phone().library.current.clone();
+            let target = Location::Moodboard {
+                id,
+                path: path.clone(),
+            };
+            if current != target {
+                self.phone_mut().library.trail.push(current);
+                self.phone_mut().forward.clear();
+            }
+        }
+        self.phone_mut().other = None;
+        self.phone_mut().working = None;
+        self.phone_mut().chapter = None;
+        self.phone_mut().links_open = false;
+        self.phone_mut().export_open = false;
+        self.phone_mut().edit_tools = false;
+        self.sidebar.drawer = false;
+        self.panes[1] = Default::default();
+        self.set_page(0, Page::Moodboard(path.clone()), window, cx);
+        self.remember_mobile(Location::Moodboard { id, path }, cx);
+    }
+
+    pub(super) fn open_mobile_kanban(
+        &mut self,
+        id: u64,
+        path: PathBuf,
+        push_trail: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.phone().indexed {
+            return self.load_mobile_home(id, HomeStart::Kanban(path), window, cx);
+        }
+        if !self
+            .vault
+            .as_ref()
+            .is_some_and(|v| v.kanbans.contains_key(&path))
+        {
+            return self.show_mobile_home(id, window, cx);
+        }
+        if push_trail {
+            let current = self.phone().library.current.clone();
+            let target = Location::Kanban {
+                id,
+                path: path.clone(),
+            };
+            if current != target {
+                self.phone_mut().library.trail.push(current);
+                self.phone_mut().forward.clear();
+            }
+        }
+        self.phone_mut().other = None;
+        self.phone_mut().working = None;
+        self.phone_mut().chapter = None;
+        self.phone_mut().links_open = false;
+        self.phone_mut().export_open = false;
+        self.phone_mut().edit_tools = false;
+        self.sidebar.drawer = false;
+        self.panes[1] = Default::default();
+        self.set_page(0, Page::Kanban(path.clone()), window, cx);
+        self.remember_mobile(Location::Kanban { id, path }, cx);
+    }
+
     pub(in crate::workspace) fn navigate_mobile(
         &mut self,
         page: Page,
@@ -762,6 +856,8 @@ impl Workspace {
     ) {
         match page {
             Page::Home | Page::Export(_) => self.go_mobile(Destination::Home, window, cx),
+            Page::Moodboard(path) => self.go_mobile(Destination::Moodboard(path), window, cx),
+            Page::Kanban(path) => self.go_mobile(Destination::Kanban(path), window, cx),
             Page::PluginView { plugin_id, view_id } => {
                 self.go_mobile(Destination::PluginView { plugin_id, view_id }, window, cx)
             }

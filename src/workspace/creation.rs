@@ -37,6 +37,8 @@ pub(super) struct CreationFields {
     pub picker: Option<Picker>,
     pub from_files: bool,
     pub focus: Option<FocusHandle>,
+    pub vault_preset: crate::vault::VaultPreset,
+    pub gdd_starter: Option<&'static str>,
     folder_chosen: bool,
     expanded: bool,
 }
@@ -221,10 +223,56 @@ impl Workspace {
                 Some(Path::new("~").join(relative).display().to_string())
             })
             .unwrap_or_else(|| location.clone());
+        let preset = self.creation_fields.vault_preset;
         column()
             .gap_2()
             .child(small_label("Name", colors.fg_muted))
             .child(Field::new(&self.form_input).large())
+            .child(small_label("Workspace preset", colors.fg_muted).pt_2())
+            .child(
+                row()
+                    .gap_2()
+                    .child(
+                        div()
+                            .debug_selector(|| "vault-preset-writing".into())
+                            .flex_1()
+                            .child(
+                                Button::new("vault-preset-writing-btn", "Writing")
+                                    .icon(IconName::BookOpen)
+                                    .size(ControlSize::Md)
+                                    .variant(if preset == crate::vault::VaultPreset::Writing {
+                                        ButtonVariant::Subtle
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    })
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.creation_fields.vault_preset =
+                                            crate::vault::VaultPreset::Writing;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "vault-preset-gamedev".into())
+                            .flex_1()
+                            .child(
+                                Button::new("vault-preset-gamedev-btn", "Game dev")
+                                    .icon(IconName::LayoutGrid)
+                                    .size(ControlSize::Md)
+                                    .variant(if preset == crate::vault::VaultPreset::GameDev {
+                                        ButtonVariant::Subtle
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    })
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.creation_fields.vault_preset =
+                                            crate::vault::VaultPreset::GameDev;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
             .child(small_label("Location", colors.fg_muted).pt_2())
             .child(
                 row()
@@ -357,6 +405,56 @@ impl Workspace {
         if let Some(folder) = &fields.destination {
             body =
                 body.child(self.creation_selector(Pick::Folder, folder_label(folder), compact, cx));
+        }
+        if self.gamedev_active()
+            && matches!(
+                form,
+                Form::New(TemplateKey::Builtin(Kind::Wiki)) | Form::NewCategory
+            )
+        {
+            let selected = fields.gdd_starter;
+            body = body.child(
+                column()
+                    .gap_1()
+                    .pt_1()
+                    .child(small_label("GDD starter", colors.fg_muted))
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(
+                                Button::new("gdd-starter-blank", "Blank")
+                                    .size(ControlSize::Sm)
+                                    .variant(if selected.is_none() {
+                                        ButtonVariant::Subtle
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    })
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.creation_fields.gdd_starter = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .children(crate::gdd::GDD_STARTERS.iter().map(|starter| {
+                                let id = starter.id;
+                                let is_selected = selected == Some(id);
+                                Button::new(
+                                    gpui::SharedString::from(format!("gdd-starter-{id}")),
+                                    starter.name,
+                                )
+                                .size(ControlSize::Sm)
+                                .variant(if is_selected {
+                                    ButtonVariant::Subtle
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.creation_fields.gdd_starter = Some(id);
+                                    cx.notify();
+                                }))
+                            })),
+                    ),
+            );
         }
         if let Form::New(key) = form {
             let defs = &self.templates.get(key).fields;

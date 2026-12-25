@@ -205,6 +205,78 @@ impl Workspace {
             .when(self.touch_ui(), |panel| panel.flex_1())
             .child(self.plugin_toolbar(&results, cx).flex_none());
 
+        if self.vault.is_some() && !self.touch_ui() {
+            let needle = query.trim().to_lowercase();
+            let modules: Vec<_> = crate::vault::VaultModule::ALL
+                .into_iter()
+                .filter(|m| {
+                    needle.is_empty()
+                        || m.label().to_lowercase().contains(&needle)
+                        || m.description().to_lowercase().contains(&needle)
+                        || m.id().contains(&needle)
+                })
+                .collect();
+            if !modules.is_empty() {
+                body = body.child(
+                    column()
+                        .debug_selector(|| "builtin-modules-section".into())
+                        .w_full()
+                        .gap_1p5()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(colors.border)
+                        .child(small_label("Built-in modules", colors.fg_muted))
+                        .children(modules.into_iter().map(|module| {
+                            let enabled = self.module_enabled(module);
+                            let glyph = match module {
+                                crate::vault::VaultModule::Moodboards => IconName::LayoutGrid,
+                                crate::vault::VaultModule::Kanban => IconName::Columns2,
+                            };
+                            let selector = format!("module-toggle-{}", module.id());
+                            let switch_id = format!("module-switch-{}", module.id());
+                            let workspace = cx.weak_entity();
+                            row()
+                                .w_full()
+                                .gap_2()
+                                .items_center()
+                                .py_1()
+                                .child(icon(glyph, colors.fg_muted))
+                                .child(
+                                    column()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(module.label()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(colors.fg_muted)
+                                                .child(module.description()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(move || selector.clone())
+                                        .child(
+                                            Switch::new(switch_id, enabled)
+                                                .name(module.label())
+                                                .on_change(move |next, window, cx| {
+                                                    let _ = workspace.update(cx, |view, cx| {
+                                                        view.set_vault_module(
+                                                            module, next, window, cx,
+                                                        );
+                                                    });
+                                                }),
+                                        ),
+                                )
+                        })),
+                );
+            }
+        }
         if !self.plugins.untrusted_vault_plugins.is_empty() {
             let paused = &self.plugins.untrusted_vault_plugins;
             let count = paused.len();
@@ -435,6 +507,35 @@ impl Workspace {
                         })),
                 ),
             );
+        let module_chips = (touch && self.vault.is_some()).then(|| {
+            row()
+                .gap_1()
+                .flex_wrap()
+                .items_center()
+                .child(small_label("Built-in modules", cx.theme().colors.fg_muted))
+                .children(crate::vault::VaultModule::ALL.into_iter().map(|module| {
+                    let enabled = self.module_enabled(module);
+                    let glyph = match module {
+                        crate::vault::VaultModule::Moodboards => IconName::LayoutGrid,
+                        crate::vault::VaultModule::Kanban => IconName::Columns2,
+                    };
+                    let selector = format!("module-toggle-{}", module.id());
+                    let id = format!("module-chip-{}", module.id());
+                    div().debug_selector(move || selector.clone()).child(
+                        Button::new(id, module.label())
+                            .icon(glyph)
+                            .size(ControlSize::Md)
+                            .variant(if enabled {
+                                ButtonVariant::Subtle
+                            } else {
+                                ButtonVariant::Ghost
+                            })
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.set_vault_module(module, !enabled, window, cx);
+                            })),
+                    )
+                }))
+        });
         let controls = if self.official_plugins_enabled {
             row().gap_1().flex_wrap().children(filters.into_iter().map(
                 |(filter, id, name, count)| {
@@ -482,7 +583,12 @@ impl Workspace {
                         ),
                 )
         };
-        column().min_w_0().gap_1().child(header).child(controls)
+        column()
+            .min_w_0()
+            .gap_1()
+            .child(header)
+            .child(controls)
+            .children(module_chips)
     }
 
     fn plugin_actions(&self) -> Vec<Action> {

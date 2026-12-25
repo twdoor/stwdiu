@@ -3,7 +3,10 @@ mod config;
 #[cfg(target_os = "linux")]
 pub mod desktop;
 mod export;
+pub(crate) mod gdd;
+pub(crate) mod kanban;
 pub mod mobile_storage;
+pub(crate) mod moodboard;
 mod outline;
 mod plugins;
 mod spellcheck;

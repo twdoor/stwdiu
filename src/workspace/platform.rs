@@ -225,6 +225,30 @@ impl Workspace {
                 danger: false,
                 confirm_only: false,
             },
+            Form::NewMoodboard => FormSpec {
+                title: if sheet {
+                    "New moodboard"
+                } else {
+                    "Create moodboard"
+                }
+                .into(),
+                description: None,
+                submit_label: "Create",
+                danger: false,
+                confirm_only: false,
+            },
+            Form::NewKanban => FormSpec {
+                title: if sheet {
+                    "New kanban board"
+                } else {
+                    "Create kanban board"
+                }
+                .into(),
+                description: None,
+                submit_label: "Create",
+                danger: false,
+                confirm_only: false,
+            },
             Form::NewCategory => FormSpec {
                 title: if sheet {
                     "New wiki category"

@@ -46,6 +46,7 @@ pub(super) fn kind_icon(kind: Kind) -> IconName {
         Kind::Manuscript => IconName::BookOpen,
         Kind::Outline => IconName::List,
         Kind::Wiki => IconName::Globe,
+        Kind::Card => IconName::ListChecks,
     }
 }
 
@@ -903,6 +904,18 @@ impl Workspace {
                 })
                 .into_any_element(),
             Page::Wiki(folder) => self.wiki(slot, folder, None, vault, pane_width, cx),
+            Page::Moodboard(path) => column()
+                .min_h_0()
+                .flex_1()
+                .child(self.pane_header(slot, vault, pane_width, cx))
+                .child(self.render_moodboard(slot, path, vault, cx))
+                .into_any_element(),
+            Page::Kanban(path) => column()
+                .min_h_0()
+                .flex_1()
+                .child(self.pane_header(slot, vault, pane_width, cx))
+                .child(self.render_native_kanban(slot, path, vault, cx))
+                .into_any_element(),
             Page::Export(_) => column()
                 .min_h_0()
                 .flex_1()
@@ -1103,6 +1116,18 @@ impl Workspace {
             Page::Home if self.panes[slot].picker.is_some() => "Open beside".to_owned(),
             Page::Home => "Overview".to_owned(),
             Page::Wiki(folder) => display_name(folder),
+            Page::Moodboard(path) => vault
+                .moodboards
+                .get(path)
+                .map(|(b, _)| b.title.clone())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| display_name(path.parent().unwrap_or(path))),
+            Page::Kanban(path) => vault
+                .kanbans
+                .get(path)
+                .map(|(b, _)| b.title.clone())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| display_name(path.parent().unwrap_or(path))),
             Page::Document(path) => vault.entries[path].title.clone(),
             Page::Export(path) => format!("Export · {}", vault.entries[path].title),
             Page::PluginView { plugin_id, view_id } => self

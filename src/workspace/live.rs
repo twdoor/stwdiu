@@ -160,7 +160,9 @@ fn rendered_source(node: &mdast::Node, plugin_blocks: &BTreeSet<String>) -> Opti
         mdast::Node::Code(code)
             if code.lang.as_deref().is_some_and(|lang| {
                 let lower = lang.trim().to_ascii_lowercase();
-                matches!(lower.as_str(), "math" | "mermaid") || plugin_blocks.contains(&lower)
+                matches!(lower.as_str(), "math" | "mermaid")
+                    || crate::gdd::is_native_embed_lang(&lower)
+                    || plugin_blocks.contains(&lower)
             }) =>
         {
             Some(code.position.start)

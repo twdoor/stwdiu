@@ -233,13 +233,17 @@ impl Drawing {
     }
 
     fn inline(&self, id: ElementId, inline: &Inline, heading: Option<u8>) -> AnyElement {
+        let size: AbsoluteLength = self
+            .layout
+            .body_px
+            .map_or_else(|| self.body_size.into(), Into::into);
         formatted_inline(
             id,
             inline,
             heading,
             &self.handlers,
             &self.colors,
-            self.body_size,
+            size,
             self.rule,
         )
     }
@@ -256,34 +260,73 @@ impl Drawing {
             1 => "◦",
             _ => "▪",
         };
+        let body_px = self.layout.body_px;
+        let row_gap = body_px.map(|p| (p * 0.22).max(px(1.)));
+        let gutter_gap = body_px.map(|p| (p * 0.45).max(px(2.)));
+        let gutter_w = body_px.map(|p| (p * 1.15).max(px(6.)));
+        let compact_checkbox = body_px.filter(|&p| p < px(11.0));
+        let marker_h: AbsoluteLength = body_px
+            .map(|p| AbsoluteLength::Pixels(p * 1.6))
+            .unwrap_or_else(|| (self.body_size * 1.6).into());
+
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .map(|d| match row_gap {
+                Some(g) => d.gap(g),
+                None => d.gap_1(),
+            })
             .children(items.iter().enumerate().map(|(index, item)| {
                 let item_id: ElementId = (id.clone(), format!("item-{index}")).into();
                 let marker = if let Some(checked) = item.checked {
                     let click = self.handlers.toggle_task.clone().zip(item.marker);
-                    let mut checkbox = Checkbox::new((item_id.clone(), "checkbox"), checked)
-                        .name("Toggle task")
-                        .disabled(click.is_none());
-                    if let Some((toggle, offset)) = click {
-                        checkbox = checkbox.on_change(move |checked, window, cx| {
-                            cx.stop_propagation();
-                            toggle(offset, checked, window, cx);
-                        });
-                    }
                     let offset = item.marker;
+                    let control = if let Some(px_size) = compact_checkbox {
+                        let box_size = (px_size * 0.92).max(px(4.5));
+                        let mut mini = div()
+                            .id((item_id.clone(), "checkbox-mini"))
+                            .size(box_size)
+                            .rounded((box_size * 0.25).max(px(1.)))
+                            .border_1()
+                            .border_color(if checked {
+                                self.colors.accent
+                            } else {
+                                self.colors.border_strong
+                            })
+                            .bg(if checked {
+                                self.colors.accent
+                            } else {
+                                self.colors.surface
+                            });
+                        if let Some((toggle, offset)) = click {
+                            mini = mini.cursor_pointer().on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                toggle(offset, !checked, window, cx);
+                            });
+                        }
+                        mini.into_any_element()
+                    } else {
+                        let mut checkbox = Checkbox::new((item_id.clone(), "checkbox"), checked)
+                            .name("Toggle task")
+                            .disabled(click.is_none());
+                        if let Some((toggle, offset)) = click {
+                            checkbox = checkbox.on_change(move |checked, window, cx| {
+                                cx.stop_propagation();
+                                toggle(offset, checked, window, cx);
+                            });
+                        }
+                        checkbox.into_any_element()
+                    };
                     div()
                         .id((item_id.clone(), "task-marker"))
                         .debug_selector(move || {
                             format!("markdown-task-{}", offset.unwrap_or(index))
                         })
-                        .h(self.body_size * 1.6)
+                        .h(marker_h)
                         .flex()
                         .items_center()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(checkbox)
+                        .child(control)
                         .into_any_element()
                 } else {
                     div()
@@ -299,24 +342,39 @@ impl Drawing {
                 };
                 div()
                     .flex()
-                    .gap_2()
+                    .map(|d| match gutter_gap {
+                        Some(g) => d.gap(g),
+                        None => d.gap_2(),
+                    })
                     .child(
                         div()
                             .flex_none()
-                            .min_w_5()
+                            .map(|d| match gutter_w {
+                                Some(w) => d.min_w(w),
+                                None => d.min_w_5(),
+                            })
                             .flex()
                             .justify_end()
                             .child(marker),
                     )
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap_1().children(
-                        item.blocks.iter().enumerate().map(|(part, block)| {
-                            self.render(
-                                (item_id.clone(), format!("body-{part}")).into(),
-                                Rc::from([block.clone()]),
-                                depth + 1,
-                            )
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .map(|d| match row_gap {
+                                Some(g) => d.gap(g),
+                                None => d.gap_1(),
+                            })
+                            .children(item.blocks.iter().enumerate().map(|(part, block)| {
+                                self.render(
+                                    (item_id.clone(), format!("body-{part}")).into(),
+                                    Rc::from([block.clone()]),
+                                    depth + 1,
+                                )
+                            })),
+                    )
             }))
             .into_any_element()
     }
@@ -442,7 +500,7 @@ fn formatted_inline(
     heading: Option<u8>,
     handlers: &ReferenceHandlers,
     colors: &Palette,
-    body_size: Rems,
+    body_size: AbsoluteLength,
     rule: Pixels,
 ) -> AnyElement {
     let role = heading.map_or(InlineRole::Paragraph, InlineRole::Heading);
@@ -572,10 +630,11 @@ pub(super) fn formatted_fragment(
     role: InlineRole,
     handlers: &ReferenceHandlers,
     colors: &Palette,
-    body_size: Rems,
+    body_size: impl Into<AbsoluteLength>,
     rule: Pixels,
     original: Option<(&Inline, usize)>,
 ) -> AnyElement {
+    let body_size = body_size.into();
     let heading = match role {
         InlineRole::Heading(level) => Some(level),
         _ => None,
@@ -805,9 +864,12 @@ pub(super) fn formatted_fragment(
             _ => field,
         })
         .when_some(heading, |field, level| {
+            let scale = heading_scale(level);
+            let field = match body_size {
+                AbsoluteLength::Pixels(p) => field.pt(p * 0.35).text_size(p * scale),
+                AbsoluteLength::Rems(r) => field.pt_2().text_size(r * scale),
+            };
             field
-                .pt_2()
-                .text_size(body_size * heading_scale(level))
                 .line_height(relative(1.3))
                 .font_weight(FontWeight::BOLD)
         })

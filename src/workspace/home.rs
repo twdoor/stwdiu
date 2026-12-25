@@ -26,7 +26,7 @@ use super::{
 };
 use crate::{
     templates::{self, TemplateKey},
-    vault::{Kind, Vault, wiki_root},
+    vault::{Kind, Vault, VaultModule, wiki_root},
 };
 
 const COLLECTIONS: [(Kind, &str, Form); 4] = [
@@ -43,6 +43,8 @@ const COLLECTIONS: [(Kind, &str, Form); 4] = [
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum CollectionId {
     Builtin(Kind),
+    Moodboards,
+    Kanbans,
     Template(String),
 }
 
@@ -56,10 +58,19 @@ pub(super) struct Collection<'a> {
 
 impl Collection<'_> {
     pub fn page(&self, path: &Path) -> Page {
-        if self.id == CollectionId::Builtin(Kind::Wiki) {
-            Page::Wiki(path.to_owned())
-        } else {
-            Page::Document(path.to_owned())
+        match self.id {
+            CollectionId::Builtin(Kind::Wiki) => Page::Wiki(path.to_owned()),
+            CollectionId::Moodboards => Page::Moodboard(path.to_owned()),
+            CollectionId::Kanbans => Page::Kanban(path.to_owned()),
+            _ => Page::Document(path.to_owned()),
+        }
+    }
+
+    pub fn glyph(&self) -> IconName {
+        match self.id {
+            CollectionId::Moodboards => IconName::LayoutGrid,
+            CollectionId::Kanbans => IconName::Columns2,
+            _ => kind_icon(self.kind),
         }
     }
 }
@@ -97,6 +108,7 @@ impl Workspace {
             }
             draft_words += entry.draft_words;
             let index = match entry.kind {
+                Kind::Card => continue,
                 Kind::Manuscript => 0,
                 Kind::Outline => 1,
                 Kind::Wiki => {
@@ -120,7 +132,7 @@ impl Workspace {
             groups[index].push(path);
         }
         groups[2].extend(vault.wikis());
-        let collections: Vec<_> = COLLECTIONS
+        let mut collections: Vec<_> = COLLECTIONS
             .iter()
             .zip(groups)
             .map(|(&(kind, label, form), paths)| Collection {
@@ -142,6 +154,24 @@ impl Workspace {
                     }),
             )
             .collect();
+        if self.module_enabled(VaultModule::Moodboards) {
+            collections.push(Collection {
+                id: CollectionId::Moodboards,
+                label: "Moodboards",
+                kind: Kind::Text,
+                form: Form::NewMoodboard,
+                paths: vault.moodboards.keys().collect(),
+            });
+        }
+        if self.module_enabled(VaultModule::Kanban) {
+            collections.push(Collection {
+                id: CollectionId::Kanbans,
+                label: "Kanban",
+                kind: Kind::Card,
+                form: Form::NewKanban,
+                paths: vault.kanbans.keys().collect(),
+            });
+        }
         Catalog {
             collections,
             wiki_entries,
@@ -253,6 +283,8 @@ impl Workspace {
                             div().gap_y_2().children(collections.iter().map(|collection| {
                                 let label = match collection.form {
                                     Form::New(key) => self.templates.get(key).action_label("New"),
+                                    Form::NewMoodboard => "New moodboard".to_owned(),
+                                    Form::NewKanban => "New kanban".to_owned(),
                                     _ => "New wiki".to_owned(),
                                 };
                                 self.creation_tile(slot, collection.kind, label, collection.form, cx)
@@ -271,6 +303,8 @@ impl Workspace {
                                         CollectionId::Builtin(_) => {
                                             format!("home-category-{label}")
                                         }
+                                        CollectionId::Moodboards => "home-category-Moodboards".into(),
+                                        CollectionId::Kanbans => "home-category-Kanban".into(),
                                         CollectionId::Template(id) => format!("home-template/{id}"),
                                     };
                                     div()
@@ -312,7 +346,9 @@ impl Workspace {
                             )
                             .when(current_collection.paths.is_empty(), |section| {
                                 let message = match current_collection.id {
-                                    CollectionId::Builtin(_) => format!(
+                                    CollectionId::Builtin(_)
+                                    | CollectionId::Moodboards
+                                    | CollectionId::Kanbans => format!(
                                         "No {} in this vault yet.",
                                         current_collection.label.to_lowercase(),
                                     ),
@@ -664,6 +700,36 @@ impl Workspace {
                     format!("{} {label}", format_count(count as u64)),
                 )
             }
+            Page::Moodboard(path) => {
+                let (title, count) = vault.moodboards.get(path).map_or_else(
+                    || ("Moodboard".to_owned(), 0),
+                    |(board, _)| {
+                        let title = if board.title.trim().is_empty() {
+                            path.parent().map_or_else(|| "Moodboard".into(), display_name)
+                        } else {
+                            board.title.clone()
+                        };
+                        (title, board.items.len())
+                    },
+                );
+                let label = if count == 1 { "item" } else { "items" };
+                (path, title, Kind::Text, format!("{count} {label}"))
+            }
+            Page::Kanban(path) => {
+                let (title, count) = vault.kanbans.get(path).map_or_else(
+                    || ("Kanban".to_owned(), 0),
+                    |(board, _)| {
+                        let title = if board.title.trim().is_empty() {
+                            path.parent().map_or_else(|| "Kanban".into(), display_name)
+                        } else {
+                            board.title.clone()
+                        };
+                        (title, board.total_cards())
+                    },
+                );
+                let label = if count == 1 { "card" } else { "cards" };
+                (path, title, Kind::Card, format!("{count} {label}"))
+            }
             Page::Home | Page::Export(_) | Page::PluginView { .. } => unreachable!(),
         };
         let id = format!("home-card/{}", crate::vault::portable_path(path));
@@ -692,6 +758,10 @@ impl Workspace {
                     let actions = match &context_target {
                         Page::Document(path) => view.document_context_actions(slot, path),
                         Page::Wiki(folder) => Self::wiki_context_actions(slot, folder),
+                        Page::Moodboard(path) | Page::Kanban(path) => {
+                            let folder = path.parent().unwrap_or(Path::new(""));
+                            vec![Self::delete_folder_action(slot, folder)]
+                        }
                         Page::Home | Page::Export(_) | Page::PluginView { .. } => return,
                     };
                     view.show_context_actions(event, window, actions, cx);
@@ -798,6 +868,7 @@ fn kind_color(kind: Kind, mut accent: Hsla) -> Hsla {
         Kind::Manuscript => 0.,
         Kind::Outline => 0.22,
         Kind::Wiki => 0.72,
+        Kind::Card => 0.12,
     };
     accent.h = (accent.h + shift) % 1.;
     accent

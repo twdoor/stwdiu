@@ -109,6 +109,8 @@ actions! {
         NewOutline => "new outline", List;
         NewEntry => "new wiki entry", Globe;
         NewWiki => "new wiki", Globe;
+        NewMoodboard => "new moodboard", LayoutGrid;
+        NewKanban => "new kanban", Columns2;
         NewFolder => "new folder", FolderPlus;
         NewCategory => "new wiki category", FolderPlus;
         Rename => "rename document", Pencil;

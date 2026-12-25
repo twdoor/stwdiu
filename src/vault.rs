@@ -23,11 +23,20 @@ use crate::{
     templates::{self, CHAPTER_LIST, Template},
 };
 
+mod assets;
 mod files;
 mod manuscripts;
+mod modules;
+mod refs;
 pub(crate) mod store;
 
+pub(crate) use crate::gdd::{WikiPropertyDef, WikiPropertyKind};
+pub(crate) use assets::{AssetEntry, AssetKind, DEFAULT_ASSETS_FOLDER, classify_asset};
 pub(crate) use manuscripts::{ManuscriptExportItem, ManuscriptItem, PlannedChapter};
+pub(crate) use modules::{
+    VaultModule, VaultModules, VaultPreset, load_vault_modules, save_vault_modules,
+};
+pub(crate) use refs::RefSource;
 pub(crate) use store::{LocalFsStore, VaultPatch, VaultStore};
 use manuscripts::{has_chapter_list, manuscript_chapter_link};
 
@@ -43,6 +52,7 @@ pub enum Kind {
     Manuscript,
     Outline,
     Wiki,
+    Card,
 }
 
 impl Kind {
@@ -52,6 +62,7 @@ impl Kind {
             Self::Manuscript => "Manuscript",
             Self::Outline => "Outline",
             Self::Wiki => "Wiki entry",
+            Self::Card => "Card",
         }
     }
 
@@ -61,6 +72,7 @@ impl Kind {
             Self::Manuscript => "Manuscripts",
             Self::Outline => "Outlines",
             Self::Wiki => "Wiki",
+            Self::Card => "Kanban",
         }
     }
 
@@ -71,6 +83,7 @@ impl Kind {
                 Self::Outline => "<!-- twome: outline -->",
                 Self::Wiki => "<!-- twome: wiki -->",
                 Self::Manuscript => "<!-- twome: manuscript -->",
+                Self::Card => "<!-- twome: card -->",
             };
             let start = text_title_end(&source).max(frontmatter_end(&source));
             source.insert_str(start, &format!("{marker}\n\n"));
@@ -256,6 +269,90 @@ pub(crate) const WIKI_CATEGORY_FILE: &str = ".twome-category.toml";
 pub struct WikiCategory {
     pub description: String,
     pub facts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<WikiPropertyDef>,
+}
+
+impl WikiCategory {
+    pub fn all_properties(&self) -> Vec<WikiPropertyDef> {
+        let mut out = Vec::with_capacity(self.facts.len() + self.properties.len());
+        let mut seen = HashSet::new();
+        for name in &self.facts {
+            let key = name.to_ascii_lowercase();
+            if seen.insert(key) {
+                let def = self
+                    .properties
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(name))
+                    .cloned()
+                    .unwrap_or_else(|| WikiPropertyDef {
+                        name: name.clone(),
+                        kind: WikiPropertyKind::Text,
+                        ..Default::default()
+                    });
+                out.push(def);
+            }
+        }
+        for def in &self.properties {
+            let key = def.name.to_ascii_lowercase();
+            if seen.insert(key) {
+                out.push(def.clone());
+            }
+        }
+        out
+    }
+
+    pub fn property_def(&self, name: &str) -> Option<WikiPropertyDef> {
+        if let Some(def) = self
+            .properties
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+        {
+            return Some(def.clone());
+        }
+        self.facts
+            .iter()
+            .find(|fact| fact.eq_ignore_ascii_case(name))
+            .map(|fact| WikiPropertyDef {
+                name: fact.clone(),
+                kind: WikiPropertyKind::Text,
+                ..Default::default()
+            })
+    }
+
+    pub fn set_property_kind(&mut self, name: &str, kind: WikiPropertyKind) {
+        if kind == WikiPropertyKind::Text {
+            self.properties.retain(|p| !p.name.eq_ignore_ascii_case(name));
+            if !self.facts.iter().any(|f| f.eq_ignore_ascii_case(name)) {
+                self.facts.push(name.to_owned());
+            }
+        } else if let Some(existing) = self
+            .properties
+            .iter_mut()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+        {
+            existing.kind = kind;
+            self.facts.retain(|f| !f.eq_ignore_ascii_case(name));
+        } else {
+            self.facts.retain(|f| !f.eq_ignore_ascii_case(name));
+            self.properties.push(WikiPropertyDef {
+                name: name.to_owned(),
+                kind,
+                ..Default::default()
+            });
+        }
+    }
+
+    pub fn remove_property_by_name(&mut self, name: &str) -> bool {
+        let before = self.facts.len() + self.properties.len();
+        self.facts.retain(|f| !f.eq_ignore_ascii_case(name));
+        self.properties.retain(|p| !p.name.eq_ignore_ascii_case(name));
+        self.facts.len() + self.properties.len() != before
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.description.trim().is_empty() && self.facts.is_empty() && self.properties.is_empty()
+    }
 }
 
 pub struct WikiFact<'a> {
@@ -318,10 +415,14 @@ pub struct Vault {
     pub folders: BTreeSet<PathBuf>,
     pub wiki_folders: BTreeSet<PathBuf>,
     pub(crate) wiki_categories: BTreeMap<PathBuf, (WikiCategory, String)>,
+    pub moodboards: BTreeMap<PathBuf, (crate::moodboard::Moodboard, String)>,
+    pub kanbans: BTreeMap<PathBuf, (crate::kanban::KanbanBoard, String)>,
+    pub assets: BTreeMap<PathBuf, AssetEntry>,
     wiki_names: HashMap<String, Vec<PathBuf>>,
     wiki_pattern: Option<Regex>,
     wiki_mentions: RefCell<HashMap<PathBuf, HashSet<PathBuf>>>,
     editor_references: RefCell<HashMap<PathBuf, EditorReferences>>,
+    incoming_refs: RefCell<Option<HashMap<PathBuf, Vec<RefSource>>>>,
     pub(crate) reference_revision: Rc<()>,
     pub(crate) content_revision: Rc<()>,
 }
@@ -341,12 +442,16 @@ impl Vault {
             folders: BTreeSet::new(),
             wiki_folders: BTreeSet::new(),
             wiki_categories: BTreeMap::new(),
+            moodboards: BTreeMap::new(),
+            kanbans: BTreeMap::new(),
+            assets: BTreeMap::new(),
             exports: HashMap::new(),
             exported_copies: HashSet::new(),
             wiki_names: HashMap::new(),
             wiki_pattern: None,
             wiki_mentions: Default::default(),
             editor_references: Default::default(),
+            incoming_refs: Default::default(),
             reference_revision: Default::default(),
             content_revision: Default::default(),
         })
@@ -386,17 +491,79 @@ impl Vault {
                 vault.wiki_folders.insert(relative);
                 continue;
             }
-            if !item.file_type().is_file() || !is_markdown(item.path()) {
+            if !item.file_type().is_file() {
                 continue;
             }
-            match fs::read_to_string(item.path()) {
-                Ok(text) => vault.index_entry(relative, text),
-                Err(_) => vault.skipped += 1,
+            let file_name = item.file_name().to_str();
+            if file_name == Some(crate::moodboard::MOODBOARD_FILE) {
+                match fs::read_to_string(item.path())
+                    .ok()
+                    .and_then(|raw| Some((crate::moodboard::Moodboard::parse(&raw).ok()?, raw)))
+                {
+                    Some(board) => {
+                        vault.moodboards.insert(relative, board);
+                    }
+                    None => vault.skipped += 1,
+                }
+                continue;
+            }
+            if file_name == Some(crate::kanban::KANBAN_FILE) {
+                match fs::read_to_string(item.path())
+                    .ok()
+                    .and_then(|raw| Some((crate::kanban::KanbanBoard::parse(&raw).ok()?, raw)))
+                {
+                    Some(board) => {
+                        vault.kanbans.insert(relative, board);
+                    }
+                    None => vault.skipped += 1,
+                }
+                continue;
+            }
+            if is_markdown(item.path()) {
+                match fs::read_to_string(item.path()) {
+                    Ok(text) => vault.index_entry(relative, text),
+                    Err(_) => vault.skipped += 1,
+                }
+                continue;
+            }
+            if let Some(kind) = classify_asset(item.path()) {
+                let size = item.metadata().map(|m| m.len()).unwrap_or(0);
+                vault.assets.insert(relative, AssetEntry { kind, size });
             }
         }
+        vault.index_boards();
         vault.index_wiki();
         vault.index_exports();
         Ok(vault)
+    }
+
+    pub(crate) fn index_boards(&mut self) {
+        let card_dirs: HashSet<PathBuf> = self
+            .kanbans
+            .keys()
+            .filter_map(|manifest| {
+                manifest
+                    .parent()
+                    .map(|dir| dir.join(crate::kanban::KANBAN_CARDS_DIR))
+            })
+            .collect();
+        for (path, entry) in &mut self.entries {
+            let in_cards_dir = path
+                .parent()
+                .is_some_and(|parent| card_dirs.contains(parent));
+            if in_cards_dir {
+                entry.kind = Kind::Card;
+                entry.draft_words = 0;
+                if let Ok(card) = crate::kanban::KanbanCard::parse(&entry.text, &file_title(path))
+                    && !card.meta.title.trim().is_empty()
+                {
+                    entry.title = card.meta.title;
+                }
+            } else if entry.kind == Kind::Card {
+                entry.kind = Kind::detect(path, &entry.text);
+            }
+        }
+        self.invalidate_references();
     }
 
     pub(crate) fn index_exports(&mut self) {
@@ -594,6 +761,7 @@ impl Vault {
             self.invalidate_references();
         } else {
             self.wiki_mentions.get_mut().remove(&path);
+            *self.incoming_refs.get_mut() = None;
         }
         self.entries.insert(path, entry);
         self.bump_content_revision();
@@ -606,6 +774,7 @@ impl Vault {
     fn invalidate_references(&mut self) {
         self.wiki_mentions.get_mut().clear();
         self.editor_references.get_mut().clear();
+        *self.incoming_refs.get_mut() = None;
         self.reference_revision = Rc::new(());
         self.bump_content_revision();
     }
@@ -1323,12 +1492,17 @@ impl Vault {
         if kind == Kind::Wiki
             && let Some(category) = path.parent().and_then(|folder| self.wiki_category(folder))
         {
+            let existing: HashSet<String> = wiki_facts(&text)
+                .into_iter()
+                .map(|fact| fact.name.to_ascii_lowercase())
+                .collect();
             let at = metadata_line(&text, "Also known as")
                 .map_or_else(|| wiki_prefix_end(&text), |(line, _)| line.end);
             let facts: String = category
-                .facts
-                .iter()
-                .map(|name| format!("- **{name}** : \n"))
+                .all_properties()
+                .into_iter()
+                .filter(|prop| !existing.contains(&prop.name.to_ascii_lowercase()))
+                .map(|prop| format!("- **{}** : {}\n", prop.name, prop.kind.default_value()))
                 .collect();
             if !facts.is_empty() {
                 text.insert_str(at, &format!("\n{facts}"));
@@ -1407,6 +1581,79 @@ impl Vault {
         self.create_wiki_directory(parent, name, description)
     }
 
+    pub fn create_wiki_category_with_schema(
+        &mut self,
+        parent: &Path,
+        name: &str,
+        category: WikiCategory,
+    ) -> Result<PathBuf> {
+        ensure!(
+            self.wiki_folders.contains(parent),
+            "This wiki category no longer exists"
+        );
+        self.run(|this| {
+            let name = visible_path(name)?;
+            ensure!(name.components().count() == 1, "Enter one folder name");
+            let metadata = (!category.is_empty())
+                .then(|| toml::to_string(&category))
+                .transpose()?;
+            let path = parent.join(name);
+            ensure!(
+                !this.folders.contains(&path) && !this.entries.contains_key(&path),
+                "{} already exists",
+                path.display()
+            );
+            this.record_folder(path.clone(), true);
+            if let Some(raw) = metadata {
+                this.record_category(path.clone(), category, raw);
+            }
+            Ok(path)
+        })
+    }
+
+    pub fn create_wiki_from_gdd_starter(
+        &mut self,
+        folder: &Path,
+        name: &str,
+        starter: &crate::gdd::GddStarter,
+        initial: &str,
+    ) -> Result<PathBuf> {
+        self.run(|this| {
+            let path = this.document_path(Kind::Wiki, folder, name)?;
+            let mut text = starter.render_entry(&file_title(&path));
+            if let Some(category) = path.parent().and_then(|parent| this.wiki_category(parent)) {
+                let existing: HashSet<String> = wiki_facts(&text)
+                    .into_iter()
+                    .map(|fact| fact.name.to_ascii_lowercase())
+                    .collect();
+                let at = wiki_facts(&text)
+                    .last()
+                    .map_or_else(
+                        || {
+                            metadata_line(&text, "Also known as")
+                                .map_or_else(|| wiki_prefix_end(&text), |(line, _)| line.end)
+                        },
+                        |fact| fact.span.end,
+                    );
+                let extra: String = category
+                    .all_properties()
+                    .into_iter()
+                    .filter(|prop| !existing.contains(&prop.name.to_ascii_lowercase()))
+                    .map(|prop| format!("- **{}** : {}\n", prop.name, prop.kind.default_value()))
+                    .collect();
+                if !extra.is_empty() {
+                    text.insert_str(at, &extra);
+                }
+            }
+            if !initial.trim().is_empty() {
+                append_line(&mut text, initial.trim_end());
+            }
+            let text = Kind::Wiki.preserve_at(&path, text);
+            this.create_file(&path, text)?;
+            Ok(path)
+        })
+    }
+
     fn create_wiki_directory(
         &mut self,
         parent: &Path,
@@ -1419,6 +1666,7 @@ impl Vault {
             let category = WikiCategory {
                 description: description.trim().to_owned(),
                 facts: Vec::new(),
+                properties: Vec::new(),
             };
             let metadata = (!category.description.is_empty())
                 .then(|| toml::to_string(&category))
@@ -1495,6 +1743,26 @@ impl Vault {
             .map(|(category, _)| category)
     }
 
+    pub fn wiki_property_def(&self, entry_path: &Path, fact_name: &str) -> Option<WikiPropertyDef> {
+        let mut cursor = entry_path.parent();
+        while let Some(folder) = cursor {
+            if wiki_root(folder).is_none() {
+                break;
+            }
+            if let Some(category) = self.wiki_category(folder)
+                && let Some(def) = category.property_def(fact_name)
+            {
+                return Some(def);
+            }
+            cursor = folder.parent();
+        }
+        None
+    }
+
+    pub fn asset_file(&self, rel: &Path) -> Option<PathBuf> {
+        store::safe_file(&self.root, rel, false).ok()
+    }
+
     pub fn save_wiki_category(&mut self, folder: &Path, category: WikiCategory) -> Result<()> {
         self.run(|this| {
             ensure!(
@@ -1508,8 +1776,31 @@ impl Vault {
     }
 
     pub fn wiki_fact_target(&self, path: &Path, value: &str) -> Option<PathBuf> {
+        let trimmed = value.trim();
+        if let Some(inner) = trimmed
+            .strip_prefix("[[")
+            .and_then(|s| s.strip_suffix("]]"))
+        {
+            let target_str = inner.split_once('|').map_or(inner, |(t, _)| t).trim();
+            return self
+                .resolve_any(path, target_str, true)
+                .filter(|target| target != path);
+        }
+        let looks_like_path = trimmed.starts_with("./")
+            || trimmed.starts_with("../")
+            || trimmed.contains('/')
+            || trimmed.ends_with(".toml")
+            || trimmed.ends_with(".md")
+            || self.assets.contains_key(Path::new(trimmed));
+        if looks_like_path
+            && let Some(target) = self
+                .resolve_any(path, trimmed, false)
+                .filter(|target| target != path)
+        {
+            return Some(target);
+        }
         let target = self
-            .resolve(path, value.trim(), true)
+            .resolve(path, trimmed, true)
             .filter(|target| self.entries[target].kind == Kind::Wiki && target != path);
         target.or_else(|| {
             self.mentions(path, value).into_iter().find_map(|mention| {
@@ -1681,6 +1972,864 @@ impl Vault {
             let path = store::unique_asset_path(extension);
             this.record_asset(path.clone(), bytes.to_vec());
             Ok(path)
+        })
+    }
+
+    pub fn store_asset(
+        &mut self,
+        folder: Option<&Path>,
+        stem: Option<&str>,
+        extension: &str,
+        bytes: &[u8],
+    ) -> Result<PathBuf> {
+        self.run(|this| {
+            let folder = folder.unwrap_or_else(|| Path::new(DEFAULT_ASSETS_FOLDER));
+            if !folder.as_os_str().is_empty() {
+                visible_path(&portable_path(folder))?;
+            }
+            let existing: BTreeSet<PathBuf> = this.assets.keys().cloned().collect();
+            let path = assets::unique_named_asset_path(folder, stem, extension, &existing);
+            this.record_asset(path.clone(), bytes.to_vec());
+            Ok(path)
+        })
+    }
+
+    pub fn create_moodboard(&mut self, directory: &Path, name: &str) -> Result<PathBuf> {
+        self.run(|this| {
+            let name = visible_path(name)?;
+            ensure!(name.components().count() == 1, "Enter one moodboard name");
+            let folder = directory.join(name);
+            let manifest = folder.join(crate::moodboard::MOODBOARD_FILE);
+            ensure!(
+                !this.folders.contains(&folder)
+                    && !this.entries.contains_key(&folder)
+                    && !this.moodboards.contains_key(&manifest),
+                "{} already exists",
+                folder.display()
+            );
+            let title = name.to_string_lossy().into_owned();
+            let board = crate::moodboard::Moodboard::new(title);
+            let raw = board.to_toml()?;
+            this.record_folder(folder, true);
+            this.record_moodboard(manifest.clone(), board, raw);
+            this.reindex_boards_recorded();
+            Ok(manifest)
+        })
+    }
+
+    pub fn save_moodboard(
+        &mut self,
+        path: &Path,
+        board: crate::moodboard::Moodboard,
+    ) -> Result<()> {
+        self.run(|this| {
+            ensure!(
+                this.moodboards.contains_key(path),
+                "The moodboard is missing"
+            );
+            let raw = board.to_toml()?;
+            this.record_moodboard(path.to_owned(), board, raw);
+            this.invalidate_references();
+            Ok(())
+        })
+    }
+
+    pub fn moodboard_asset_file(&self, manifest_path: &Path, rel_path: &str) -> Option<PathBuf> {
+        let trimmed = rel_path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let rel = normalized_join(manifest_path.parent()?, Path::new(trimmed))?;
+        store::safe_file(&self.root, &rel, false).ok()
+    }
+
+    pub fn moodboard_parent_chain(&self, manifest_path: &Path) -> Vec<PathBuf> {
+        if !self.moodboards.contains_key(manifest_path) {
+            return Vec::new();
+        }
+        let mut chain = Vec::new();
+        if let Some(dir) = manifest_path.parent() {
+            let mut cur = dir.parent();
+            while let Some(ancestor) = cur {
+                let candidate = ancestor.join(crate::moodboard::MOODBOARD_FILE);
+                if self.moodboards.contains_key(&candidate) {
+                    chain.push(candidate);
+                }
+                cur = ancestor.parent();
+            }
+        }
+        chain.reverse();
+        if chain.is_empty() {
+            let mut seen = HashSet::from([manifest_path.to_owned()]);
+            let mut current = manifest_path.to_owned();
+            let mut linked = Vec::new();
+            while seen.len() < 16 {
+                let parents: Vec<PathBuf> = self
+                    .incoming_refs(&current)
+                    .into_iter()
+                    .filter_map(|r| match r {
+                        RefSource::Moodboard(p) if p != current => Some(p),
+                        _ => None,
+                    })
+                    .collect();
+                if parents.len() != 1 {
+                    break;
+                }
+                let parent = parents.into_iter().next().unwrap();
+                if !seen.insert(parent.clone()) {
+                    break;
+                }
+                linked.push(parent.clone());
+                current = parent;
+            }
+            linked.reverse();
+            chain = linked;
+        }
+        chain.push(manifest_path.to_owned());
+        chain
+    }
+
+    pub fn create_sub_moodboard(
+        &mut self,
+        parent_manifest: &Path,
+        name: &str,
+        x: f32,
+        y: f32,
+    ) -> Result<(PathBuf, String)> {
+        self.run(|this| {
+            let (mut parent_board, _) = this
+                .moodboards
+                .get(parent_manifest)
+                .cloned()
+                .context("The parent moodboard is missing")?;
+            let parent_dir = parent_manifest
+                .parent()
+                .context("Invalid moodboard path")?
+                .to_owned();
+            let sub_path = this.create_moodboard(&parent_dir, name)?;
+            let rel = portable_path(&relative_path(parent_manifest, &sub_path)).into_owned();
+            let item_id = parent_board.add_item(crate::moodboard::BoardItem {
+                kind: crate::moodboard::BoardItemKind::Board,
+                title: Some(name.trim().to_owned()),
+                path: Some(rel),
+                x,
+                y,
+                w: 224.0,
+                h: 120.0,
+                ..Default::default()
+            });
+            this.save_moodboard(parent_manifest, parent_board)?;
+            Ok((sub_path, item_id))
+        })
+    }
+
+    pub fn add_moodboard_asset_item(
+        &mut self,
+        manifest_path: &Path,
+        stem: Option<&str>,
+        extension: &str,
+        bytes: &[u8],
+        x: f32,
+        y: f32,
+    ) -> Result<String> {
+        self.run(|this| {
+            let (mut board, _) = this
+                .moodboards
+                .get(manifest_path)
+                .cloned()
+                .context("The moodboard is missing")?;
+            let asset = this.store_asset(None, stem, extension, bytes)?;
+            let rel = portable_path(&relative_path(manifest_path, &asset)).into_owned();
+            let item_id = board.add_item(crate::moodboard::BoardItem {
+                kind: crate::moodboard::BoardItemKind::Asset,
+                path: Some(rel),
+                caption: stem.map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned),
+                x,
+                y,
+                w: 260.0,
+                h: 200.0,
+                ..Default::default()
+            });
+            this.save_moodboard(manifest_path, board)?;
+            Ok(item_id)
+        })
+    }
+
+    pub fn promote_moodboard_note_to_doc(
+        &mut self,
+        manifest_path: &Path,
+        item_id: &str,
+    ) -> Result<PathBuf> {
+        self.run(|this| {
+            let (mut board, _) = this
+                .moodboards
+                .get(manifest_path)
+                .cloned()
+                .context("The moodboard is missing")?;
+            let idx = board
+                .items
+                .iter()
+                .position(|i| i.id == item_id)
+                .context("The moodboard item is missing")?;
+            ensure!(
+                board.items[idx].kind == crate::moodboard::BoardItemKind::Note,
+                "Only inline notes can be promoted to documents"
+            );
+            let item = &board.items[idx];
+            let body = item.text.clone().unwrap_or_default();
+            let raw_title = item
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    body.lines()
+                        .map(|l| l.trim().trim_start_matches('#').trim())
+                        .find(|l| !l.is_empty())
+                })
+                .unwrap_or("Note")
+                .to_owned();
+            let sanitized: String = raw_title
+                .chars()
+                .map(|c| {
+                    if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                        || c.is_control()
+                    {
+                        ' '
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            let base = sanitized.split_whitespace().collect::<Vec<_>>().join(" ");
+            let base = if base.is_empty() { "Note".to_owned() } else { base };
+            let dir = Path::new(Kind::Text.folder());
+            let mut candidate = base.clone();
+            let mut suffix = 2usize;
+            while this.entries.contains_key(&dir.join(format!("{candidate}.md"))) {
+                candidate = format!("{base} {suffix}");
+                suffix += 1;
+            }
+            let doc_path = this.create_initialized(Kind::Text, dir, &candidate, &body)?;
+            let rel = portable_path(&relative_path(manifest_path, &doc_path)).into_owned();
+            board.items[idx].kind = crate::moodboard::BoardItemKind::Doc;
+            board.items[idx].path = Some(rel);
+            board.items[idx].text = None;
+            board.items[idx].title = Some(raw_title);
+            this.save_moodboard(manifest_path, board)?;
+            Ok(doc_path)
+        })
+    }
+
+    pub fn create_kanban(&mut self, directory: &Path, name: &str) -> Result<PathBuf> {
+        self.run(|this| {
+            let name = visible_path(name)?;
+            ensure!(name.components().count() == 1, "Enter one kanban board name");
+            let folder = directory.join(name);
+            let manifest = folder.join(crate::kanban::KANBAN_FILE);
+            let cards_dir = folder.join(crate::kanban::KANBAN_CARDS_DIR);
+            ensure!(
+                !this.folders.contains(&folder)
+                    && !this.entries.contains_key(&folder)
+                    && !this.kanbans.contains_key(&manifest),
+                "{} already exists",
+                folder.display()
+            );
+            let title = name.to_string_lossy().into_owned();
+            let board = crate::kanban::KanbanBoard::new(title);
+            let raw = board.to_toml()?;
+            this.record_folder(folder, true);
+            this.record_folder(cards_dir, false);
+            this.record_kanban(manifest.clone(), board, raw);
+            this.reindex_boards_recorded();
+            Ok(manifest)
+        })
+    }
+
+    pub fn save_kanban(&mut self, path: &Path, board: crate::kanban::KanbanBoard) -> Result<()> {
+        self.run(|this| {
+            ensure!(
+                this.kanbans.contains_key(path),
+                "The kanban board is missing"
+            );
+            let raw = board.to_toml()?;
+            this.record_kanban(path.to_owned(), board, raw);
+            this.reindex_boards_recorded();
+            Ok(())
+        })
+    }
+
+    pub fn create_kanban_card(
+        &mut self,
+        board_path: &Path,
+        column_id: &str,
+        mut card: crate::kanban::KanbanCard,
+    ) -> Result<PathBuf> {
+        self.run(|this| {
+            let (mut board, _) = this
+                .kanbans
+                .get(board_path)
+                .cloned()
+                .context("The kanban board is missing")?;
+            let col_index = board
+                .columns
+                .iter()
+                .position(|c| c.id == column_id)
+                .with_context(|| format!("Column '{column_id}' is missing"))?;
+            let board_dir = board_path
+                .parent()
+                .context("Invalid kanban board path")?;
+            let cards_dir = board_dir.join(crate::kanban::KANBAN_CARDS_DIR);
+            let base_slug = crate::kanban::slugify_card_id(if card.meta.id.trim().is_empty() {
+                &card.meta.title
+            } else {
+                &card.meta.id
+            });
+            let mut slug = base_slug.clone();
+            let mut suffix = 2usize;
+            while this
+                .entries
+                .contains_key(&cards_dir.join(format!("{slug}.md")))
+            {
+                slug = format!("{base_slug}-{suffix}");
+                suffix += 1;
+            }
+            card.meta.id = slug.clone();
+            card.meta.column = column_id.to_owned();
+            if card.meta.title.trim().is_empty() {
+                card.meta.title = slug.clone();
+            }
+            let card_path = cards_dir.join(format!("{slug}.md"));
+            let markdown = card.to_markdown()?;
+            board.columns[col_index].cards.push(slug);
+            let raw = board.to_toml()?;
+            this.record_entry(card_path.clone(), markdown);
+            this.record_kanban(board_path.to_owned(), board, raw);
+            this.reindex_boards_recorded();
+            Ok(card_path)
+        })
+    }
+
+    pub fn create_kanban_card_from_wiki_category(
+        &mut self,
+        board_path: &Path,
+        column_id: &str,
+        category_folder: &Path,
+    ) -> Result<PathBuf> {
+        self.run(|this| {
+            ensure!(
+                this.wiki_folders.contains(category_folder),
+                "The wiki category is missing"
+            );
+            let mut entries: Vec<(PathBuf, String)> = this
+                .entries
+                .iter()
+                .filter(|(path, entry)| {
+                    entry.kind == Kind::Wiki && path.starts_with(category_folder)
+                })
+                .map(|(path, entry)| (path.clone(), entry.title.clone()))
+                .collect();
+            entries.sort_by_key(|a| a.1.to_lowercase());
+            let category_name = category_folder
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Category")
+                .to_owned();
+            let board_dir = board_path
+                .parent()
+                .context("Invalid kanban board path")?;
+            let cards_dir = board_dir.join(crate::kanban::KANBAN_CARDS_DIR);
+            let base_slug = crate::kanban::slugify_card_id(&category_name);
+            let mut slug = base_slug.clone();
+            let mut suffix = 2usize;
+            while this
+                .entries
+                .contains_key(&cards_dir.join(format!("{slug}.md")))
+            {
+                slug = format!("{base_slug}-{suffix}");
+                suffix += 1;
+            }
+            let card_path = cards_dir.join(format!("{slug}.md"));
+            let card = crate::kanban::build_category_checklist_card(
+                &card_path,
+                &slug,
+                &category_name,
+                Some(category_folder),
+                &entries,
+                column_id,
+            );
+            this.create_kanban_card(board_path, column_id, card)
+        })
+    }
+
+    fn wiki_category_entries_sorted(&self, category_folder: &Path) -> Vec<(PathBuf, String)> {
+        let mut entries: Vec<(PathBuf, String)> = self
+            .entries
+            .iter()
+            .filter(|(path, entry)| entry.kind == Kind::Wiki && path.starts_with(category_folder))
+            .map(|(path, entry)| (path.clone(), entry.title.clone()))
+            .collect();
+        entries.sort_by_key(|a| a.1.to_lowercase());
+        entries
+    }
+
+    fn resolve_card_wiki_category(
+        &self,
+        card_path: &Path,
+        card: &crate::kanban::KanbanCard,
+    ) -> Option<PathBuf> {
+        if let Some(folder) = card.source_category_path(card_path)
+            && self.wiki_folders.contains(&folder)
+        {
+            return Some(folder);
+        }
+        // Backfill older category-checklist cards created before `source_category` existed:
+        // title matches a wiki category folder name and every linked item is a wiki entry under it.
+        if card.meta.source_category.is_none()
+            && !card.meta.links.is_empty()
+            && !card.checklist_items().is_empty()
+            && let Some(card_dir) = card_path.parent()
+        {
+            let linked_paths: Vec<PathBuf> = card
+                .meta
+                .links
+                .iter()
+                .filter_map(|raw| normalized_join(card_dir, Path::new(raw.trim())))
+                .collect();
+            if linked_paths.len() == card.meta.links.len()
+                && linked_paths.iter().all(|p| {
+                    self.entries
+                        .get(p)
+                        .is_some_and(|e| e.kind == Kind::Wiki)
+                })
+            {
+                let matching: Vec<&PathBuf> = self
+                    .wiki_folders
+                    .iter()
+                    .filter(|folder| {
+                        folder
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|name| name == card.meta.title)
+                            && linked_paths.iter().all(|p| p.starts_with(folder))
+                    })
+                    .collect();
+                if matching.len() == 1 {
+                    return Some(matching[0].clone());
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn sync_wiki_category_kanban_cards_recorded(&mut self) {
+        let card_paths: Vec<PathBuf> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.kind == Kind::Card)
+            .map(|(path, _)| path.clone())
+            .collect();
+        let mut updates: Vec<(PathBuf, String)> = Vec::new();
+        for card_path in card_paths {
+            let Some(entry) = self.entries.get(&card_path) else {
+                continue;
+            };
+            let fallback_id = card_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("card");
+            let Ok(mut card) = crate::kanban::KanbanCard::parse(&entry.text, fallback_id) else {
+                continue;
+            };
+            let Some(category_folder) = self.resolve_card_wiki_category(&card_path, &card) else {
+                continue;
+            };
+            let entries = self.wiki_category_entries_sorted(&category_folder);
+            if card.sync_wiki_category_entries(&card_path, &category_folder, &entries)
+                && let Ok(markdown) = card.to_markdown()
+                && markdown != entry.text
+            {
+                updates.push((card_path, markdown));
+            }
+        }
+        for (path, markdown) in updates {
+            self.record_entry(path, markdown);
+        }
+    }
+
+    pub fn sync_kanban_board_categories(&mut self, board_path: &Path) -> Result<bool> {
+        self.run(|this| {
+            let Some(board_dir) = board_path.parent() else {
+                return Ok(false);
+            };
+            let cards_dir = board_dir.join(crate::kanban::KANBAN_CARDS_DIR);
+            let card_paths: Vec<PathBuf> = this
+                .entries
+                .iter()
+                .filter(|(path, entry)| entry.kind == Kind::Card && path.starts_with(&cards_dir))
+                .map(|(path, _)| path.clone())
+                .collect();
+            let mut updates: Vec<(PathBuf, String)> = Vec::new();
+            for card_path in card_paths {
+                let Some(entry) = this.entries.get(&card_path) else {
+                    continue;
+                };
+                let fallback_id = card_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("card");
+                let Ok(mut card) = crate::kanban::KanbanCard::parse(&entry.text, fallback_id) else {
+                    continue;
+                };
+                let Some(category_folder) = this.resolve_card_wiki_category(&card_path, &card)
+                else {
+                    continue;
+                };
+                let entries = this.wiki_category_entries_sorted(&category_folder);
+                if card.sync_wiki_category_entries(&card_path, &category_folder, &entries)
+                    && let Ok(markdown) = card.to_markdown()
+                    && markdown != entry.text
+                {
+                    updates.push((card_path, markdown));
+                }
+            }
+            let any = !updates.is_empty();
+            for (path, markdown) in updates {
+                this.record_entry(path, markdown);
+            }
+            Ok(any)
+        })
+    }
+
+    pub fn create_kanban_card_for_doc(
+        &mut self,
+        board_path: &Path,
+        column_id: Option<&str>,
+        doc_path: &Path,
+        title: Option<&str>,
+    ) -> Result<PathBuf> {
+        self.run(|this| {
+            let entry = this
+                .entries
+                .get(doc_path)
+                .context("The document is missing")?;
+            let (board, _) = this
+                .kanbans
+                .get(board_path)
+                .context("The kanban board is missing")?;
+            let col_id = match column_id {
+                Some(id) => {
+                    ensure!(
+                        board.columns.iter().any(|c| c.id == id),
+                        "Column '{id}' is missing"
+                    );
+                    id.to_owned()
+                }
+                None => board
+                    .columns
+                    .first()
+                    .context("The kanban board has no columns")?
+                    .id
+                    .clone(),
+            };
+            let card_title = title
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&entry.title)
+                .to_owned();
+            let board_dir = board_path
+                .parent()
+                .context("Invalid kanban board path")?;
+            let rel = portable_path(&relative_path(
+                &board_dir.join(crate::kanban::KANBAN_CARDS_DIR).join("card.md"),
+                doc_path,
+            ))
+            .into_owned();
+            let card = crate::kanban::KanbanCard {
+                meta: crate::kanban::KanbanCardMeta {
+                    title: card_title,
+                    column: col_id.clone(),
+                    links: vec![rel],
+                    ..Default::default()
+                },
+                body: String::new(),
+            };
+            this.create_kanban_card(board_path, &col_id, card)
+        })
+    }
+
+    pub fn pin_doc_to_moodboard(&mut self, board_path: &Path, doc_path: &Path) -> Result<String> {
+        self.run(|this| {
+            let entry = this
+                .entries
+                .get(doc_path)
+                .context("The document is missing")?;
+            let entry_title = entry.title.clone();
+            let (mut board, _) = this
+                .moodboards
+                .get(board_path)
+                .cloned()
+                .context("The moodboard is missing")?;
+            let (x, y) = match board.content_bounds() {
+                Some((_, min_y, max_x, _)) => (max_x + 40.0, min_y),
+                None => (80.0, 80.0),
+            };
+            let rel = portable_path(&relative_path(board_path, doc_path)).into_owned();
+            let item_id = board.add_item(crate::moodboard::BoardItem {
+                kind: crate::moodboard::BoardItemKind::Doc,
+                path: Some(rel),
+                title: Some(entry_title),
+                x,
+                y,
+                w: 220.0,
+                h: 120.0,
+                ..Default::default()
+            });
+            let raw = board.to_toml()?;
+            this.record_moodboard(board_path.to_owned(), board, raw);
+            this.reindex_boards_recorded();
+            Ok(item_id)
+        })
+    }
+
+    pub fn kanban_card_path(board_path: &Path, card_id: &str) -> PathBuf {
+        board_path
+            .parent()
+            .unwrap_or(Path::new(""))
+            .join(crate::kanban::KANBAN_CARDS_DIR)
+            .join(format!("{card_id}.md"))
+    }
+
+    pub fn kanban_cards(&self, board_path: &Path) -> BTreeMap<String, crate::kanban::KanbanCard> {
+        let Some(board_dir) = board_path.parent() else {
+            return BTreeMap::new();
+        };
+        let cards_dir = board_dir.join(crate::kanban::KANBAN_CARDS_DIR);
+        let mut cards = BTreeMap::new();
+        for (path, entry) in &self.entries {
+            if path.parent() != Some(cards_dir.as_path()) {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            if stem.is_empty() {
+                continue;
+            }
+            let card = crate::kanban::KanbanCard::parse(&entry.text, stem).unwrap_or_else(|_| {
+                crate::kanban::KanbanCard {
+                    meta: crate::kanban::KanbanCardMeta {
+                        id: stem.to_owned(),
+                        title: entry.title.clone(),
+                        ..Default::default()
+                    },
+                    body: entry.text.clone(),
+                }
+            });
+            cards.insert(stem.to_owned(), card);
+        }
+        cards
+    }
+
+    pub fn card_cover(&self, card_path: &Path) -> Option<PathBuf> {
+        let entry = self.entries.get(card_path)?;
+        let stem = card_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let card = crate::kanban::KanbanCard::parse(&entry.text, stem).ok()?;
+        let rel = card.cover_path(card_path)?;
+        store::safe_file(&self.root, &rel, false).ok()
+    }
+
+    pub fn update_kanban_card(
+        &mut self,
+        board_path: &Path,
+        card_path: &Path,
+        card: crate::kanban::KanbanCard,
+    ) -> Result<()> {
+        self.run(|this| {
+            let (mut board, _) = this
+                .kanbans
+                .get(board_path)
+                .cloned()
+                .context("The kanban board is missing")?;
+            ensure!(
+                this.entries.contains_key(card_path),
+                "The kanban card is missing"
+            );
+            let stem = card_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&card.meta.id);
+            let current_col = board
+                .columns
+                .iter()
+                .find(|col| col.cards.iter().any(|id| id == stem))
+                .map(|col| col.id.clone());
+            let markdown = card.to_markdown()?;
+            this.record_entry(card_path.to_owned(), markdown);
+            if !card.meta.column.is_empty() && current_col.as_deref() != Some(&card.meta.column) {
+                board.move_card(stem, &card.meta.column, None)?;
+                let raw = board.to_toml()?;
+                this.record_kanban(board_path.to_owned(), board, raw);
+            }
+            this.reindex_boards_recorded();
+            Ok(())
+        })
+    }
+
+    pub fn move_kanban_card(
+        &mut self,
+        board_path: &Path,
+        card_id: &str,
+        to_column: &str,
+        index: Option<usize>,
+    ) -> Result<()> {
+        self.run(|this| {
+            let (mut board, _) = this
+                .kanbans
+                .get(board_path)
+                .cloned()
+                .context("The kanban board is missing")?;
+            board.move_card(card_id, to_column, index)?;
+            let raw = board.to_toml()?;
+            this.record_kanban(board_path.to_owned(), board, raw);
+            let card_path = Self::kanban_card_path(board_path, card_id);
+            if let Some(entry) = this.entries.get(&card_path)
+                && let Ok(mut card) = crate::kanban::KanbanCard::parse(&entry.text, card_id)
+                && card.meta.column != to_column
+            {
+                card.meta.column = to_column.to_owned();
+                let md = card.to_markdown()?;
+                this.record_entry(card_path, md);
+            }
+            this.reindex_boards_recorded();
+            Ok(())
+        })
+    }
+
+    pub fn delete_kanban_card(&mut self, board_path: &Path, card_id: &str) -> Result<()> {
+        self.run(|this| {
+            let (mut board, _) = this
+                .kanbans
+                .get(board_path)
+                .cloned()
+                .context("The kanban board is missing")?;
+            for col in &mut board.columns {
+                col.cards.retain(|id| id != card_id);
+            }
+            let raw = board.to_toml()?;
+            this.record_kanban(board_path.to_owned(), board, raw);
+            let card_path = Self::kanban_card_path(board_path, card_id);
+            if this.entries.contains_key(&card_path) {
+                this.record_remove_entry(&card_path);
+            }
+            this.reindex_boards_recorded();
+            Ok(())
+        })
+    }
+
+    pub fn delete_kanban_column(
+        &mut self,
+        board_path: &Path,
+        column_id: &str,
+        move_cards_to: Option<&str>,
+    ) -> Result<()> {
+        self.run(|this| {
+            let (mut board, _) = this
+                .kanbans
+                .get(board_path)
+                .cloned()
+                .context("The kanban board is missing")?;
+            let moved = board.delete_column(column_id, move_cards_to)?;
+            if let Some(dest) = move_cards_to {
+                for card_id in &moved {
+                    let card_path = Self::kanban_card_path(board_path, card_id);
+                    if let Some(entry) = this.entries.get(&card_path)
+                        && let Ok(mut card) = crate::kanban::KanbanCard::parse(&entry.text, card_id)
+                        && card.meta.column != dest
+                    {
+                        card.meta.column = dest.to_owned();
+                        let md = card.to_markdown()?;
+                        this.record_entry(card_path, md);
+                    }
+                }
+            }
+            let raw = board.to_toml()?;
+            this.record_kanban(board_path.to_owned(), board, raw);
+            this.reindex_boards_recorded();
+            Ok(())
+        })
+    }
+
+    pub fn set_kanban_card_cover(
+        &mut self,
+        board_path: &Path,
+        card_path: &Path,
+        stem: Option<&str>,
+        extension: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.run(|this| {
+            let entry = this
+                .entries
+                .get(card_path)
+                .context("The kanban card is missing")?;
+            let card_id = card_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            let mut card = crate::kanban::KanbanCard::parse(&entry.text, card_id)?;
+            let asset = this.store_asset(None, stem, extension, bytes)?;
+            let rel = portable_path(&relative_path(card_path, &asset)).into_owned();
+            card.meta.cover = Some(rel);
+            this.update_kanban_card(board_path, card_path, card)
+        })
+    }
+
+    pub fn remove_kanban_card_cover(
+        &mut self,
+        board_path: &Path,
+        card_path: &Path,
+    ) -> Result<()> {
+        self.run(|this| {
+            let entry = this
+                .entries
+                .get(card_path)
+                .context("The kanban card is missing")?;
+            let card_id = card_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            let mut card = crate::kanban::KanbanCard::parse(&entry.text, card_id)?;
+            card.meta.cover = None;
+            this.update_kanban_card(board_path, card_path, card)
+        })
+    }
+
+    pub fn toggle_kanban_card_checkbox(
+        &mut self,
+        board_path: &Path,
+        card_path: &Path,
+        item_index: usize,
+    ) -> Result<()> {
+        self.run(|this| {
+            let entry = this
+                .entries
+                .get(card_path)
+                .context("The kanban card is missing")?;
+            let card_id = card_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            let mut card = crate::kanban::KanbanCard::parse(&entry.text, card_id)?;
+            ensure!(
+                card.toggle_checklist_item(item_index),
+                "Checklist item not found"
+            );
+            this.update_kanban_card(board_path, card_path, card)
         })
     }
 
@@ -2378,13 +3527,18 @@ pub(crate) fn explicit_relative_url(from: &Path, to: &Path) -> String {
 
 fn frontmatter_end(text: &str) -> usize {
     let mut lines = text.split_inclusive('\n');
-    let Some(first) = lines.next().filter(|line| line.trim_end() == "---") else {
+    let Some(first) = lines.next() else {
         return 0;
+    };
+    let fence = match first.trim_end() {
+        "---" => "---",
+        "+++" => "+++",
+        _ => return 0,
     };
     let mut offset = first.len();
     for line in lines {
         offset += line.len();
-        if line.trim_end() == "---" {
+        if line.trim_end() == fence {
             return offset;
         }
     }
@@ -2679,7 +3833,7 @@ fn append_md(path: &Path) -> PathBuf {
     name.into()
 }
 
-fn relative_path(from: &Path, to: &Path) -> PathBuf {
+pub(crate) fn relative_path(from: &Path, to: &Path) -> PathBuf {
     let base: Vec<_> = from
         .parent()
         .unwrap_or(Path::new(""))
@@ -3138,5 +4292,62 @@ mod tests {
             previous
         );
         assert!(!directory.path().join("Texts/Part I/Chapter 2.md").exists());
+    }
+
+    #[test]
+    fn gdd_categories_embed_refs_and_cross_surface_helpers_persist() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(directory.path()).unwrap();
+        let wiki = vault.create_wiki("GDD", "Game design").unwrap();
+        // Legacy `.twome-category.toml` without `properties` loads cleanly.
+        let legacy: WikiCategory = toml::from_str("description = \"Legacy\"\nfacts = [\"Rank\"]\n").unwrap();
+        assert!(legacy.properties.is_empty());
+        assert_eq!(legacy.all_properties().len(), 1);
+        assert_eq!(legacy.all_properties()[0].kind, WikiPropertyKind::Text);
+
+        let enemy_starter = crate::gdd::find_gdd_starter("enemy").unwrap();
+        let enemies = vault
+            .create_wiki_category_with_schema(&wiki, "Enemies", enemy_starter.category(""))
+            .unwrap();
+        let nested = vault
+            .create_wiki_category(&enemies, "Bosses", "Major encounters")
+            .unwrap();
+        let moodboard = vault.create_moodboard(Path::new("Boards"), "Bosses").unwrap();
+        let kanban = vault.create_kanban(Path::new("Kanban"), "Sprint").unwrap();
+        let asset = vault
+            .store_asset(None, Some("boss-ref"), "png", b"png-bytes")
+            .unwrap();
+
+        let doc = vault
+            .create_wiki_from_gdd_starter(&nested, "Iron Warden", enemy_starter, "")
+            .unwrap();
+        let mut body = vault.entries[&doc].text.clone();
+        body.push_str(&format!(
+            "\n```moodboard\nBoards/Bosses\n```\n\n```kanban\nKanban/Sprint\n```\n\n```gallery\n{}\n```\n",
+            portable_path(&relative_path(&doc, &asset))
+        ));
+        vault.save(&doc, body).unwrap();
+
+        let card_path = vault
+            .create_kanban_card_for_doc(&kanban, None, &doc, None)
+            .unwrap();
+        let item_id = vault.pin_doc_to_moodboard(&moodboard, &doc).unwrap();
+        assert!(!item_id.is_empty());
+
+        let reopened = Vault::open(directory.path()).unwrap();
+        assert_eq!(
+            reopened.wiki_property_def(&doc, "Boss").unwrap().kind,
+            WikiPropertyKind::Toggle
+        );
+        assert_eq!(
+            reopened.wiki_property_def(&doc, "Palette").unwrap().kind,
+            WikiPropertyKind::Color
+        );
+        assert!(reopened.incoming_refs(&moodboard).contains(&RefSource::WikiEntry(doc.clone())));
+        assert!(reopened.incoming_refs(&kanban).contains(&RefSource::WikiEntry(doc.clone())));
+        assert!(reopened.incoming_refs(&asset).contains(&RefSource::WikiEntry(doc.clone())));
+        let doc_refs = reopened.incoming_refs(&doc);
+        assert!(doc_refs.contains(&RefSource::KanbanCard(card_path)));
+        assert!(doc_refs.contains(&RefSource::Moodboard(moodboard)));
     }
 }

@@ -35,6 +35,7 @@ pub(super) struct Updates {
     appimage: Option<PathBuf>,
     dismissed: bool,
     include_prereleases: bool,
+    android_installer: config::AndroidInstaller,
     status: Status,
     task: Option<Task<()>>,
 }
@@ -48,6 +49,7 @@ impl Updates {
                 .filter(|path| updates::is_appimage(path)),
             dismissed: false,
             include_prereleases: config::include_prereleases(config_dir),
+            android_installer: config::android_installer(config_dir),
             status: Status::Unchecked,
             task: None,
         }
@@ -119,6 +121,20 @@ impl Workspace {
         }
     }
 
+    fn set_android_installer(&mut self, mode: config::AndroidInstaller, cx: &mut Context<Self>) {
+        if self.updates.pending_restart() || self.updates.android_installer == mode {
+            return;
+        }
+        match config::write_android_installer(&self.config_dir, mode) {
+            Ok(()) => {
+                self.updates.android_installer = mode;
+                self.form_error = None;
+                cx.notify();
+            }
+            Err(error) => self.set_status(error, cx),
+        }
+    }
+
     fn install_update(&mut self, cx: &mut Context<Self>) {
         let update = match &self.updates.status {
             Status::Available(update, _) | Status::Android(update, _) if update.can_verify => {
@@ -129,12 +145,13 @@ impl Workspace {
         if let Some(phone) = &self.mobile {
             let provider = phone.provider.clone();
             let directory = self.config_dir.clone();
+            let mode = self.updates.android_installer;
             if !self.flush(cx) {
                 return;
             }
             self.updates.status = Status::Installing;
             let task = cx.background_spawn(async move {
-                let result = updates::install_android(provider.as_ref(), &directory, &update);
+                let result = updates::install_android(provider.as_ref(), &directory, &update, mode);
                 (update, result)
             });
             self.updates.task = Some(cx.spawn(async move |view, cx| {
@@ -241,7 +258,14 @@ impl Workspace {
                         "Continue",
                     ),
                     ApkInstallStatus::Prompted => (
-                        "Confirm the update in Android’s installer. If you cancelled, you can retry.",
+                        match self.updates.android_installer {
+                            config::AndroidInstaller::Session => {
+                                "Confirm the update in Android’s installer. If you cancelled, you can retry."
+                            }
+                            config::AndroidInstaller::System => {
+                                "Choose your APK installer (such as Shizuku / Install with Options) to finish updating, or tap Retry."
+                            }
+                        },
                         "Retry",
                     ),
                 };
@@ -354,6 +378,41 @@ impl Workspace {
                         });
                     }),
             )
+            .when(self.mobile.is_some(), |col| {
+                let active = self.updates.android_installer;
+                let disabled = self.updates.pending_restart();
+                col.child(
+                    column()
+                        .gap_1()
+                        .pt_1()
+                        .child(small_label("APK installer", colors.fg_muted))
+                        .child(row().flex_wrap().gap_1p5().children(
+                            config::AndroidInstaller::ALL.into_iter().map(|mode| {
+                                let selected = mode == active;
+                                let selector = format!("android-installer-{}", mode.as_str());
+                                gpui::div()
+                                    .debug_selector(move || selector.clone())
+                                    .child(
+                                        Button::new(
+                                            format!("installer-mode-{}", mode.as_str()),
+                                            mode.label(),
+                                        )
+                                        .size(ControlSize::Md)
+                                        .variant(if selected {
+                                            ButtonVariant::Primary
+                                        } else {
+                                            ButtonVariant::Subtle
+                                        })
+                                        .disabled(disabled)
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.set_android_installer(mode, cx);
+                                        })),
+                                    )
+                            }),
+                        ))
+                        .child(small_label(active.description(), colors.fg_muted)),
+                )
+            })
             .children(status)
     }
 }

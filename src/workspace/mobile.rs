@@ -5,11 +5,13 @@ type MobileExportTarget = (
 );
 
 pub(super) mod drag;
+mod kanban;
 mod library;
 mod links;
 pub(super) use links::link_hold;
 mod media;
 pub(super) use media::Media;
+mod moodboard;
 mod edits;
 mod navigation;
 mod overview;
@@ -55,6 +57,8 @@ pub(super) enum Destination {
     Follow(PathBuf, Option<usize>),
     Contents,
     Chapter(PathBuf),
+    Moodboard(PathBuf),
+    Kanban(PathBuf),
     PluginView {
         plugin_id: String,
         view_id: String,
@@ -214,6 +218,12 @@ impl Workspace {
                 if workspace.phone().files.join("Vault").join(&path).exists() {
                     workspace.open_mobile(0, path, None, window, cx);
                 }
+            }
+            Location::Moodboard { id, path } => {
+                workspace.load_mobile_home(id, HomeStart::Moodboard(path), window, cx);
+            }
+            Location::Kanban { id, path } => {
+                workspace.load_mobile_home(id, HomeStart::Kanban(path), window, cx);
             }
             Location::PluginView {
                 id,
@@ -379,6 +389,7 @@ impl Workspace {
     pub(super) fn reload_vault_metadata(&mut self, cx: &mut Context<Self>) {
         if let Some(root) = self.vault.as_ref().map(|v| v.root.clone()) {
             self.vault_spellcheck = crate::spellcheck::load_vault_spell_config(&root);
+            self.vault_modules = crate::vault::load_vault_modules(&root);
             self.spellcheck_wiki_rev = None;
             self.reload_spellchecker(cx);
         }
@@ -1117,6 +1128,12 @@ impl Workspace {
             Destination::Export => return self.open_mobile_export(window, cx),
             Destination::Library => return self.show_mobile_library(window, cx),
             Destination::Home => return self.show_mobile_home(id, window, cx),
+            Destination::Moodboard(path) => {
+                return self.open_mobile_moodboard(id, path, true, window, cx);
+            }
+            Destination::Kanban(path) => {
+                return self.open_mobile_kanban(id, path, true, window, cx);
+            }
             Destination::PluginView { plugin_id, view_id } => {
                 return self.open_mobile_plugin_view(id, plugin_id, view_id, true, window, cx);
             }
@@ -1150,6 +1167,12 @@ impl Workspace {
                         Location::Folder { id, path } => {
                             return self.browse_mobile(id, path, window, cx);
                         }
+                        Location::Moodboard { id, path } => {
+                            return self.open_mobile_moodboard(id, path, false, window, cx);
+                        }
+                        Location::Kanban { id, path } => {
+                            return self.open_mobile_kanban(id, path, false, window, cx);
+                        }
                         Location::PluginView {
                             id,
                             plugin_id,
@@ -1178,7 +1201,9 @@ impl Workspace {
                                 cx,
                             );
                         }
-                        Location::PluginView { id, .. } => {
+                        Location::Moodboard { id, .. }
+                        | Location::Kanban { id, .. }
+                        | Location::PluginView { id, .. } => {
                             self.show_mobile_home(id, window, cx);
                         }
                         _ => {}
@@ -1187,6 +1212,26 @@ impl Workspace {
                 }
             }
         };
+        if matches!(target, Location::Moodboard { .. }) {
+            let Location::Moodboard { id, path } = target else {
+                unreachable!()
+            };
+            if matches!(history, History::Forward) {
+                self.phone_mut().forward.pop();
+            }
+            self.open_mobile_moodboard(id, path, false, window, cx);
+            return;
+        }
+        if matches!(target, Location::Kanban { .. }) {
+            let Location::Kanban { id, path } = target else {
+                unreachable!()
+            };
+            if matches!(history, History::Forward) {
+                self.phone_mut().forward.pop();
+            }
+            self.open_mobile_kanban(id, path, false, window, cx);
+            return;
+        }
         if matches!(target, Location::PluginView { .. }) {
             let Location::PluginView {
                 id,
@@ -1305,6 +1350,9 @@ impl Workspace {
             self.cancel_kanban_edit(self.active, window, cx);
             return;
         }
+        if self.mobile_close_board_overlay(window, cx) {
+            return;
+        }
         if self.phone().loading {
             if let Some(cancel) = self.phone_mut().cancel_scan.take() {
                 cancel.store(true, Ordering::Relaxed);
@@ -1368,6 +1416,8 @@ impl Workspace {
             Location::Home { .. } => self.show_mobile_library(window, cx),
             Location::Editor { .. }
             | Location::Overview { .. }
+            | Location::Moodboard { .. }
+            | Location::Kanban { .. }
             | Location::PluginView { .. } => {
                 self.go_mobile(Destination::Back, window, cx);
             }

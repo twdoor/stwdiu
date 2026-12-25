@@ -8,7 +8,14 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
-use super::{BYOK_EXPORT, Entry, Kind, Vault, WIKI_CATEGORY_FILE, WikiCategory, wiki_root};
+use super::{
+    AssetEntry, BYOK_EXPORT, Entry, Kind, Vault, WIKI_CATEGORY_FILE, WikiCategory, classify_asset,
+    wiki_root,
+};
+use crate::{
+    kanban::{KANBAN_FILE, KanbanBoard},
+    moodboard::{MOODBOARD_FILE, Moodboard},
+};
 
 static ASSET_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -48,6 +55,7 @@ pub struct TrashOp {
 pub struct VaultPatch {
     pub folders: Vec<FolderCreate>,
     pub assets: Vec<AssetWrite>,
+    pub asset_moves: Vec<(PathBuf, PathBuf)>,
     pub files: Vec<FileChange>,
     pub verify: Vec<(PathBuf, String)>,
     pub trashed: Option<TrashOp>,
@@ -57,6 +65,7 @@ impl VaultPatch {
     pub fn is_empty(&self) -> bool {
         self.folders.is_empty()
             && self.assets.is_empty()
+            && self.asset_moves.is_empty()
             && self.files.is_empty()
             && self.verify.is_empty()
             && self.trashed.is_none()
@@ -64,6 +73,10 @@ impl VaultPatch {
 
     pub fn touches(&self, path: &Path) -> bool {
         self.files.iter().any(|change| change.path == path)
+            || self
+                .asset_moves
+                .iter()
+                .any(|(from, to)| from == path || to == path)
             || self
                 .trashed
                 .as_ref()
@@ -80,6 +93,7 @@ impl VaultPatch {
         }
         let mut wiki_changed = false;
         let mut exports_changed = false;
+        let mut boards_changed = false;
         for folder in &self.folders {
             for ancestor in folder.path.ancestors() {
                 vault.folders.insert(ancestor.to_owned());
@@ -93,8 +107,72 @@ impl VaultPatch {
             for ancestor in asset.path.ancestors().skip(1) {
                 vault.folders.insert(ancestor.to_owned());
             }
+            if let Some(kind) = classify_asset(&asset.path) {
+                vault.assets.insert(
+                    asset.path.clone(),
+                    AssetEntry {
+                        kind,
+                        size: asset.bytes.len() as u64,
+                    },
+                );
+                boards_changed = true;
+            }
+        }
+        for (from, to) in &self.asset_moves {
+            for ancestor in to.ancestors().skip(1) {
+                vault.folders.insert(ancestor.to_owned());
+            }
+            if let Some(entry) = vault.assets.remove(from) {
+                vault.assets.insert(to.clone(), entry);
+                boards_changed = true;
+            } else if let Some(kind) = classify_asset(to) {
+                vault
+                    .assets
+                    .insert(to.clone(), AssetEntry { kind, size: 0 });
+                boards_changed = true;
+            }
         }
         for change in &self.files {
+            if change
+                .path
+                .file_name()
+                .is_some_and(|name| name == MOODBOARD_FILE)
+            {
+                if let Some(raw) = &change.after {
+                    if let Ok(board) = Moodboard::parse(raw) {
+                        vault
+                            .moodboards
+                            .insert(change.path.clone(), (board, raw.clone()));
+                    }
+                    for ancestor in change.path.ancestors().skip(1) {
+                        vault.folders.insert(ancestor.to_owned());
+                    }
+                } else {
+                    vault.moodboards.remove(&change.path);
+                }
+                boards_changed = true;
+                continue;
+            }
+            if change
+                .path
+                .file_name()
+                .is_some_and(|name| name == KANBAN_FILE)
+            {
+                if let Some(raw) = &change.after {
+                    if let Ok(board) = KanbanBoard::parse(raw) {
+                        vault
+                            .kanbans
+                            .insert(change.path.clone(), (board, raw.clone()));
+                    }
+                    for ancestor in change.path.ancestors().skip(1) {
+                        vault.folders.insert(ancestor.to_owned());
+                    }
+                } else {
+                    vault.kanbans.remove(&change.path);
+                }
+                boards_changed = true;
+                continue;
+            }
             if change
                 .path
                 .file_name()
@@ -156,6 +234,9 @@ impl VaultPatch {
                 exports_changed = true;
                 vault.invalidate_references();
             }
+        }
+        if boards_changed {
+            vault.index_boards();
         }
         if wiki_changed {
             vault.index_wiki();
@@ -223,8 +304,21 @@ impl VaultStore for LocalFsStore {
             }
         }
 
+        for (from, to) in &patch.asset_moves {
+            let src = safe_file(&self.root, from, false)?;
+            ensure!(
+                fs::symlink_metadata(&src)?.is_file(),
+                "{} is no longer a file",
+                from.display()
+            );
+            if let Ok(dst) = safe_file(&self.root, to, false) {
+                ensure!(!dst.try_exists()?, "{} already exists", to.display());
+            }
+        }
+
         let mut created_folders: Vec<PathBuf> = Vec::new();
         let mut created_assets: Vec<PathBuf> = Vec::new();
+        let mut moved_assets: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut written_files: Vec<(PathBuf, Option<String>, String)> = Vec::new();
         let mut removed_files: Vec<(PathBuf, String, fs::Permissions)> = Vec::new();
 
@@ -245,6 +339,28 @@ impl VaultStore for LocalFsStore {
                 temp.persist_noclobber(&absolute)
                     .with_context(|| format!("Save {}", asset.path.display()))?;
                 created_assets.push(absolute);
+            }
+            for (from, to) in &patch.asset_moves {
+                let src = safe_file(&self.root, from, false)?;
+                let mut missing_parents = Vec::new();
+                if let Some(rel_parent) = to.parent() {
+                    let mut cur = rel_parent;
+                    while !cur.as_os_str().is_empty() && !self.root.join(cur).exists() {
+                        missing_parents.push(self.root.join(cur));
+                        match cur.parent() {
+                            Some(p) => cur = p,
+                            None => break,
+                        }
+                    }
+                }
+                missing_parents.reverse();
+                let dst = safe_file(&self.root, to, true)?;
+                for dir in missing_parents {
+                    created_folders.push(dir);
+                }
+                fs::rename(&src, &dst)
+                    .with_context(|| format!("Move {} to {}", from.display(), to.display()))?;
+                moved_assets.push((src, dst));
             }
             for change in &patch.files {
                 if let Some(after) = &change.after {
@@ -289,6 +405,11 @@ impl VaultStore for LocalFsStore {
                     remove_unchanged(path, after)
                 };
                 if let Err(err) = restored {
+                    rollback_errors.push(err.to_string());
+                }
+            }
+            for (src, dst) in moved_assets.iter().rev() {
+                if let Err(err) = fs::rename(dst, src) {
                     rollback_errors.push(err.to_string());
                 }
             }
@@ -445,17 +566,22 @@ impl Clone for ActiveRecorder {
 pub(super) struct PatchRecorder {
     orig_entries: BTreeMap<PathBuf, Option<Entry>>,
     orig_categories: BTreeMap<PathBuf, Option<(WikiCategory, String)>>,
+    orig_moodboards: BTreeMap<PathBuf, Option<(Moodboard, String)>>,
+    orig_kanbans: BTreeMap<PathBuf, Option<(KanbanBoard, String)>>,
+    orig_assets: BTreeMap<PathBuf, Option<AssetEntry>>,
     added_folders: Vec<PathBuf>,
     removed_folders: Vec<PathBuf>,
     added_wiki_folders: Vec<PathBuf>,
     removed_wiki_folders: Vec<PathBuf>,
     create_folders: Vec<FolderCreate>,
     assets: Vec<AssetWrite>,
+    asset_moves: Vec<(PathBuf, PathBuf)>,
     permissions_from: BTreeMap<PathBuf, PathBuf>,
     verify: Vec<(PathBuf, String)>,
     trashed: Option<TrashOp>,
     reindexed_wiki: bool,
     reindexed_exports: bool,
+    reindexed_boards: bool,
 }
 
 impl Vault {
@@ -527,6 +653,36 @@ impl Vault {
                 });
             }
         }
+        for (path, orig) in &recorder.orig_moodboards {
+            if trashed_path.is_some_and(|t| path.starts_with(t)) {
+                continue;
+            }
+            let before = orig.as_ref().map(|(_, raw)| raw.clone());
+            let after = self.moodboards.get(path).map(|(_, raw)| raw.clone());
+            if before != after {
+                files.push(FileChange {
+                    path: path.clone(),
+                    before,
+                    after,
+                    copy_permissions_from: None,
+                });
+            }
+        }
+        for (path, orig) in &recorder.orig_kanbans {
+            if trashed_path.is_some_and(|t| path.starts_with(t)) {
+                continue;
+            }
+            let before = orig.as_ref().map(|(_, raw)| raw.clone());
+            let after = self.kanbans.get(path).map(|(_, raw)| raw.clone());
+            if before != after {
+                files.push(FileChange {
+                    path: path.clone(),
+                    before,
+                    after,
+                    copy_permissions_from: None,
+                });
+            }
+        }
         // Create new files before updating links, and remove moved/undone originals last.
         files.sort_by_key(|change| match (&change.before, &change.after) {
             (None, Some(_)) => 0,
@@ -543,6 +699,7 @@ impl Vault {
         VaultPatch {
             folders: recorder.create_folders.clone(),
             assets: recorder.assets.clone(),
+            asset_moves: recorder.asset_moves.clone(),
             files,
             verify,
             trashed: recorder.trashed.clone(),
@@ -550,7 +707,8 @@ impl Vault {
     }
 
     fn rollback_recorder(&mut self, recorder: PatchRecorder, saved_revision: std::rc::Rc<()>) {
-        let mut invalidate_all = recorder.reindexed_wiki || recorder.reindexed_exports;
+        let mut invalidate_all =
+            recorder.reindexed_wiki || recorder.reindexed_exports || recorder.reindexed_boards;
         for (path, orig) in recorder.orig_entries {
             let same_shape = orig.as_ref().zip(self.entries.get(&path)).is_some_and(|(a, b)| {
                 a.title == b.title && a.kind == b.kind
@@ -579,6 +737,39 @@ impl Vault {
                 }
             }
         }
+        for (path, orig) in recorder.orig_moodboards {
+            invalidate_all = true;
+            match orig {
+                Some(board) => {
+                    self.moodboards.insert(path, board);
+                }
+                None => {
+                    self.moodboards.remove(&path);
+                }
+            }
+        }
+        for (path, orig) in recorder.orig_kanbans {
+            invalidate_all = true;
+            match orig {
+                Some(board) => {
+                    self.kanbans.insert(path, board);
+                }
+                None => {
+                    self.kanbans.remove(&path);
+                }
+            }
+        }
+        for (path, orig) in recorder.orig_assets {
+            invalidate_all = true;
+            match orig {
+                Some(asset) => {
+                    self.assets.insert(path, asset);
+                }
+                None => {
+                    self.assets.remove(&path);
+                }
+            }
+        }
         for folder in recorder.added_folders {
             self.folders.remove(&folder);
         }
@@ -591,6 +782,9 @@ impl Vault {
         for folder in recorder.removed_wiki_folders {
             self.wiki_folders.insert(folder);
         }
+        if recorder.reindexed_boards {
+            self.index_boards();
+        }
         if recorder.reindexed_wiki {
             self.index_wiki();
         }
@@ -600,6 +794,7 @@ impl Vault {
         if invalidate_all {
             self.wiki_mentions.get_mut().clear();
             self.editor_references.get_mut().clear();
+            *self.incoming_refs.get_mut() = None;
         }
         self.reference_revision = saved_revision;
         self.bump_content_revision();
@@ -661,7 +856,38 @@ impl Vault {
         self.wiki_categories.insert(folder, (category, raw));
     }
 
+    pub(super) fn record_moodboard(&mut self, path: PathBuf, board: Moodboard, raw: String) {
+        if let Some(rec) = &mut self.recorder.0 {
+            rec.orig_moodboards
+                .entry(path.clone())
+                .or_insert_with(|| self.moodboards.get(&path).cloned());
+            for ancestor in path.ancestors().skip(1) {
+                if self.folders.insert(ancestor.to_owned()) {
+                    rec.added_folders.push(ancestor.to_owned());
+                }
+            }
+        }
+        self.moodboards.insert(path, (board, raw));
+        self.invalidate_references();
+    }
+
+    pub(super) fn record_kanban(&mut self, path: PathBuf, board: KanbanBoard, raw: String) {
+        if let Some(rec) = &mut self.recorder.0 {
+            rec.orig_kanbans
+                .entry(path.clone())
+                .or_insert_with(|| self.kanbans.get(&path).cloned());
+            for ancestor in path.ancestors().skip(1) {
+                if self.folders.insert(ancestor.to_owned()) {
+                    rec.added_folders.push(ancestor.to_owned());
+                }
+            }
+        }
+        self.kanbans.insert(path, (board, raw));
+        self.invalidate_references();
+    }
+
     pub(super) fn record_asset(&mut self, path: PathBuf, bytes: Vec<u8>) {
+        let size = bytes.len() as u64;
         if let Some(rec) = &mut self.recorder.0 {
             rec.assets.push(AssetWrite {
                 path: path.clone(),
@@ -672,7 +898,39 @@ impl Vault {
                     rec.added_folders.push(ancestor.to_owned());
                 }
             }
+            if classify_asset(&path).is_some() {
+                rec.orig_assets
+                    .entry(path.clone())
+                    .or_insert_with(|| self.assets.get(&path).cloned());
+            }
         }
+        if let Some(kind) = classify_asset(&path) {
+            self.assets.insert(path, AssetEntry { kind, size });
+            self.invalidate_references();
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn record_asset_move(&mut self, from: PathBuf, to: PathBuf) {
+        let moved = self.assets.remove(&from);
+        if let Some(rec) = &mut self.recorder.0 {
+            rec.orig_assets
+                .entry(from.clone())
+                .or_insert_with(|| moved.clone());
+            rec.orig_assets
+                .entry(to.clone())
+                .or_insert_with(|| self.assets.get(&to).cloned());
+            rec.asset_moves.push((from, to.clone()));
+            for ancestor in to.ancestors().skip(1) {
+                if self.folders.insert(ancestor.to_owned()) {
+                    rec.added_folders.push(ancestor.to_owned());
+                }
+            }
+        }
+        if let Some(entry) = moved {
+            self.assets.insert(to, entry);
+        }
+        self.invalidate_references();
     }
 
     pub(super) fn record_permissions_from(&mut self, dest: PathBuf, src: PathBuf) {
@@ -735,14 +993,53 @@ impl Vault {
                     let cat = self.wiki_categories.remove(&f);
                     rec.orig_categories.entry(f).or_insert(cat);
                 }
+                let removed_moodboards: Vec<_> = self
+                    .moodboards
+                    .keys()
+                    .filter(|f| f.starts_with(&path))
+                    .cloned()
+                    .collect();
+                for f in removed_moodboards {
+                    let board = self.moodboards.remove(&f);
+                    rec.orig_moodboards.entry(f).or_insert(board);
+                }
+                let removed_kanbans: Vec<_> = self
+                    .kanbans
+                    .keys()
+                    .filter(|f| f.starts_with(&path))
+                    .cloned()
+                    .collect();
+                for f in removed_kanbans {
+                    let board = self.kanbans.remove(&f);
+                    rec.orig_kanbans.entry(f).or_insert(board);
+                }
+                let removed_assets: Vec<_> = self
+                    .assets
+                    .keys()
+                    .filter(|f| f.starts_with(&path))
+                    .cloned()
+                    .collect();
+                for f in removed_assets {
+                    let asset = self.assets.remove(&f);
+                    rec.orig_assets.entry(f).or_insert(asset);
+                }
             } else if let Some(entry) = self.entries.remove(&path) {
                 rec.orig_entries.entry(path).or_insert(Some(entry));
             }
             rec.reindexed_exports = true;
             rec.reindexed_wiki = true;
+            rec.reindexed_boards = true;
         }
+        self.index_boards();
         self.index_exports();
         self.index_wiki();
+    }
+
+    pub(super) fn reindex_boards_recorded(&mut self) {
+        if let Some(rec) = &mut self.recorder.0 {
+            rec.reindexed_boards = true;
+        }
+        self.index_boards();
     }
 
     pub(super) fn reindex_wiki_recorded(&mut self) {
@@ -750,6 +1047,7 @@ impl Vault {
             rec.reindexed_wiki = true;
         }
         self.index_wiki();
+        self.sync_wiki_category_kanban_cards_recorded();
     }
 
     pub(super) fn reindex_exports_recorded(&mut self) {

@@ -381,6 +381,7 @@ impl Workspace {
             .into_any_element()
     }
 
+    #[cfg(test)]
     fn reading_rem(&self, cx: &App) -> Pixels {
         px(self.appearance.typography.writing_size / cx.theme().text_size(READING_TEXT_SIZE).0)
     }
@@ -392,6 +393,20 @@ impl Workspace {
         text: &str,
         mode: ReadingMode,
         style: MarkdownStyle<'_>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        self.reading_view_scaled(slot, path, text, mode, style, None, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reading_view_scaled(
+        &self,
+        slot: usize,
+        path: &Path,
+        text: &str,
+        mode: ReadingMode,
+        style: MarkdownStyle<'_>,
+        font_px: Option<f32>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors.clone();
@@ -478,18 +493,20 @@ impl Workspace {
         let task_path = from.clone();
         let task_workspace = cx.weak_entity();
         let workspace = cx.weak_entity();
-        let rem = self.reading_rem(cx);
         let writing = &self.appearance.typography;
+        let scaled_size = font_px.unwrap_or(writing.writing_size);
+        let rem = px(scaled_size / cx.theme().text_size(READING_TEXT_SIZE).0);
         let follow = Rc::new(move |url: &str, window: &mut Window, cx: &mut App| {
             cx.stop_propagation();
             let _ = workspace.update(cx, |view, cx| view.follow(slot, &from, url, window, cx));
         });
         let hover_workspace = cx.weak_entity();
         let hover_from = path.to_owned();
-        let spellcheck = vault
-            .entries
-            .get(path)
-            .is_none_or(|entry| entry.kind != Kind::Outline)
+        let spellcheck = (font_px.is_none()
+            && vault
+                .entries
+                .get(path)
+                .is_none_or(|entry| entry.kind != Kind::Outline))
             .then(|| self.active_spellchecker())
             .flatten();
         let active_caret = active.map(|(start, caret)| start + caret);
@@ -569,7 +586,7 @@ impl Workspace {
                 });
             }),
         };
-        let font_size = px(writing.writing_size);
+        let font_size = px(scaled_size);
         let leading = (font_size * READING_LINE_SPACING).round();
         let gap = rem * 0.75;
         let render_blocks = |index: usize, blocks: &[MarkdownBlock]| {
@@ -849,7 +866,9 @@ impl Workspace {
                     ..
                 },
             ] = block.nodes.as_slice()
-                && let Some(rendered) = self.render_plugin_block(slot, path, index, lang, code, cx)
+                && let Some(rendered) = self
+                    .render_native_embed_block(slot, path, index, lang, code, cx)
+                    .or_else(|| self.render_plugin_block(slot, path, index, lang, code, cx))
             {
                 rendered
             } else if sections.layout() == Some(SectionLayout::Grid)

@@ -11,7 +11,7 @@ jni = "0.22"
 
 [package]
 name = "stwdiu"
-version = "0.9.0"
+version = "0.10.0-pre.1"
 edition = "2024"
 rust-version = "1.100"
 

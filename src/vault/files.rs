@@ -8,11 +8,25 @@ impl Vault {
                     !path.as_os_str().is_empty() && this.folders.contains(path),
                     "Choose a folder inside the vault"
                 );
-                this.entries
+                let mut expected: Vec<(PathBuf, String)> = this
+                    .entries
                     .iter()
                     .filter(|(file, _)| file.starts_with(path))
                     .map(|(file, entry)| (file.clone(), entry.text.clone()))
-                    .collect()
+                    .collect();
+                expected.extend(
+                    this.moodboards
+                        .iter()
+                        .filter(|(file, _)| file.starts_with(path))
+                        .map(|(file, (_, raw))| (file.clone(), raw.clone())),
+                );
+                expected.extend(
+                    this.kanbans
+                        .iter()
+                        .filter(|(file, _)| file.starts_with(path))
+                        .map(|(file, (_, raw))| (file.clone(), raw.clone())),
+                );
+                expected
             } else {
                 let entry = this
                     .entries
@@ -32,11 +46,81 @@ impl Vault {
             self.wiki_folders.retain(|folder| !folder.starts_with(path));
             self.wiki_categories
                 .retain(|folder, _| !folder.starts_with(path));
+            self.moodboards.retain(|file, _| !file.starts_with(path));
+            self.kanbans.retain(|file, _| !file.starts_with(path));
+            self.assets.retain(|file, _| !file.starts_with(path));
         } else {
             self.entries.remove(path);
+            self.moodboards.remove(path);
+            self.kanbans.remove(path);
+            self.assets.remove(path);
         }
+        self.index_boards();
         self.index_exports();
         self.index_wiki();
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn move_asset(&mut self, from: &Path, folder: &Path) -> Result<PathBuf> {
+        self.run(|this| {
+            ensure!(this.assets.contains_key(from), "The asset is missing");
+            ensure!(
+                this.folders.contains(folder),
+                "Choose an existing vault folder"
+            );
+            let destination = folder.join(from.file_name().context("Missing file name")?);
+            if destination == *from {
+                return Ok(destination);
+            }
+            ensure!(
+                !this.assets.contains_key(&destination)
+                    && !this.entries.contains_key(&destination)
+                    && !this.folders.contains(&destination),
+                "{} already exists",
+                destination.display()
+            );
+            let moves = BTreeMap::from([(from.to_owned(), destination.clone())]);
+            let before = this.clone();
+            let mut after = before.clone();
+            if let Some(asset) = after.assets.remove(from) {
+                after.assets.insert(destination.clone(), asset);
+            }
+
+            let mut entry_updates = Vec::new();
+            for (path, entry) in &before.entries {
+                let mut updated = before.relocate_links(path, path, &after, &moves);
+                if entry.kind == Kind::Card
+                    && let Ok(mut card) = crate::kanban::KanbanCard::parse(&updated, "")
+                    && card.rewrite_paths(path, path, &moves)
+                    && let Ok(rewritten) = card.to_markdown()
+                {
+                    updated = rewritten;
+                }
+                if updated != entry.text {
+                    entry_updates.push((path.clone(), updated));
+                }
+            }
+            let mut board_updates = Vec::new();
+            for (board_path, (board, _)) in &before.moodboards {
+                let mut next = board.clone();
+                if next.rewrite_paths(board_path, board_path, &moves) {
+                    let raw = next.to_toml()?;
+                    board_updates.push((board_path.clone(), next, raw));
+                }
+            }
+
+            this.record_asset_move(from.to_owned(), destination.clone());
+            for (path, updated) in entry_updates {
+                this.record_entry(path, updated);
+            }
+            for (board_path, board, raw) in board_updates {
+                this.record_moodboard(board_path, board, raw);
+            }
+            this.reindex_boards_recorded();
+            this.reindex_wiki_recorded();
+            this.reindex_exports_recorded();
+            Ok(destination)
+        })
     }
 
     pub fn create_folder(&mut self, name: &str) -> Result<PathBuf> {
@@ -132,9 +216,20 @@ impl Vault {
             for (path, entry) in &before.entries {
                 let destination = moves.get(path).unwrap_or(path);
                 let mut updated = before.relocate_links(path, destination, &after, &moves);
+                if entry.kind == Kind::Card
+                    && let Ok(mut card) = crate::kanban::KanbanCard::parse(&updated, "")
+                    && card.rewrite_paths(path, destination, &moves)
+                    && let Ok(rewritten) = card.to_markdown()
+                {
+                    updated = rewritten;
+                }
                 let updated = if path != destination {
                     before.remember_snapshots(path, &mut updated);
-                    entry.kind.preserve_at(destination, updated)
+                    if entry.kind == Kind::Card {
+                        updated
+                    } else {
+                        entry.kind.preserve_at(destination, updated)
+                    }
                 } else {
                     updated
                 };
@@ -143,6 +238,14 @@ impl Vault {
                     let from = (path != destination).then(|| path.clone());
                     updates.push((destination.clone(), from, updated.clone()));
                     after.index_entry(destination.clone(), updated);
+                }
+            }
+            let mut board_updates = Vec::new();
+            for (board_path, (board, _)) in &before.moodboards {
+                let mut next = board.clone();
+                if next.rewrite_paths(board_path, board_path, &moves) {
+                    let raw = next.to_toml()?;
+                    board_updates.push((board_path.clone(), next, raw));
                 }
             }
             for (destination, from, updated) in updates {
@@ -154,6 +257,10 @@ impl Vault {
             for old in moves.keys() {
                 this.record_remove_entry(old);
             }
+            for (board_path, board, raw) in board_updates {
+                this.record_moodboard(board_path, board, raw);
+            }
+            this.reindex_boards_recorded();
             this.reindex_wiki_recorded();
             this.reindex_exports_recorded();
             Ok(moves)
@@ -356,7 +463,7 @@ impl Vault {
     }
 
     fn relocation_target(&self, from: &Path, url: &str, wiki: bool) -> Option<PathBuf> {
-        if let Some(path) = self.resolve(from, url, wiki) {
+        if let Some(path) = self.resolve_any(from, url, wiki) {
             return Some(path);
         }
         let target = url.split('#').next()?;
@@ -566,5 +673,366 @@ mod tests {
         let reopened = Vault::open(directory.path()).unwrap();
         assert_eq!(chapter_paths(&reopened, &duplicate), reordered);
         assert_eq!(reopened.outline(&duplicate), Some(plan));
+    }
+
+    #[test]
+    fn moodboard_kanban_cards_and_category_checklist_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(dir.path()).unwrap();
+
+        let wiki_root = vault.create_wiki("World", "Game lore").unwrap();
+        let enemies = vault
+            .create_wiki_category(&wiki_root, "Enemies", "Hostile creatures")
+            .unwrap();
+        let frost = vault.create_in(Kind::Wiki, &enemies, "Frost").unwrap();
+        let slime = vault.create_in(Kind::Wiki, &enemies, "Slime").unwrap();
+
+        let board_path = vault
+            .create_moodboard(Path::new(crate::moodboard::MOODBOARDS_FOLDER), "Combat")
+            .unwrap();
+        let kanban_path = vault
+            .create_kanban(Path::new(crate::kanban::KANBANS_FOLDER), "Alpha")
+            .unwrap();
+        let card_path = vault
+            .create_kanban_card(
+                &kanban_path,
+                "backlog",
+                crate::kanban::KanbanCard {
+                    meta: crate::kanban::KanbanCardMeta {
+                        title: "Boss Parry".into(),
+                        ..Default::default()
+                    },
+                    body: "Tune timing window.\n".into(),
+                },
+            )
+            .unwrap();
+        let checklist_card_path = vault
+            .create_kanban_card_from_wiki_category(&kanban_path, "backlog", &enemies)
+            .unwrap();
+
+        assert_eq!(vault.entries[&card_path].kind, Kind::Card);
+        assert_eq!(vault.entries[&card_path].title, "Boss Parry");
+        assert_eq!(vault.entries[&checklist_card_path].kind, Kind::Card);
+        assert!(vault.entries[&checklist_card_path].text.contains("Frost"));
+        assert!(vault.entries[&checklist_card_path].text.contains("Slime"));
+        assert!(vault.incoming_refs(&frost).contains(&RefSource::KanbanCard(checklist_card_path.clone())));
+        assert!(vault.incoming_refs(&slime).contains(&RefSource::KanbanCard(checklist_card_path.clone())));
+
+        let reopened = Vault::open(dir.path()).unwrap();
+        assert!(reopened.moodboards.contains_key(&board_path));
+        assert!(reopened.kanbans.contains_key(&kanban_path));
+        assert_eq!(reopened.entries[&card_path].kind, Kind::Card);
+        assert_eq!(reopened.entries[&card_path].title, "Boss Parry");
+        assert_eq!(reopened.entries[&checklist_card_path].kind, Kind::Card);
+        assert_eq!(reopened.entries[&card_path].draft_words, 0);
+        // Ensure checklist card links still resolve after reopen.
+        assert!(reopened
+            .incoming_refs(&frost)
+            .contains(&RefSource::KanbanCard(checklist_card_path)));
+    }
+
+    #[test]
+    fn assets_refs_and_move_asset_rewrite_markdown_moodboards_and_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(dir.path()).unwrap();
+
+        let asset = vault
+            .store_asset(None, Some("Hero Ref"), "png", b"png-bytes")
+            .unwrap();
+        assert_eq!(asset, PathBuf::from("Assets/hero-ref.png"));
+        vault.create_folder("Art").unwrap();
+
+        let note = vault.create(Kind::Text, "Overview").unwrap();
+        vault
+            .save(&note, "# Overview\n\n![Hero](../Assets/hero-ref.png)\n".into())
+            .unwrap();
+
+        let board_path = vault
+            .create_moodboard(Path::new(crate::moodboard::MOODBOARDS_FOLDER), "Mood")
+            .unwrap();
+        let mut board = vault.moodboards[&board_path].0.clone();
+        board.items.push(crate::moodboard::BoardItem {
+            id: "img-1".into(),
+            kind: crate::moodboard::BoardItemKind::Asset,
+            path: Some("../../Assets/hero-ref.png".into()),
+            ..Default::default()
+        });
+        vault.save_moodboard(&board_path, board).unwrap();
+
+        let kanban_path = vault
+            .create_kanban(Path::new(crate::kanban::KANBANS_FOLDER), "Sprint")
+            .unwrap();
+        let card_path = vault
+            .create_kanban_card(
+                &kanban_path,
+                "backlog",
+                crate::kanban::KanbanCard {
+                    meta: crate::kanban::KanbanCardMeta {
+                        title: "Hero Sprite".into(),
+                        cover: Some("../../../Assets/hero-ref.png".into()),
+                        ..Default::default()
+                    },
+                    body: "Paint idle cycle.\n".into(),
+                },
+            )
+            .unwrap();
+
+        let refs = vault.incoming_refs(&asset);
+        assert!(refs.contains(&RefSource::Document(note.clone())));
+        assert!(refs.contains(&RefSource::Moodboard(board_path.clone())));
+        assert!(refs.contains(&RefSource::KanbanCard(card_path.clone())));
+
+        let moved = vault.move_asset(&asset, Path::new("Art")).unwrap();
+        assert_eq!(moved, PathBuf::from("Art/hero-ref.png"));
+        assert!(!dir.path().join(&asset).exists());
+        assert!(dir.path().join(&moved).exists());
+
+        let reopened = Vault::open(dir.path()).unwrap();
+        let expected_url = explicit_relative_url(&note, &moved);
+        assert!(
+            reopened.entries[&note].text.contains(&expected_url),
+            "expected {expected_url:?} in {:?}",
+            reopened.entries[&note].text
+        );
+        assert_eq!(
+            reopened.moodboards[&board_path].0.items[0].path.as_deref(),
+            Some("../../Art/hero-ref.png")
+        );
+        let parsed_card = crate::kanban::KanbanCard::parse(&reopened.entries[&card_path].text, "").unwrap();
+        assert_eq!(
+            parsed_card.meta.cover.as_deref(),
+            Some("../../../Art/hero-ref.png")
+        );
+        let after_refs = reopened.incoming_refs(&moved);
+        assert!(after_refs.contains(&RefSource::Document(note)));
+        assert!(after_refs.contains(&RefSource::Moodboard(board_path)));
+        assert!(after_refs.contains(&RefSource::KanbanCard(card_path)));
+    }
+
+    #[test]
+    fn moving_wiki_entry_rewrites_board_card_and_fact_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(dir.path()).unwrap();
+
+        let wiki_root = vault.create_wiki("Game", "GDD").unwrap();
+        let systems = vault
+            .create_wiki_category(&wiki_root, "Systems", "Core systems")
+            .unwrap();
+        let archive = vault
+            .create_wiki_category(&wiki_root, "Archive", "Old systems")
+            .unwrap();
+        let combat = vault.create_in(Kind::Wiki, &systems, "Combat").unwrap();
+
+        let board_path = vault
+            .create_moodboard(Path::new(crate::moodboard::MOODBOARDS_FOLDER), "Combat")
+            .unwrap();
+        let mut board = vault.moodboards[&board_path].0.clone();
+        board.items.push(crate::moodboard::BoardItem {
+            id: "doc-1".into(),
+            kind: crate::moodboard::BoardItemKind::Doc,
+            path: Some("../../Wikis/Game/Systems/Combat.md".into()),
+            ..Default::default()
+        });
+        vault.save_moodboard(&board_path, board).unwrap();
+
+        let kanban_path = vault
+            .create_kanban(Path::new(crate::kanban::KANBANS_FOLDER), "Prod")
+            .unwrap();
+        let card_path = vault
+            .create_kanban_card(
+                &kanban_path,
+                "backlog",
+                crate::kanban::KanbanCard {
+                    meta: crate::kanban::KanbanCardMeta {
+                        title: "Hitstop".into(),
+                        links: vec!["../../../Wikis/Game/Systems/Combat.md".into()],
+                        ..Default::default()
+                    },
+                    body: "See [[../../../Wikis/Game/Systems/Combat.md|Combat]].\n".into(),
+                },
+            )
+            .unwrap();
+
+        // wiki_fact_target resolves explicit links to boards/cards as well as wiki entries.
+        assert_eq!(
+            vault.wiki_fact_target(&combat, "[[Boards/Combat/board.toml]]"),
+            Some(board_path.clone())
+        );
+        assert_eq!(
+            vault.wiki_fact_target(&combat, "[[Kanban/Prod/cards/hitstop.md]]"),
+            Some(card_path.clone())
+        );
+
+        let moved = vault
+            .move_files(&BTreeSet::from([combat.clone()]), &archive)
+            .unwrap();
+        let new_combat = moved[&combat].clone();
+
+        let reopened = Vault::open(dir.path()).unwrap();
+        assert_eq!(
+            reopened.moodboards[&board_path].0.items[0].path.as_deref(),
+            Some("../../Wikis/Game/Archive/Combat.md")
+        );
+        let card =
+            crate::kanban::KanbanCard::parse(&reopened.entries[&card_path].text, "").unwrap();
+        assert_eq!(
+            card.meta.links,
+            vec!["../../../Wikis/Game/Archive/Combat.md"]
+        );
+        assert!(
+            card.body
+                .contains("../../../Wikis/Game/Archive/Combat.md|Combat")
+        );
+        let refs = reopened.incoming_refs(&new_combat);
+        assert!(refs.contains(&RefSource::Moodboard(board_path)));
+        assert!(refs.contains(&RefSource::KanbanCard(card_path)));
+    }
+
+    #[test]
+    fn kanban_move_update_delete_column_cover_and_checkbox_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(dir.path()).unwrap();
+
+        let board_path = vault
+            .create_kanban(Path::new(crate::kanban::KANBANS_FOLDER), "Sprint")
+            .unwrap();
+        let card_path = vault
+            .create_kanban_card(
+                &board_path,
+                "backlog",
+                crate::kanban::KanbanCard {
+                    meta: crate::kanban::KanbanCardMeta {
+                        title: "Parry".into(),
+                        priority: crate::kanban::CardPriority::High,
+                        ..Default::default()
+                    },
+                    body: "- [ ] Add window\n- [ ] Add spark VFX\n".into(),
+                },
+            )
+            .unwrap();
+
+        // Move card and ensure both manifest and frontmatter stay synced.
+        vault
+            .move_kanban_card(&board_path, "parry", "in-progress", Some(0))
+            .unwrap();
+        let cards = vault.kanban_cards(&board_path);
+        assert_eq!(cards["parry"].meta.column, "in-progress");
+        assert_eq!(vault.kanbans[&board_path].0.columns[1].cards, vec!["parry"]);
+
+        // Toggle checkbox atomically.
+        vault
+            .toggle_kanban_card_checkbox(&board_path, &card_path, 0)
+            .unwrap();
+        assert_eq!(
+            vault.kanban_cards(&board_path)["parry"].checklist_progress(),
+            (1, 2)
+        );
+
+        // Cover image stored in Assets/ and resolved via card_cover.
+        vault
+            .set_kanban_card_cover(&board_path, &card_path, Some("parry-art"), "png", b"img")
+            .unwrap();
+        assert!(vault.card_cover(&card_path).is_some());
+        assert!(dir.path().join("Assets/parry-art.png").is_file());
+
+        // Removing cover clears frontmatter while keeping asset on disk.
+        vault
+            .remove_kanban_card_cover(&board_path, &card_path)
+            .unwrap();
+        assert!(vault.card_cover(&card_path).is_none());
+        assert!(dir.path().join("Assets/parry-art.png").is_file());
+
+        // Delete column migrating cards to done.
+        vault
+            .delete_kanban_column(&board_path, "in-progress", Some("done"))
+            .unwrap();
+        let reopened = Vault::open(dir.path()).unwrap();
+        let reopened_cards = reopened.kanban_cards(&board_path);
+        assert_eq!(reopened_cards["parry"].meta.column, "done");
+        assert_eq!(
+            reopened.kanbans[&board_path]
+                .0
+                .columns
+                .iter()
+                .find(|c| c.id == "done")
+                .unwrap()
+                .cards,
+            vec!["parry"]
+        );
+
+        // Delete card removes both manifest entry and markdown file.
+        let mut reopened = reopened;
+        reopened.delete_kanban_card(&board_path, "parry").unwrap();
+        assert!(reopened.kanban_cards(&board_path).is_empty());
+        assert!(!dir.path().join(&card_path).exists());
+    }
+
+    #[test]
+    fn moodboard_subboard_asset_and_promote_note_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(dir.path()).unwrap();
+
+        let root_board = vault
+            .create_moodboard(Path::new(crate::moodboard::MOODBOARDS_FOLDER), "Game")
+            .unwrap();
+        let (sub_board, _sub_item_id) = vault
+            .create_sub_moodboard(&root_board, "Biomes", 40.0, 60.0)
+            .unwrap();
+        assert_eq!(
+            vault.moodboard_parent_chain(&sub_board),
+            vec![root_board.clone(), sub_board.clone()]
+        );
+
+        let asset_item_id = vault
+            .add_moodboard_asset_item(&sub_board, Some("Swamp Ref"), "png", b"png-bytes", 10.0, 20.0)
+            .unwrap();
+        let rel_asset = vault.moodboards[&sub_board]
+            .0
+            .items
+            .iter()
+            .find(|i| i.id == asset_item_id)
+            .unwrap()
+            .path
+            .clone()
+            .unwrap();
+        assert!(vault.moodboard_asset_file(&sub_board, &rel_asset).is_some());
+        assert!(
+            vault
+                .incoming_refs(&PathBuf::from("Assets/swamp-ref.png"))
+                .contains(&RefSource::Moodboard(sub_board.clone()))
+        );
+
+        let mut board = vault.moodboards[&root_board].0.clone();
+        let note_id = board.add_item(crate::moodboard::BoardItem {
+            kind: crate::moodboard::BoardItemKind::Note,
+            title: Some("Combat Pillar".into()),
+            text: Some("Weighty parry timing.\n".into()),
+            x: 100.0,
+            y: 120.0,
+            w: 220.0,
+            h: 130.0,
+            ..Default::default()
+        });
+        vault.save_moodboard(&root_board, board).unwrap();
+
+        let doc_path = vault
+            .promote_moodboard_note_to_doc(&root_board, &note_id)
+            .unwrap();
+        let reopened = Vault::open(dir.path()).unwrap();
+        assert!(reopened.entries.contains_key(&doc_path));
+        assert!(reopened.entries[&doc_path].text.contains("Weighty parry timing."));
+        let promoted = reopened.moodboards[&root_board]
+            .0
+            .items
+            .iter()
+            .find(|i| i.id == note_id)
+            .unwrap();
+        assert_eq!(promoted.kind, crate::moodboard::BoardItemKind::Doc);
+        assert!(promoted.text.is_none());
+        assert!(
+            reopened
+                .incoming_refs(&doc_path)
+                .contains(&RefSource::Moodboard(root_board))
+        );
     }
 }

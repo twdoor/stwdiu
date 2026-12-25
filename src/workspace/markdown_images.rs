@@ -102,7 +102,7 @@ impl Workspace {
     }
 }
 
-fn clipboard_image_path(text: &str) -> Option<PathBuf> {
+pub(super) fn clipboard_image_path(text: &str) -> Option<PathBuf> {
     let url = text.trim();
     if !url.starts_with("file://") || url.contains(['\n', '\r']) {
         return None;
@@ -111,7 +111,7 @@ fn clipboard_image_path(text: &str) -> Option<PathBuf> {
     (path.is_file() && image_extension(&path).is_some()).then_some(path)
 }
 
-fn named_image(path: &Path) -> Result<(Image, String)> {
+pub(super) fn named_image(path: &Path) -> Result<(Image, String)> {
     let image = read_image(path)?;
     let label = path
         .file_stem()
@@ -120,7 +120,7 @@ fn named_image(path: &Path) -> Result<(Image, String)> {
     Ok((image, label.replace(['\n', '\r'], " ")))
 }
 
-fn image_extension(path: &Path) -> Option<ImageFormat> {
+pub(super) fn image_extension(path: &Path) -> Option<ImageFormat> {
     let ext = path.extension()?.to_str()?;
     if ext.eq_ignore_ascii_case("svg") {
         return Some(ImageFormat::Svg);

@@ -118,8 +118,11 @@ struct FakeProvider {
     opened_urls: std::sync::Mutex<Vec<String>>,
     update_available: AtomicBool,
     allow_install: AtomicBool,
+    permission_requested: AtomicBool,
+    expect_system_install: AtomicBool,
     valid_download: AtomicBool,
     prompted: AtomicBool,
+    install_mode: std::sync::Mutex<Option<crate::config::AndroidInstaller>>,
     denied: AtomicBool,
     no_versions: AtomicBool,
     hardware_keyboard: AtomicBool,
@@ -157,11 +160,14 @@ impl VaultProvider for FakeProvider {
             url,
             "https://github.com/twdoor/stwdiu/releases/download/v9.1.0/SHA256SUMS"
         );
-        assert!(self.allow_install.load(Ordering::Relaxed));
+        if !self.expect_system_install.load(Ordering::Relaxed) {
+            assert!(self.allow_install.load(Ordering::Relaxed));
+        }
         Ok(format!("{}  Stwdiu-Android-arm64-v8a.apk", "a".repeat(64)).into_bytes())
     }
 
     fn request_install_permission(&self) -> Result<bool> {
+        self.permission_requested.store(true, Ordering::Relaxed);
         Ok(self.allow_install.load(Ordering::Relaxed))
     }
 
@@ -186,9 +192,15 @@ impl VaultProvider for FakeProvider {
         .repeat(64))
     }
 
-    fn install_apk(&self, path: &Path, version: &str) -> Result<()> {
+    fn install_apk(
+        &self,
+        path: &Path,
+        version: &str,
+        mode: crate::config::AndroidInstaller,
+    ) -> Result<()> {
         assert_eq!(version, "9.1.0");
         assert_eq!(fs::read(path)?, b"apk");
+        *self.install_mode.lock().unwrap() = Some(mode);
         self.prompted.store(true, Ordering::Relaxed);
         Ok(())
     }
@@ -4719,4 +4731,230 @@ end
     tap(&mut app, "map-tool/add-child");
     app.run_until_parked();
     assert!(app.debug_bounds("map-topic/k1").is_some());
+}
+
+#[gpui::test]
+fn mobile_kanban_moodboard_modules_pinch_and_back_navigation(cx: &mut TestAppContext) {
+    cx.update(contwr::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let handle = cx.open_window(size(px(390.), px(844.)), |window, cx| {
+        Workspace::mobile(
+            files.path().to_owned(),
+            Arc::new(FakeProvider::default()),
+            window,
+            cx,
+        )
+    });
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+
+    // 1. Create a local mobile vault and confirm Built-in modules appear in Settings even when
+    //    the official plugin registry is off.
+    let (kanban_path, board_path, sub_path) = handle
+        .update(cx, |view, window, cx| {
+            view.create_mobile_local_vault("GameDev", window, cx);
+            assert!(!view.official_plugins_enabled);
+            view.open_settings_tab(crate::workspace::settings::Tab::Plugins, window, cx);
+            (PathBuf::new(), PathBuf::new(), PathBuf::new())
+        })
+        .unwrap();
+    let _ = (kanban_path, board_path, sub_path);
+    app.run_until_parked();
+    assert!(
+        app.debug_bounds("module-toggle-moodboards").is_some(),
+        "Built-in Moodboards toggle must be visible on mobile even with official catalog off"
+    );
+    assert!(
+        app.debug_bounds("module-toggle-kanban").is_some(),
+        "Built-in Kanban toggle must be visible on mobile even with official catalog off"
+    );
+
+    // Enable both modules by tapping the mobile chips, then close Settings.
+    tap(&mut app, "module-toggle-moodboards");
+    app.run_until_parked();
+    tap(&mut app, "module-toggle-kanban");
+    app.run_until_parked();
+
+    let (kanban_path, board_path, sub_path, note_id) = handle
+        .update(cx, |view, window, cx| {
+            assert!(view.module_enabled(crate::vault::VaultModule::Moodboards));
+            assert!(view.module_enabled(crate::vault::VaultModule::Kanban));
+            view.mobile_back(window, cx);
+
+            let vault = view.vault.as_mut().unwrap();
+            let wiki_root = vault.create_wiki("World", "Game lore").unwrap();
+            let enemies = vault
+                .create_wiki_category(&wiki_root, "Enemies", "Foes")
+                .unwrap();
+            vault.create_in(Kind::Wiki, &enemies, "Slime").unwrap();
+            vault.create_in(Kind::Wiki, &enemies, "Golem").unwrap();
+
+            let kanban_path = vault
+                .create_kanban(Path::new(crate::kanban::KANBANS_FOLDER), "Sprint")
+                .unwrap();
+            vault
+                .create_kanban_card_from_wiki_category(&kanban_path, "backlog", &enemies)
+                .unwrap();
+
+            let board_path = vault
+                .create_moodboard(Path::new(crate::moodboard::MOODBOARDS_FOLDER), "Art")
+                .unwrap();
+            let mut board = vault.moodboards[&board_path].0.clone();
+            let note_id = board.add_item(crate::moodboard::BoardItem {
+                kind: crate::moodboard::BoardItemKind::Note,
+                title: Some("Pillar".into()),
+                text: Some("Moody lighting".into()),
+                x: 60.0,
+                y: 80.0,
+                w: 220.0,
+                h: 120.0,
+                ..Default::default()
+            });
+            vault.save_moodboard(&board_path, board).unwrap();
+            let (sub_path, _) = vault
+                .create_sub_moodboard(&board_path, "Biomes", 60.0, 240.0)
+                .unwrap();
+            (kanban_path, board_path, sub_path, note_id)
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    // 2. Navigate to Mobile Kanban, test lane switching, checklist collapse, Card Sheet, List view, Back.
+    handle
+        .update(cx, |view, window, cx| {
+            view.navigate(0, Page::Kanban(kanban_path.clone()), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("mobile-kanban-page").is_some());
+    assert!(app.debug_bounds("mobile-kanban-lanes").is_some());
+    assert!(app.debug_bounds("mobile-kanban-card/enemies").is_some());
+
+    // Toggle checklist collapse on the mobile card.
+    tap(&mut app, "mobile-kanban-chk-toggle/enemies");
+    app.run_until_parked();
+    tap(&mut app, "mobile-kanban-chk-toggle/enemies");
+    app.run_until_parked();
+
+    // Tap the card title to open the full Mobile Card Sheet, then Back closes sheet first.
+    tap(&mut app, "mobile-kanban-card-title/enemies");
+    app.run_until_parked();
+    assert!(app.debug_bounds("mobile-kanban-card-sheet").is_some());
+    handle
+        .update(cx, |view, window, cx| {
+            view.mobile_back(window, cx);
+            assert!(matches!(
+                view.phone().library.current,
+                Location::Kanban { .. }
+            ));
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("mobile-kanban-card-sheet").is_none());
+
+    // Switch to In Progress lane, then List view.
+    tap(&mut app, "mobile-kanban-lane/in-progress");
+    app.run_until_parked();
+    tap(&mut app, "mobile-kanban-mode-toggle");
+    app.run_until_parked();
+    assert!(app.debug_bounds("mobile-kanban-list").is_some());
+
+    // 3. Navigate to Mobile Moodboard, test dock, pinch zoom, selection bar, sub-board breadcrumbs, Back.
+    handle
+        .update(cx, |view, window, cx| {
+            view.navigate(0, Page::Moodboard(board_path.clone()), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("mobile-moodboard-page").is_some());
+    assert!(app.debug_bounds("mobile-moodboard-dock").is_some());
+    assert!(app.debug_bounds("mobile-moodboard-capture").is_some());
+
+    // Pinch-zoom the canvas and verify zoom updates.
+    let canvas_center = app.debug_bounds("moodboard-canvas").unwrap().center();
+    app.simulate_event(gpui::PinchEvent {
+        position: canvas_center,
+        delta: 0.35,
+        modifiers: gpui::Modifiers::default(),
+        phase: gpui::TouchPhase::Moved,
+    });
+    app.run_until_parked();
+    let zoom_after = handle
+        .update(cx, |view, _, _| view.moodboard_panes[0].viewport.zoom)
+        .unwrap();
+    assert!(
+        zoom_after > 1.2,
+        "pinch gesture must zoom mobile moodboard canvas: {zoom_after}"
+    );
+
+    // Select a card and verify mobile contextual selection bar appears, then drill into sub-board.
+    handle
+        .update(cx, |view, _, cx| {
+            view.moodboard_panes[0].selected =
+                Some(crate::workspace::moodboard_view::BoardSelection::Item(note_id.clone()));
+            cx.notify();
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("mobile-moodboard-selection").is_some());
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_sub_moodboard(0, &board_path, sub_path.clone(), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("mobile-moodboard-breadcrumbs").is_some());
+
+    // 4. Disabling Moodboards module while on a Mobile Moodboard cleanly returns to Mobile Home.
+    handle
+        .update(cx, |view, window, cx| {
+            view.set_vault_module(crate::vault::VaultModule::Moodboards, false, window, cx);
+            assert!(matches!(view.phone().library.current, Location::Home { .. }));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn mobile_update_settings_selects_system_apk_installer_without_install_permission(
+    cx: &mut TestAppContext,
+) {
+    cx.update(contwr::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = Arc::new(FakeProvider::default());
+    provider.update_available.store(true, Ordering::Relaxed);
+    provider.valid_download.store(true, Ordering::Relaxed);
+    provider.expect_system_install.store(true, Ordering::Relaxed);
+    // Note: allow_install is intentionally false — System/Shizuku chooser does not require
+    // Stwdiu's own REQUEST_INSTALL_PACKAGES permission.
+    let handle = cx.open_window(size(px(390.), px(844.)), |window, cx| {
+        Workspace::mobile(files.path().to_owned(), provider.clone(), window, cx)
+    });
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_settings_tab(crate::workspace::settings::Tab::Updates, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    assert!(app.debug_bounds("android-installer-session").is_some());
+    assert!(app.debug_bounds("android-installer-system").is_some());
+
+    tap(&mut app, "android-installer-system");
+    app.run_until_parked();
+    assert_eq!(
+        crate::config::android_installer(&files.path().join("config")),
+        crate::config::AndroidInstaller::System
+    );
+
+    tap(&mut app, "install-update");
+    app.run_until_parked();
+    assert!(!provider.permission_requested.load(Ordering::Relaxed));
+    assert!(provider.prompted.load(Ordering::Relaxed));
+    assert_eq!(
+        *provider.install_mode.lock().unwrap(),
+        Some(crate::config::AndroidInstaller::System)
+    );
 }

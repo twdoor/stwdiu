@@ -11,16 +11,20 @@ mod export_view;
 mod files;
 mod find;
 mod formatting;
+mod gdd_embeds;
 mod home;
 mod image_actions;
+mod kanban_view;
 mod library;
 mod link_completion;
+mod list_edit;
 mod live;
 mod manuscript_panel;
 mod markdown_images;
 mod markdown_syntax;
 mod markdown_view;
 mod mobile;
+mod moodboard_view;
 mod outline_view;
 mod pairs;
 mod platform;
@@ -98,6 +102,8 @@ enum Form {
     VaultSearch,
     New(TemplateKey),
     NewWiki,
+    NewMoodboard,
+    NewKanban,
     NewCategory,
     NewChapter,
     NewOutlineChapter(usize),
@@ -172,6 +178,8 @@ impl Form {
                 | Self::NewVault
                 | Self::NewFolder
                 | Self::NewWiki
+                | Self::NewMoodboard
+                | Self::NewKanban
                 | Self::NewCategory
                 | Self::NewChapter
                 | Self::NewOutlineChapter(_)
@@ -216,6 +224,8 @@ enum Page {
     Home,
     Document(PathBuf),
     Wiki(PathBuf),
+    Moodboard(PathBuf),
+    Kanban(PathBuf),
     Export(PathBuf),
     PluginView {
         plugin_id: String,
@@ -373,6 +383,9 @@ pub struct Workspace {
     template_error: Option<String>,
     kanban_drag: Option<plugin_kanban::CardDrag>,
     kanban_edit: [Option<plugin_kanban::Edit>; 2],
+    native_kanban: [kanban_view::KanbanPaneState; 2],
+    native_kanban_drag: Option<kanban_view::NativeCardDrag>,
+    moodboard_panes: [moodboard_view::MoodboardPaneState; 2],
     plugin_link_input: Option<link_completion::PluginInput>,
     plugin_inputs: BTreeMap<String, Entity<TextInput>>,
     plugin_input_meta: PluginInputMeta,
@@ -420,6 +433,7 @@ pub struct Workspace {
     spellcheck_loaded_langs: Vec<String>,
     spellcheck_wiki_rev: Option<Rc<()>>,
     vault_spellcheck: crate::spellcheck::VaultSpellConfig,
+    vault_modules: crate::vault::VaultModules,
     spellcheck_downloading: Option<String>,
     spellcheck_download_error: Option<String>,
     _spellcheck_task: Task<()>,
@@ -446,6 +460,7 @@ pub struct Workspace {
     chapter_ghost_bounds: Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     image_preview: Option<Entity<image_actions::ImageViewer>>,
     pending_image_edit: Option<image_actions::InlineImage>,
+    pending_category_property_kind: crate::gdd::WikiPropertyKind,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     updates: update_settings::Updates,
     _subscriptions: Vec<Subscription>,
@@ -636,6 +651,10 @@ impl Workspace {
             .as_ref()
             .map(|v| crate::spellcheck::load_vault_spell_config(&v.root))
             .unwrap_or_default();
+        let vault_modules = vault
+            .as_ref()
+            .map(|v| crate::vault::load_vault_modules(&v.root))
+            .unwrap_or_default();
         let spell_config_dir = config_dir.clone();
         let spell_enabled = appearance.layout.spellcheck;
         let spell_pref = vault_spellcheck
@@ -742,6 +761,9 @@ impl Workspace {
             template_error,
             kanban_drag: None,
             kanban_edit: [None, None],
+            native_kanban: std::array::from_fn(|_| kanban_view::KanbanPaneState::default()),
+            native_kanban_drag: None,
+            moodboard_panes: std::array::from_fn(|_| moodboard_view::MoodboardPaneState::default()),
             plugin_link_input: None,
             plugin_inputs: BTreeMap::new(),
             plugin_input_meta: BTreeMap::new(),
@@ -786,6 +808,7 @@ impl Workspace {
             spellcheck_loaded_langs: Vec::new(),
             spellcheck_wiki_rev: None,
             vault_spellcheck,
+            vault_modules,
             spellcheck_downloading: None,
             spellcheck_download_error: None,
             _spellcheck_task: spellcheck_task,
@@ -812,6 +835,7 @@ impl Workspace {
             chapter_ghost_bounds: Default::default(),
             image_preview: None,
             pending_image_edit: None,
+            pending_category_property_kind: crate::gdd::WikiPropertyKind::Text,
             #[cfg(any(target_os = "linux", target_os = "android"))]
             updates,
             _subscriptions: subscriptions,
@@ -1461,6 +1485,7 @@ impl Workspace {
             self.vault = None;
             self.vault_trust_banner_dismissed = false;
             self.vault_spellcheck = Default::default();
+            self.vault_modules = Default::default();
             self.spellcheck_wiki_rev = None;
             self.reload_spellchecker(cx);
             self.reload_plugins(cx);
@@ -1473,6 +1498,9 @@ impl Workspace {
         self.sidebar.reset();
         self.kanban_drag = None;
         self.kanban_edit = [None, None];
+        self.native_kanban = std::array::from_fn(|_| kanban_view::KanbanPaneState::default());
+        self.native_kanban_drag = None;
+        self.moodboard_panes = std::array::from_fn(|_| moodboard_view::MoodboardPaneState::default());
         self.plugin_link_input = None;
         self.plugin_view_cache.borrow_mut().clear();
         self.plugin_kanban_scrolls.borrow_mut().clear();
@@ -1511,6 +1539,7 @@ impl Workspace {
         }
         self.status = skipped_files(&vault);
         self.vault_spellcheck = crate::spellcheck::load_vault_spell_config(&vault.root);
+        self.vault_modules = crate::vault::load_vault_modules(&vault.root);
         self.vault = Some(vault);
         self.vault_trust_banner_dismissed = false;
         self.spellcheck_wiki_rev = None;
@@ -1592,6 +1621,7 @@ impl Workspace {
             Ok(vault) => {
                 self.status = skipped_files(&vault);
                 self.vault_spellcheck = crate::spellcheck::load_vault_spell_config(&vault.root);
+                self.vault_modules = crate::vault::load_vault_modules(&vault.root);
                 self.vault = Some(vault);
                 self.spellcheck_wiki_rev = None;
                 self.reload_spellchecker(cx);
@@ -1691,6 +1721,9 @@ impl Workspace {
         self.split_resize = None;
         self.kanban_drag = None;
         self.kanban_edit = [None, None];
+        self.native_kanban = std::array::from_fn(|_| kanban_view::KanbanPaneState::default());
+        self.native_kanban_drag = None;
+        self.moodboard_panes = std::array::from_fn(|_| moodboard_view::MoodboardPaneState::default());
         self.plugin_link_input = None;
         self.clear_plugin_inputs();
         self.panes.swap(0, 1);
@@ -1714,6 +1747,9 @@ impl Workspace {
         self.clear_hover(1);
         self.kanban_drag = None;
         self.kanban_edit = [None, None];
+        self.native_kanban = std::array::from_fn(|_| kanban_view::KanbanPaneState::default());
+        self.native_kanban_drag = None;
+        self.moodboard_panes = std::array::from_fn(|_| moodboard_view::MoodboardPaneState::default());
         self.plugin_link_input = None;
         self.clear_plugin_inputs();
         if slot == 0 {
@@ -1862,6 +1898,83 @@ impl Workspace {
         self.set_page(slot, page, window, cx);
     }
 
+    pub(super) fn module_enabled(&self, module: crate::vault::VaultModule) -> bool {
+        self.vault
+            .as_ref()
+            .is_some_and(|vault| self.vault_modules.is_enabled(module, vault))
+    }
+
+    pub(super) fn gamedev_active(&self) -> bool {
+        self.module_enabled(crate::vault::VaultModule::Moodboards)
+            || self.module_enabled(crate::vault::VaultModule::Kanban)
+    }
+
+    pub(super) fn set_vault_module(
+        &mut self,
+        module: crate::vault::VaultModule,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.vault.as_ref().map(|v| v.root.clone()) else {
+            return;
+        };
+        let mut next = self.vault_modules.clone();
+        next.set(module, enabled);
+        if let Err(error) = crate::vault::save_vault_modules(&root, &next) {
+            self.set_status(error, cx);
+            return;
+        }
+        self.vault_modules = next;
+        if !enabled {
+            let matches_module = |page: &Page| match module {
+                crate::vault::VaultModule::Moodboards => matches!(page, Page::Moodboard(_)),
+                crate::vault::VaultModule::Kanban => matches!(page, Page::Kanban(_)),
+            };
+            let active = self.active;
+            for slot in 0..self.panes.len() {
+                self.panes[slot].history.retain(|page| !matches_module(page));
+                self.panes[slot].forward.retain(|page| !matches_module(page));
+                if matches_module(&self.panes[slot].page) {
+                    self.set_page(slot, Page::Home, window, cx);
+                }
+            }
+            self.active = active;
+            if let Some(phone) = self.mobile.as_mut() {
+                let matches_loc = |loc: &crate::mobile_storage::Location| match module {
+                    crate::vault::VaultModule::Moodboards => {
+                        matches!(loc, crate::mobile_storage::Location::Moodboard { .. })
+                    }
+                    crate::vault::VaultModule::Kanban => {
+                        matches!(loc, crate::mobile_storage::Location::Kanban { .. })
+                    }
+                };
+                phone.library.trail.retain(|loc| !matches_loc(loc));
+                phone.forward.retain(|loc| !matches_loc(loc));
+                if matches_loc(&phone.library.current)
+                    && let Some(id) = phone.library.current.id()
+                {
+                    self.show_mobile_home(id, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn page_for_path(vault: &Vault, path: &Path) -> Option<Page> {
+        if vault.moodboards.contains_key(path) {
+            Some(Page::Moodboard(path.to_owned()))
+        } else if vault.kanbans.contains_key(path) {
+            Some(Page::Kanban(path.to_owned()))
+        } else if vault.wiki_folders.contains(path) {
+            Some(Page::Wiki(path.to_owned()))
+        } else if vault.entries.contains_key(path) {
+            Some(Page::Document(path.to_owned()))
+        } else {
+            None
+        }
+    }
+
     fn set_page(
         &mut self,
         slot: usize,
@@ -1870,6 +1983,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let cursor_changed = self.remember_cursor(slot, cx);
+        let _ = self.flush_kanban_drawer(slot, cx);
+        let _ = self.flush_moodboard_edit(slot, cx);
         let Some(vault) = &self.vault else { return };
         let (document, export_target) = match &page {
             Page::Document(path) if vault.entries.contains_key(path) => (Some(path.clone()), None),
@@ -1878,6 +1993,24 @@ impl Workspace {
                 (None, None)
             }
             Page::Wiki(path) if !vault.wiki_folders.contains(path) => {
+                page = Page::Home;
+                (None, None)
+            }
+            Page::Moodboard(path)
+                if !self
+                    .vault_modules
+                    .is_enabled(crate::vault::VaultModule::Moodboards, vault)
+                    || !vault.moodboards.contains_key(path) =>
+            {
+                page = Page::Home;
+                (None, None)
+            }
+            Page::Kanban(path)
+                if !self
+                    .vault_modules
+                    .is_enabled(crate::vault::VaultModule::Kanban, vault)
+                    || !vault.kanbans.contains_key(path) =>
+            {
                 page = Page::Home;
                 (None, None)
             }
@@ -1901,6 +2034,7 @@ impl Workspace {
         if changed_page {
             self.kanban_drag = None;
             self.kanban_edit[slot] = None;
+            self.native_kanban_drag = None;
             self.plugin_link_input = None;
             pane.markdown = Default::default();
             pane.export = None;
@@ -1916,6 +2050,12 @@ impl Workspace {
             }
         }
         pane.page = page;
+        if let Page::Kanban(board_path) = pane.page.clone() {
+            self.sync_kanban_board_state(slot, &board_path, window, cx);
+        } else if let Page::Moodboard(board_path) = pane.page.clone() {
+            self.sync_moodboard_state(slot, &board_path, window, cx);
+        }
+        let pane = &mut self.panes[slot];
         if changed_page && let Some(bar) = &mut self.find_bar && bar.slot == slot {
             if pane.document().is_none() {
                 self.find_bar = None;
@@ -2057,10 +2197,14 @@ impl Workspace {
         self.autosave = None;
         let left = self.save_pane(0, cx);
         let right = self.save_pane(1, cx);
+        let kb_left = self.flush_kanban_drawer(0, cx);
+        let kb_right = self.flush_kanban_drawer(1, cx);
+        let mb_left = self.flush_moodboard_edit(0, cx);
+        let mb_right = self.flush_moodboard_edit(1, cx);
         if left && right {
             self.remember_active_position(cx);
         }
-        left && right
+        left && right && kb_left && kb_right && mb_left && mb_right
     }
 
     fn prepare_to_close(&mut self, cx: &mut Context<Self>) -> bool {
@@ -2145,6 +2289,8 @@ impl Workspace {
             Form::New(TemplateKey::Builtin(Kind::Outline)) => "Outline title",
             Form::New(_) => "Title",
             Form::NewWiki => "Wiki name",
+            Form::NewMoodboard => "Moodboard name",
+            Form::NewKanban => "Kanban board name",
             Form::NewCategory => "Category name",
             Form::NewChapter | Form::NewOutlineChapter(_) => "Chapter name",
             Form::RenameDocument => "Document title",
@@ -2373,6 +2519,7 @@ impl Workspace {
         self.context_menu = None;
         self.pending_document = None;
         self.pending_image_edit = None;
+        self.pending_category_property_kind = crate::gdd::WikiPropertyKind::Text;
         self.image_preview = None;
         let chapters = self.chapter_form();
         if let Some((slot, _)) = chapters {
@@ -2480,6 +2627,39 @@ impl Workspace {
             Form::New(template) => self.create_document(slot, template, &input, window, cx),
             Form::NewWiki | Form::NewCategory => {
                 self.create_wiki_folder(slot, form, &input, window, cx)
+            }
+            Form::NewMoodboard => {
+                let name = input.clone();
+                self.mutate_vault(
+                    window,
+                    cx,
+                    move |vault| {
+                        vault.create_moodboard(
+                            Path::new(crate::moodboard::MOODBOARDS_FOLDER),
+                            &name,
+                        )
+                    },
+                    move |view, path, window, cx| {
+                        view.status = None;
+                        view.close_form(window, cx);
+                        view.navigate(slot, Page::Moodboard(path), window, cx);
+                    },
+                );
+            }
+            Form::NewKanban => {
+                let name = input.clone();
+                self.mutate_vault(
+                    window,
+                    cx,
+                    move |vault| {
+                        vault.create_kanban(Path::new(crate::kanban::KANBANS_FOLDER), &name)
+                    },
+                    move |view, path, window, cx| {
+                        view.status = None;
+                        view.close_form(window, cx);
+                        view.navigate(slot, Page::Kanban(path), window, cx);
+                    },
+                );
             }
             Form::NewChapter | Form::NewOutlineChapter(_) => {
                 self.create_chapter(slot, &input, window, cx)
@@ -2818,9 +2998,19 @@ impl Workspace {
         if !self.flush(cx) {
             return;
         }
+        let preset = self.creation_fields.vault_preset;
         let result = new_vault_folder(self.creation_fields.destination.as_deref(), name);
         match result {
             Ok(path) => {
+                if preset == crate::vault::VaultPreset::GameDev
+                    && let Err(error) = crate::vault::save_vault_modules(
+                        &path,
+                        &crate::vault::VaultModules::game_dev(),
+                    )
+                {
+                    self.set_status(error, cx);
+                    return;
+                }
                 self.open_folder(&path, window, cx);
             }
             Err(error) => self.set_status(error, cx),
@@ -2832,7 +3022,11 @@ impl Workspace {
         let folder = match &self.panes[slot].page {
             Page::Wiki(folder) => folder,
             Page::Document(path) => path.parent()?,
-            Page::Home | Page::Export(_) | Page::PluginView { .. } => self.mobile_wiki_directory()?,
+            Page::Home
+            | Page::Moodboard(_)
+            | Page::Kanban(_)
+            | Page::Export(_)
+            | Page::PluginView { .. } => self.mobile_wiki_directory()?,
         };
         Some((folder, wiki_root(folder)?))
     }
@@ -2854,11 +3048,25 @@ impl Workspace {
             .as_ref()
             .map_or_else(String::new, |field| field.read(cx).text().to_owned());
         let parent = self.wiki_context(slot).map(|(path, _)| path.to_owned());
+        let gdd_starter = (form == Form::NewCategory)
+            .then_some(self.creation_fields.gdd_starter)
+            .flatten()
+            .and_then(crate::gdd::find_gdd_starter);
         let Some(vault) = &mut self.vault else { return };
         let result = if form == Form::NewCategory {
             parent
                 .context("Open a wiki first")
-                .and_then(|parent| vault.create_wiki_category(&parent, title, &description))
+                .and_then(|parent| {
+                    if let Some(starter) = gdd_starter {
+                        vault.create_wiki_category_with_schema(
+                            &parent,
+                            title,
+                            starter.category(&description),
+                        )
+                    } else {
+                        vault.create_wiki_category(&parent, title, &description)
+                    }
+                })
         } else {
             vault.create_wiki(title, &description)
         };
@@ -2890,8 +3098,17 @@ impl Workspace {
         let outline = self.creation_fields.outline.as_deref().filter(|_| {
             self.form == Some((slot, Form::New(key))) && view.kind() == Kind::Manuscript
         });
+        let gdd_starter = (key == TemplateKey::Builtin(Kind::Wiki))
+            .then_some(self.creation_fields.gdd_starter)
+            .flatten()
+            .and_then(crate::gdd::find_gdd_starter);
         let Some(vault) = &mut self.vault else { return };
-        match vault.create_from_template_with_vars(&template, &folder, name, &initial, outline, &vars) {
+        let created = if let Some(starter) = gdd_starter {
+            vault.create_wiki_from_gdd_starter(&folder, name, starter, &initial)
+        } else {
+            vault.create_from_template_with_vars(&template, &folder, name, &initial, outline, &vars)
+        };
+        match created {
             Ok(path) => {
                 let words = activity::writing_words(&initial);
                 let caret = vault.editor_text(&path, &vault.entries[&path].text).len();

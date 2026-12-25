@@ -8794,3 +8794,674 @@ fn manuscript_vertical_arrows_never_get_stuck_on_wrapped_lines_or_drop_caps(
         );
     }
 }
+
+#[gpui::test]
+fn vault_module_toggles_persist_gate_collections_and_close_disabled_pages(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let board_path = vault
+        .create_moodboard(Path::new(crate::moodboard::MOODBOARDS_FOLDER), "Art")
+        .unwrap();
+    let kanban_path = vault
+        .create_kanban(Path::new(crate::kanban::KANBANS_FOLDER), "Alpha")
+        .unwrap();
+    let card_path = vault
+        .create_kanban_card(
+            &kanban_path,
+            "backlog",
+            crate::kanban::KanbanCard {
+                meta: crate::kanban::KanbanCardMeta {
+                    title: "Fix dodge".into(),
+                    ..Default::default()
+                },
+                body: "Add coyote frames.\n".into(),
+            },
+        )
+        .unwrap();
+    drop(vault);
+
+    cx.update(contwr::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            // Auto-enabled because boards exist on disk.
+            assert!(view.module_enabled(crate::vault::VaultModule::Moodboards));
+            assert!(view.module_enabled(crate::vault::VaultModule::Kanban));
+
+            // Cards never appear in Texts or draft word totals.
+            let vault = view.vault.as_ref().unwrap();
+            assert_eq!(vault.entries[&card_path].kind, Kind::Card);
+            let catalog = view.catalog(vault, true);
+            assert!(catalog.collections.iter().any(|c| c.id == home::CollectionId::Moodboards));
+            assert!(catalog.collections.iter().any(|c| c.id == home::CollectionId::Kanbans));
+            let texts = catalog
+                .collections
+                .iter()
+                .find(|c| c.id == home::CollectionId::Builtin(Kind::Text))
+                .unwrap();
+            assert!(!texts.paths.contains(&&card_path));
+
+            // Navigate to Moodboard and Kanban, then disable Moodboards.
+            view.navigate(0, Page::Moodboard(board_path.clone()), window, cx);
+            assert_eq!(view.panes[0].page, Page::Moodboard(board_path.clone()));
+            view.panes[0]
+                .history
+                .push(Page::Moodboard(board_path.clone()));
+            view.set_vault_module(crate::vault::VaultModule::Moodboards, false, window, cx);
+            assert_eq!(view.panes[0].page, Page::Home);
+            assert!(
+                view.panes[0]
+                    .history
+                    .iter()
+                    .all(|p| !matches!(p, Page::Moodboard(_)))
+            );
+            assert!(!view.module_enabled(crate::vault::VaultModule::Moodboards));
+            assert!(directory.path().join(".twome/modules.toml").is_file());
+            assert!(!directory.path().join(".twome/plugins.toml").exists());
+
+            // Files on disk stay untouched, and catalog hides Moodboards while keeping Kanban.
+            let vault = view.vault.as_ref().unwrap();
+            assert!(vault.moodboards.contains_key(&board_path));
+            let catalog = view.catalog(vault, true);
+            assert!(catalog.collections.iter().all(|c| c.id != home::CollectionId::Moodboards));
+            assert!(catalog.collections.iter().any(|c| c.id == home::CollectionId::Kanbans));
+
+            // Disabling Kanban closes open Kanban page too.
+            view.navigate(0, Page::Kanban(kanban_path.clone()), window, cx);
+            assert_eq!(view.panes[0].page, Page::Kanban(kanban_path.clone()));
+            view.set_vault_module(crate::vault::VaultModule::Kanban, false, window, cx);
+            assert_eq!(view.panes[0].page, Page::Home);
+
+            // Re-enabling persists and restores visibility.
+            view.set_vault_module(crate::vault::VaultModule::Moodboards, true, window, cx);
+            assert!(view.module_enabled(crate::vault::VaultModule::Moodboards));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn native_kanban_board_list_filters_drawer_and_category_import(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let wiki_root = vault.create_wiki("World", "Game lore").unwrap();
+    let enemies = vault
+        .create_wiki_category(&wiki_root, "Enemies", "Hostile creatures")
+        .unwrap();
+    let _frost = vault.create_in(Kind::Wiki, &enemies, "Frost").unwrap();
+    let kanban_path = vault
+        .create_kanban(Path::new(crate::kanban::KANBANS_FOLDER), "Alpha")
+        .unwrap();
+    let card_path = vault
+        .create_kanban_card(
+            &kanban_path,
+            "backlog",
+            crate::kanban::KanbanCard {
+                meta: crate::kanban::KanbanCardMeta {
+                    title: "Fix dodge".into(),
+                    priority: crate::kanban::CardPriority::High,
+                    ..Default::default()
+                },
+                body: "- [ ] Coyote frames\n".into(),
+            },
+        )
+        .unwrap();
+    drop(vault);
+
+    cx.update(contwr::init_for_tests);
+    let handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.navigate(0, Page::Kanban(kanban_path.clone()), window, cx);
+            assert_eq!(view.panes[0].page, Page::Kanban(kanban_path.clone()));
+            assert!(view.native_kanban[0].search.is_some());
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("native-kanban-toolbar").is_some());
+    let board_bounds = app.debug_bounds("native-kanban-board").unwrap();
+    let col_bounds = app.debug_bounds("native-kanban-col/backlog").unwrap();
+    // Columns must sit at the top of the board, never vertically centered.
+    assert!((col_bounds.top() - board_bounds.top()).abs() < px(32.));
+    assert!(app.debug_bounds("native-kanban-card/fix-dodge").is_some());
+
+    // Switch to List view and back to Board view.
+    handle
+        .update(cx, |view, _, cx| {
+            view.native_kanban[0].view_mode = kanban_view::KanbanViewMode::List;
+            cx.notify();
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("native-kanban-list").is_some());
+
+    handle
+        .update(cx, |view, _, cx| {
+            view.native_kanban[0].view_mode = kanban_view::KanbanViewMode::Board;
+            cx.notify();
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    // Open Card Detail Drawer, edit notes, and flush changes to disk.
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_kanban_card_drawer(0, kanban_path.clone(), "fix-dodge".into(), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-card-drawer").is_some());
+    // Cards with content render through Stwdiu's Markdown renderer by default.
+    assert!(app.debug_bounds("kanban-drawer-markdown").is_some());
+
+    handle
+        .update(cx, |view, window, cx| {
+            let drawer = view.native_kanban[0].drawer.as_mut().unwrap();
+            drawer.body_input.update(cx, |input, cx| {
+                input.set_text("- [ ] Coyote frames\n- [ ] Buffer jump\n", window, cx);
+            });
+            drawer.dirty = true;
+            assert!(view.flush_kanban_drawer(0, cx));
+            view.close_kanban_drawer(0, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    // Import wiki category as checklist card and verify after reopen.
+    handle
+        .update(cx, |view, _, cx| {
+            let vault = view.vault.as_mut().unwrap();
+            vault
+                .create_kanban_card_from_wiki_category(&kanban_path, "backlog", &enemies)
+                .unwrap();
+            cx.notify();
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("native-kanban-card/enemies").is_some());
+
+    let reopened = Vault::open(directory.path()).unwrap();
+    let card = crate::kanban::KanbanCard::parse(&reopened.entries[&card_path].text, "fix-dodge")
+        .unwrap();
+    assert!(card.body.contains("Buffer jump"));
+    assert_eq!(card.checklist_progress(), (0, 2));
+    assert!(reopened.kanban_cards(&kanban_path).contains_key("enemies"));
+}
+
+#[gpui::test]
+fn kanban_wiki_category_card_auto_syncs_shows_all_and_collapses(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let wiki_root = vault.create_wiki("Game", "Lore").unwrap();
+    let enemies = vault
+        .create_wiki_category(&wiki_root, "Enemies", "Hostile creatures")
+        .unwrap();
+    for i in 1..=6 {
+        vault
+            .create_in(Kind::Wiki, &enemies, &format!("Enemy {i}"))
+            .unwrap();
+    }
+    let kanban_path = vault
+        .create_kanban(Path::new(crate::kanban::KANBANS_FOLDER), "Sprint")
+        .unwrap();
+    let cat_card_path = vault
+        .create_kanban_card_from_wiki_category(&kanban_path, "backlog", &enemies)
+        .unwrap();
+    // Mark one item checked to verify auto-sync preserves completion state.
+    vault
+        .toggle_kanban_card_checkbox(&kanban_path, &cat_card_path, 0)
+        .unwrap();
+    drop(vault);
+
+    cx.update(contwr::init_for_tests);
+    let handle = cx.open_window(size(px(1280.), px(900.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.navigate(0, Page::Kanban(kanban_path.clone()), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    // All 6 entries (more than the old 5-item cap) must be rendered on the card.
+    assert!(app.debug_bounds("kanban-card-chk/enemies/0").is_some());
+    assert!(app.debug_bounds("kanban-card-chk/enemies/5").is_some());
+
+    // Create a 7th wiki entry in the same category and verify the Kanban card auto-updates.
+    handle
+        .update(cx, |view, _, cx| {
+            let vault = view.vault.as_mut().unwrap();
+            vault.create_in(Kind::Wiki, &enemies, "Enemy 7").unwrap();
+            let card = view.vault.as_ref().unwrap().kanban_cards(&kanban_path)["enemies"].clone();
+            assert_eq!(card.checklist_progress(), (1, 7));
+            assert!(card.body.contains("Enemy 7"));
+            cx.notify();
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-card-chk/enemies/6").is_some());
+
+    // Collapse the checklist on the board card and verify items hide, then expand again.
+    let toggle_bounds = app
+        .debug_bounds("kanban-card-checklist-toggle/enemies")
+        .unwrap();
+    app.simulate_click(toggle_bounds.center(), gpui::Modifiers::default());
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-card-chk/enemies/0").is_none());
+
+    app.simulate_click(toggle_bounds.center(), gpui::Modifiers::default());
+    app.run_until_parked();
+    assert!(app.debug_bounds("kanban-card-chk/enemies/6").is_some());
+}
+
+#[gpui::test]
+fn native_moodboard_canvas_items_columns_connectors_subboards_and_undo(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let board_path = vault
+        .create_moodboard(Path::new(crate::moodboard::MOODBOARDS_FOLDER), "Game")
+        .unwrap();
+    drop(vault);
+
+    cx.update(contwr::init_for_tests);
+    let handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.navigate(0, Page::Moodboard(board_path.clone()), window, cx);
+            assert_eq!(view.panes[0].page, Page::Moodboard(board_path.clone()));
+            assert_eq!(view.moodboard_panes[0].trail, vec![board_path.clone()]);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("moodboard-rail").is_some());
+    assert!(app.debug_bounds("moodboard-canvas").is_some());
+    assert!(app.debug_bounds("moodboard-zoom-pill").is_some());
+    assert!(app.debug_bounds("moodboard-breadcrumbs").is_none());
+
+    // Actually click the left-rail Note button to prove rail clicks are never swallowed by the canvas,
+    // and verify inline editing opens directly inside the newly created card.
+    let add_note_bounds = app.debug_bounds("moodboard-add-note").unwrap();
+    app.simulate_click(add_note_bounds.center(), gpui::Modifiers::default());
+    app.run_until_parked();
+    assert!(
+        app.debug_bounds("moodboard-inline-editor").is_some(),
+        "clicking Note in left rail must create a note and focus its inline editor"
+    );
+    // Flush & delete that quick note before checking the structured fixtures below.
+    handle
+        .update(cx, |view, window, cx| {
+            let _ = view.flush_moodboard_edit(0, cx);
+            let board = view.vault.as_ref().unwrap().moodboards[&board_path].0.clone();
+            assert_eq!(board.items.len(), 1);
+            let mut cleared = board.clone();
+            cleared.items.clear();
+            view.vault.as_mut().unwrap().save_moodboard(&board_path, cleared).unwrap();
+            window.focus(&view.focus, cx);
+            cx.notify();
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    // Add note, checklist, swatch, column, magnetic connector, and freehand stroke.
+    let (note_id, sub_path) = handle
+        .update(cx, |view, window, cx| {
+            let vault = view.vault.as_mut().unwrap();
+            let before = vault.moodboards[&board_path].0.clone();
+            let mut next = before.clone();
+            let col_id = next.add_column("Visuals", 40.0, 40.0);
+            let note_id = next.add_item(crate::moodboard::BoardItem {
+                kind: crate::moodboard::BoardItemKind::Note,
+                title: Some("Pillar".into()),
+                text: Some("Sharp silhouette.".into()),
+                w: 220.0,
+                h: 120.0,
+                ..Default::default()
+            });
+            next.attach_item_to_column(&note_id, &col_id, None);
+            let check_id = next.add_item(crate::moodboard::BoardItem {
+                kind: crate::moodboard::BoardItemKind::Checklist,
+                title: Some("Tasks".into()),
+                x: 380.0,
+                y: 80.0,
+                w: 220.0,
+                h: 130.0,
+                ..Default::default()
+            });
+            next.add_checklist_entry(&check_id, "Gather armor refs".into());
+            next.toggle_checklist_entry(&check_id, 0);
+            let swatch_id = next.add_item(crate::moodboard::BoardItem {
+                kind: crate::moodboard::BoardItemKind::Swatch,
+                title: Some("Blood".into()),
+                color: Some("#d46a7e".into()),
+                x: 380.0,
+                y: 260.0,
+                w: 140.0,
+                h: 140.0,
+                ..Default::default()
+            });
+            next.links.push(crate::moodboard::BoardConnector {
+                id: next.next_id("lnk"),
+                from: crate::moodboard::ConnectorEndpoint::Attached {
+                    item: note_id.clone(),
+                    anchor: crate::moodboard::ConnectorAnchor::Right,
+                },
+                to: crate::moodboard::ConnectorEndpoint::Attached {
+                    item: check_id.clone(),
+                    anchor: crate::moodboard::ConnectorAnchor::Left,
+                },
+                label: Some("feeds".into()),
+                color: None,
+            });
+            next.strokes.push(crate::moodboard::FreehandStroke {
+                id: next.next_id("str"),
+                color: "#d46a7e".into(),
+                width: 3.0,
+                points: vec![(10.0, 300.0), (120.0, 320.0)],
+            });
+            view.moodboard_panes[0].history.push(before);
+            vault.save_moodboard(&board_path, next).unwrap();
+
+            // Verify undo/redo restores cleanly.
+            view.moodboard_undo(0, window, cx);
+            view.moodboard_redo(0, window, cx);
+            let (sub_path, _) = view
+                .vault
+                .as_mut()
+                .unwrap()
+                .create_sub_moodboard(&board_path, "Biomes", 40.0, 360.0)
+                .unwrap();
+            let _ = swatch_id;
+            (note_id, sub_path)
+        })
+        .unwrap();
+    app.run_until_parked();
+    let note_selector: &'static str =
+        Box::leak(format!("moodboard-item/{note_id}").into_boxed_str());
+    assert!(app.debug_bounds(note_selector).is_some());
+
+    // Promote inline note to Markdown document, then drill into sub-board and check breadcrumbs.
+    let doc_path = handle
+        .update(cx, |view, window, cx| {
+            let doc = view
+                .vault
+                .as_mut()
+                .unwrap()
+                .promote_moodboard_note_to_doc(&board_path, &note_id)
+                .unwrap();
+            view.open_sub_moodboard(0, &board_path, sub_path.clone(), window, cx);
+            assert_eq!(view.panes[0].page, Page::Moodboard(sub_path.clone()));
+            assert_eq!(
+                view.moodboard_panes[0].trail,
+                vec![board_path.clone(), sub_path.clone()]
+            );
+            doc
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("moodboard-breadcrumbs").is_some());
+
+    let reopened = Vault::open(directory.path()).unwrap();
+    assert!(reopened.entries.contains_key(&doc_path));
+    assert!(reopened.moodboards.contains_key(&sub_path));
+    let root = &reopened.moodboards[&board_path].0;
+    assert_eq!(root.columns.len(), 1);
+    assert_eq!(root.links.len(), 1);
+    assert_eq!(root.strokes.len(), 1);
+}
+
+#[gpui::test]
+fn native_moodboard_drag_resize_columns_and_zoomed_doc_cards(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let doc_path = PathBuf::from("At a Glance.md");
+    std::fs::write(
+        directory.path().join(&doc_path),
+        "# At a Glance\n\n- Region: Frost\n- Climate: Cold\n\nSome prose body.\n",
+    )
+    .unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let board_path = vault
+        .create_moodboard(Path::new(crate::moodboard::MOODBOARDS_FOLDER), "Mood")
+        .unwrap();
+    let (col_id, child_id, doc_item_id) = {
+        let mut board = vault.moodboards[&board_path].0.clone();
+        let col_id = board.add_column("Characters", 100.0, 60.0);
+        let child_id = board.add_item(crate::moodboard::BoardItem {
+            kind: crate::moodboard::BoardItemKind::Note,
+            title: Some("Hero".into()),
+            text: Some("Lead character".into()),
+            w: 272.0,
+            h: 110.0,
+            ..Default::default()
+        });
+        board.attach_item_to_column(&child_id, &col_id, None);
+        let rel = crate::vault::portable_path(&crate::vault::relative_path(&board_path, &doc_path))
+            .into_owned();
+        let doc_item_id = board.add_item(crate::moodboard::BoardItem {
+            kind: crate::moodboard::BoardItemKind::Doc,
+            title: Some("At a Glance".into()),
+            path: Some(rel),
+            x: 620.0,
+            y: 80.0,
+            w: 260.0,
+            h: 220.0,
+            ..Default::default()
+        });
+        vault.save_moodboard(&board_path, board).unwrap();
+        (col_id, child_id, doc_item_id)
+    };
+    drop(vault);
+
+    cx.update(contwr::init_for_tests);
+    let handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    app.run_until_parked();
+
+    handle
+        .update(cx, |view, window, cx| {
+            view.navigate(0, Page::Moodboard(board_path.clone()), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    let modifiers = gpui::Modifiers::default();
+    let drag = |app: &mut gpui::VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>| {
+        app.simulate_mouse_move(from, None, modifiers);
+        app.simulate_event(gpui::MouseDownEvent {
+            position: from,
+            modifiers,
+            button: gpui::MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        });
+        app.run_until_parked();
+        app.simulate_mouse_move(to, gpui::MouseButton::Left, modifiers);
+        app.run_until_parked();
+        app.simulate_event(gpui::MouseUpEvent {
+            position: to,
+            modifiers,
+            button: gpui::MouseButton::Left,
+            click_count: 1,
+        });
+        app.run_until_parked();
+    };
+
+    // 1. Drag column by its header and verify both column and child card move together.
+    let col_sel: &'static str = Box::leak(format!("moodboard-col/{col_id}").into_boxed_str());
+    let col_bounds = app.debug_bounds(col_sel).unwrap();
+    let header_pt = gpui::point(col_bounds.center().x, col_bounds.top() + px(16.));
+    drag(&mut app, header_pt, gpui::point(header_pt.x + px(90.), header_pt.y + px(40.)));
+    let (col_x, col_y, child_x) = handle
+        .update(cx, |view, _, _| {
+            let b = &view.vault.as_ref().unwrap().moodboards[&board_path].0;
+            let c = b.columns.iter().find(|c| c.id == col_id).unwrap();
+            let it = b.items.iter().find(|i| i.id == child_id).unwrap();
+            (c.x, c.y, it.x)
+        })
+        .unwrap();
+    assert!(col_x > 160.0 && col_y > 85.0, "column should move on header drag: ({col_x}, {col_y})");
+    assert!((child_x - (col_x + crate::moodboard::COLUMN_PAD)).abs() < 1.0);
+
+    // 2. Resize column from its right-edge handle and verify width & child card reflow.
+    let resize_sel: &'static str =
+        Box::leak(format!("moodboard-col-resize/{col_id}").into_boxed_str());
+    let resize_bounds = app.debug_bounds(resize_sel).unwrap();
+    let resize_start = resize_bounds.center();
+    drag(&mut app, resize_start, gpui::point(resize_start.x + px(80.), resize_start.y));
+    let (new_col_w, new_child_w) = handle
+        .update(cx, |view, _, _| {
+            let b = &view.vault.as_ref().unwrap().moodboards[&board_path].0;
+            let c = b.columns.iter().find(|c| c.id == col_id).unwrap();
+            let it = b.items.iter().find(|i| i.id == child_id).unwrap();
+            (c.width, it.w)
+        })
+        .unwrap();
+    assert!(new_col_w > 350.0, "column width should grow on resize: {new_col_w}");
+    assert!((new_child_w - (new_col_w - crate::moodboard::COLUMN_PAD * 2.0)).abs() < 1.0);
+
+    // 3. Zoom out multiple times, then drag the Doc card by its Markdown body (center).
+    let zoom_out = app.debug_bounds("moodboard-zoom-out").unwrap().center();
+    for _ in 0..3 {
+        app.simulate_click(zoom_out, modifiers);
+        app.run_until_parked();
+    }
+    let doc_sel: &'static str = Box::leak(format!("moodboard-item/{doc_item_id}").into_boxed_str());
+    let doc_bounds = app.debug_bounds(doc_sel).unwrap();
+    let before_doc_pos = handle
+        .update(cx, |view, _, _| {
+            let b = &view.vault.as_ref().unwrap().moodboards[&board_path].0;
+            let it = b.items.iter().find(|i| i.id == doc_item_id).unwrap();
+            (it.x, it.y)
+        })
+        .unwrap();
+    let doc_body_center = doc_bounds.center();
+    drag(
+        &mut app,
+        doc_body_center,
+        gpui::point(doc_body_center.x + px(70.), doc_body_center.y + px(50.)),
+    );
+    let after_doc_pos = handle
+        .update(cx, |view, _, _| {
+            let b = &view.vault.as_ref().unwrap().moodboards[&board_path].0;
+            let it = b.items.iter().find(|i| i.id == doc_item_id).unwrap();
+            (it.x, it.y)
+        })
+        .unwrap();
+    assert!(
+        after_doc_pos.0 > before_doc_pos.0 + 50.0 && after_doc_pos.1 > before_doc_pos.1 + 35.0,
+        "zoomed Doc card must drag cleanly by its Markdown body: before={before_doc_pos:?}, after={after_doc_pos:?}"
+    );
+
+    // 4. Switch tools explicitly: Arrow -> Draw -> draw a stroke -> Pointer -> select, move, delete stroke.
+    let connect_btn = app.debug_bounds("moodboard-tool-connect").unwrap().center();
+    let draw_btn = app.debug_bounds("moodboard-tool-draw").unwrap().center();
+    let pointer_btn = app.debug_bounds("moodboard-tool-pointer").unwrap().center();
+
+    app.simulate_click(connect_btn, modifiers);
+    app.run_until_parked();
+    app.simulate_click(pointer_btn, modifiers);
+    app.run_until_parked();
+
+    // Draw a freehand stroke in open canvas space.
+    app.simulate_click(draw_btn, modifiers);
+    app.run_until_parked();
+    let canvas_bounds = app.debug_bounds("moodboard-canvas").unwrap();
+    let p1 = gpui::point(canvas_bounds.left() + px(220.), canvas_bounds.top() + px(540.));
+    let p2 = gpui::point(canvas_bounds.left() + px(340.), canvas_bounds.top() + px(540.));
+    drag(&mut app, p1, p2);
+    let initial_stroke_pt = handle
+        .update(cx, |view, _, _| {
+            let b = &view.vault.as_ref().unwrap().moodboards[&board_path].0;
+            assert_eq!(b.strokes.len(), 1, "drawing must create a stroke");
+            b.strokes[0].points[0]
+        })
+        .unwrap();
+
+    // Return to Pointer mode, click to select the stroke, drag to move it, then delete it.
+    app.simulate_click(pointer_btn, modifiers);
+    app.run_until_parked();
+    let stroke_mid = gpui::point(canvas_bounds.left() + px(280.), canvas_bounds.top() + px(540.));
+    app.simulate_click(stroke_mid, modifiers);
+    app.run_until_parked();
+    assert!(
+        app.debug_bounds("moodboard-selected-stroke").is_some(),
+        "clicking a drawn stroke in Pointer mode must select it"
+    );
+    assert!(app.debug_bounds("moodboard-stroke-delete").is_some());
+
+    let sel_box_center = app.debug_bounds("moodboard-selected-stroke").unwrap().center();
+    drag(
+        &mut app,
+        sel_box_center,
+        gpui::point(sel_box_center.x + px(60.), sel_box_center.y - px(40.)),
+    );
+    let moved_stroke_pt = handle
+        .update(cx, |view, _, _| {
+            view.vault.as_ref().unwrap().moodboards[&board_path].0.strokes[0].points[0]
+        })
+        .unwrap();
+    assert!(
+        moved_stroke_pt.0 > initial_stroke_pt.0 + 40.0
+            && moved_stroke_pt.1 < initial_stroke_pt.1 - 25.0,
+        "dragging selected stroke must move its points: before={initial_stroke_pt:?}, after={moved_stroke_pt:?}"
+    );
+
+    let del_btn = app.debug_bounds("moodboard-stroke-delete").unwrap().center();
+    app.simulate_click(del_btn, modifiers);
+    app.run_until_parked();
+    let remaining_strokes = handle
+        .update(cx, |view, _, _| {
+            view.vault.as_ref().unwrap().moodboards[&board_path].0.strokes.len()
+        })
+        .unwrap();
+    assert_eq!(remaining_strokes, 0, "clicking stroke delete must remove the stroke");
+}

@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use gpui_mobile::{android::jni as platform, packages::file_selector};
 use jni::objects::JValue;
 use serde_json::{Value, json};
-use stwdiu::mobile_storage::{FolderItem, VaultProvider};
+use stwdiu::mobile_storage::{AndroidInstaller, FolderItem, VaultProvider};
 
 static HARDWARE_KEYBOARD: AtomicBool = AtomicBool::new(false);
 static KEYBOARD_CHANGE: Mutex<(u64, Option<Waker>)> = Mutex::new((0, None));
@@ -156,8 +156,13 @@ impl VaultProvider for AndroidFolders {
         }))?)?)
     }
 
-    fn install_apk(&self, apk: &Path, version: &str) -> Result<()> {
-        update_request(json!({"op":"installApk","apk":apk,"version":version}))?;
+    fn install_apk(&self, apk: &Path, version: &str, mode: AndroidInstaller) -> Result<()> {
+        update_request(json!({
+            "op":"installApk",
+            "apk":apk,
+            "version":version,
+            "mode":mode.as_str()
+        }))?;
         Ok(())
     }
 

@@ -395,6 +395,10 @@ impl Workspace {
                     root.child(self.mobile_links(path, cx))
                 }
                 Location::Editor { .. } => self.mobile_editor(root, resized, false, window, cx),
+                Location::Moodboard { path, .. } => {
+                    root.child(self.mobile_moodboard_page(path, cx))
+                }
+                Location::Kanban { path, .. } => root.child(self.mobile_kanban_page(path, cx)),
                 Location::PluginView {
                     plugin_id, view_id, ..
                 } => {

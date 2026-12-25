@@ -720,6 +720,7 @@ impl PluginRuntime {
                                     Kind::Manuscript => manuscripts += 1,
                                     Kind::Outline => outlines += 1,
                                     Kind::Wiki => wikis += 1,
+                                    Kind::Card => {}
                                 }
                             }
                         }
@@ -1067,6 +1068,7 @@ fn kind_str(kind: Kind) -> &'static str {
         Kind::Manuscript => "manuscript",
         Kind::Outline => "outline",
         Kind::Wiki => "wiki",
+        Kind::Card => "card",
     }
 }
 

@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use super::activity::writing_words;
+use super::list_edit::{self, ListAction};
 use super::markdown_view::CaretReveal;
 use super::pairs::Pairs;
 use super::{AUTOSAVE, Page, Workspace, prose_start};
@@ -32,6 +33,7 @@ pub(super) struct Editor {
     baseline: String,
     pub(super) wiki_saved_source: Option<String>,
     pub(super) edit_count: u64,
+    pub(super) last_list_edit: Cell<u64>,
     pub(super) _subscription: Subscription,
 }
 
@@ -141,7 +143,9 @@ impl Editor {
                 input.set_text_deferred(text, cx);
                 input.select(caret..caret, cx);
             });
-            self.pairs.get_mut().ignore_edit(self.input.read(cx));
+            let field = self.input.read(cx);
+            self.pairs.get_mut().ignore_edit(field);
+            self.last_list_edit.set(field.edits().0);
         }
     }
 
@@ -468,6 +472,43 @@ impl Workspace {
                     let reveal_mode = view.caret_reveal_mode();
                     let smart_typography = view.appearance.layout.smart_typography
                         && view.document_plugin_view(&event_path).is_none();
+                    let is_plugin_view = view.document_plugin_view(&event_path).is_some();
+                    let list_action = {
+                        let editor = &view.panes[slot].editors[&event_path];
+                        let field = input.read(cx);
+                        let (count, composing) = field.edits();
+                        let prev_count = editor.last_list_edit.get();
+                        editor.last_list_edit.set(count);
+                        if !is_plugin_view
+                            && !composing
+                            && count == prev_count + 1
+                            && field.selection().is_empty()
+                        {
+                            list_edit::list_after_newline(
+                                field.text(),
+                                field.edited_from().start,
+                                field.cursor(),
+                            )
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(action) = list_action {
+                        input.update(cx, |input, cx| match action {
+                            ListAction::Continue(prefix) => {
+                                input.insert(&prefix, window, cx);
+                            }
+                            ListAction::ClearLine(range) => {
+                                let start = range.start;
+                                input.select(range, cx);
+                                input.insert("", window, cx);
+                                input.select(start..start, cx);
+                            }
+                        });
+                        let editor = &view.panes[slot].editors[&event_path];
+                        editor.last_list_edit.set(input.read(cx).edits().0);
+                        editor.pairs.borrow_mut().ignore_edit(input.read(cx));
+                    }
                     let pane = &mut view.panes[slot];
                     let editor = pane.editors.get_mut(&event_path).unwrap();
                     editor.completion.set(Default::default());
@@ -482,6 +523,7 @@ impl Workspace {
                     }
                     let field = input.read(cx);
                     let count = field.edits().0;
+                    editor.last_list_edit.set(count);
                     if editor.edit_count != count {
                         editor.edit_count = count;
                         pane.chapter_history.redo.clear();
@@ -509,6 +551,7 @@ impl Workspace {
             }
         });
         let initial_pairs = RefCell::default();
+        let initial_list_edit = Cell::new(input.read(cx).edits().0);
         self.panes[slot].editors.insert(
             path.clone(),
             Editor {
@@ -521,6 +564,7 @@ impl Workspace {
                 baseline,
                 wiki_saved_source,
                 edit_count: 0,
+                last_list_edit: initial_list_edit,
                 _subscription: subscription,
             },
         );
@@ -1052,6 +1096,42 @@ impl Workspace {
             self.panes[slot].enter = None;
             self.panes[slot].chapter_history.backspace = false;
             return true;
+        }
+        if self.form.is_none()
+            && self.context_menu.is_none()
+            && key.key == "enter"
+            && !key.modifiers.modified()
+            && self.document_plugin_view(&path).is_none()
+        {
+            let editor = &self.panes[slot].editors[&path];
+            let action = {
+                let field = editor.input.read(cx);
+                if !field.edits().1 && field.selection().is_empty() {
+                    list_edit::list_enter_action(field.text(), field.cursor())
+                } else {
+                    None
+                }
+            };
+            if let Some(action) = action {
+                let input = editor.input.clone();
+                input.update(cx, |input, cx| match action {
+                    ListAction::Continue(prefix) => {
+                        input.insert(&prefix, window, cx);
+                    }
+                    ListAction::ClearLine(range) => {
+                        let start = range.start;
+                        input.select(range, cx);
+                        input.insert("", window, cx);
+                        input.select(start..start, cx);
+                    }
+                });
+                let editor = &self.panes[slot].editors[&path];
+                editor.last_list_edit.set(input.read(cx).edits().0);
+                editor.pairs.borrow_mut().ignore_edit(input.read(cx));
+                self.panes[slot].enter = None;
+                self.panes[slot].chapter_history.backspace = false;
+                return true;
+            }
         }
         let modifiers = key.modifiers;
         if self.panes[slot].editors[&path].wiki_saved_source.is_some()

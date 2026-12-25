@@ -21,7 +21,8 @@ use crate::{
 };
 
 use super::{
-    Form, HoverTarget, LinkHover, Workspace,
+    Form, HoverTarget, LinkHover, Page, Workspace,
+    kanban_view::{board_title, priority_color},
     markdown_view::ReadingMode,
     references,
     view::{WRITING_TOOLS_HEIGHT, button, icon_button},
@@ -1148,8 +1149,189 @@ impl Workspace {
             )
     }
 
+    fn ref_row(
+        &self,
+        slot: usize,
+        source: &crate::vault::RefSource,
+        group: &str,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let vault = self.vault.as_ref().unwrap();
+        match source {
+            crate::vault::RefSource::Moodboard(path) => {
+                let title = vault
+                    .moodboards
+                    .get(path)
+                    .map(|(b, _)| b.title.clone())
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        crate::workspace::view::display_name(path.parent().unwrap_or(path))
+                    });
+                let parent = path
+                    .parent()
+                    .filter(|folder| !folder.as_os_str().is_empty())
+                    .map(|folder| folder.to_string_lossy().into_owned());
+                let page = Page::Moodboard(path.clone());
+                self.pick_row(
+                    format!("{group}/{}", crate::vault::portable_path(path)),
+                    title,
+                    IconName::LayoutGrid,
+                    parent,
+                    cx,
+                )
+                .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                    view.open_project_page(
+                        slot,
+                        page.clone(),
+                        event.modifiers().secondary(cx),
+                        window,
+                        cx,
+                    );
+                }))
+            }
+            crate::vault::RefSource::KanbanCard(path) => {
+                let colors = &cx.theme().colors;
+                let entry = &vault.entries[path];
+                let card_id = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default();
+                let card = crate::kanban::KanbanCard::parse(&entry.text, card_id).ok();
+                let board_path = path
+                    .parent()
+                    .and_then(Path::parent)
+                    .map(|dir| dir.join(crate::kanban::KANBAN_FILE))
+                    .filter(|p| vault.kanbans.contains_key(p));
+                let board_ref = board_path.as_ref().and_then(|p| vault.kanbans.get(p));
+                let col_label = card.as_ref().and_then(|c| {
+                    board_ref.and_then(|(b, _)| {
+                        b.columns
+                            .iter()
+                            .find(|col| col.id == c.meta.column)
+                            .map(|col| col.title.clone())
+                    })
+                });
+                let subtitle = board_path
+                    .as_ref()
+                    .zip(board_ref)
+                    .map(|(p, (b, _))| board_title(p, b));
+                let progress = card
+                    .as_ref()
+                    .map(|c| c.checklist_progress())
+                    .filter(|(_, total)| *total > 0);
+                let dot_color = card
+                    .as_ref()
+                    .map(|c| priority_color(c.meta.priority, colors))
+                    .unwrap_or(colors.fg_muted);
+                let title = card
+                    .as_ref()
+                    .map(|c| c.meta.title.clone())
+                    .unwrap_or_else(|| entry.title.clone());
+                let open_path = path.clone();
+                row()
+                    .id(SharedString::from(format!(
+                        "{group}/{}",
+                        crate::vault::portable_path(path)
+                    )))
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .px_2()
+                    .py_1p5()
+                    .rounded(corner_radius(cx))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(colors.hover))
+                    .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(dot_color))
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_size(px(13.)).child(title))
+                            .when_some(subtitle, |col, board_name| {
+                                col.child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(colors.fg_muted)
+                                        .child(board_name),
+                                )
+                            }),
+                    )
+                    .when_some(progress, |r, (done, total)| {
+                        r.child(
+                            div()
+                                .px_1p5()
+                                .rounded(corner_radius(cx))
+                                .bg(colors.sunken)
+                                .text_size(px(10.))
+                                .text_color(colors.fg_muted)
+                                .child(format!("{done}/{total}")),
+                        )
+                    })
+                    .when_some(col_label, |r, col_title| {
+                        r.child(
+                            div()
+                                .px_1p5()
+                                .rounded(corner_radius(cx))
+                                .bg(colors.sunken)
+                                .text_size(px(10.))
+                                .text_color(colors.fg_muted)
+                                .child(col_title),
+                        )
+                    })
+                    .when_some(board_path, |r, bp| {
+                        r.child(
+                            icon_button(
+                                SharedString::from(format!(
+                                    "{group}-open-board-{}",
+                                    crate::vault::portable_path(path)
+                                )),
+                                "Open kanban board",
+                                IconName::Columns2,
+                                cx,
+                                move |view, window, cx| {
+                                    cx.stop_propagation();
+                                    view.open_project_page(
+                                        slot,
+                                        Page::Kanban(bp.clone()),
+                                        window.modifiers().secondary(cx),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )
+                            .size(ControlSize::Sm),
+                        )
+                    })
+                    .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                        view.open_link(
+                            slot,
+                            open_path.clone(),
+                            event.modifiers().secondary(cx),
+                            window,
+                            cx,
+                        );
+                    }))
+            }
+            crate::vault::RefSource::Document(path)
+            | crate::vault::RefSource::WikiEntry(path) => {
+                self.document_row(slot, path, group, cx)
+            }
+        }
+    }
+
     fn wiki_relations(&self, slot: usize, path: &Path, vault: &Vault, cx: &Context<Self>) -> Div {
         let colors = &cx.theme().colors;
+        let production: Vec<_> = vault
+            .incoming_refs(path)
+            .into_iter()
+            .filter(|source| {
+                matches!(
+                    source,
+                    crate::vault::RefSource::Moodboard(_) | crate::vault::RefSource::KanbanCard(_)
+                )
+            })
+            .collect();
         column()
             .gap_2()
             .pt_4()
@@ -1197,6 +1379,21 @@ impl Workspace {
                             })
                     }),
             )
+            .when(!production.is_empty(), |body| {
+                body.child(
+                    column()
+                        .rounded(corner_radius(cx))
+                        .bg(colors.surface)
+                        .p_2()
+                        .gap_1()
+                        .child(small_label("Boards & cards", colors.fg_muted))
+                        .children(
+                            production
+                                .iter()
+                                .map(|source| self.ref_row(slot, source, "wiki-production", cx)),
+                        ),
+                )
+            })
     }
 
     fn connections(
@@ -1237,12 +1434,12 @@ impl Workspace {
 
     fn backlinks(&self, slot: usize, path: &Path, vault: &Vault, cx: &Context<Self>) -> Div {
         let colors = &cx.theme().colors;
-        let paths = vault.backlinks(path);
+        let refs = vault.incoming_refs(path);
         column()
             .gap_1()
             .py_2()
             .child(small_label("Referenced in", colors.fg_muted))
-            .when(paths.is_empty(), |body| {
+            .when(refs.is_empty(), |body| {
                 body.child(
                     div()
                         .text_color(colors.fg_muted)
@@ -1250,9 +1447,8 @@ impl Workspace {
                 )
             })
             .children(
-                paths
-                    .iter()
-                    .map(|path| self.document_row(slot, path, "backlink", cx)),
+                refs.iter()
+                    .map(|source| self.ref_row(slot, source, "backlink", cx)),
             )
     }
     pub(super) fn reference_input(
