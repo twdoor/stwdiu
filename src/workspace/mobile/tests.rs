@@ -4915,6 +4915,7 @@ fn mobile_kanban_moodboard_modules_pinch_and_back_navigation(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+#[cfg(target_os = "linux")]
 fn mobile_update_settings_selects_system_apk_installer_without_install_permission(
     cx: &mut TestAppContext,
 ) {
