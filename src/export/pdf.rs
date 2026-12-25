@@ -96,8 +96,8 @@ pub fn render_pdf(
     }
 
     // Collect unique images across all pages.
-    let mut image_refs: HashMap<PathBuf, (String, Ref, Option<Ref>, u32, u32, Vec<u8>, Option<Vec<u8>>)> =
-        HashMap::new();
+    type PdfImageEntry = (String, Ref, Option<Ref>, u32, u32, Vec<u8>, Option<Vec<u8>>);
+    let mut image_refs: HashMap<PathBuf, PdfImageEntry> = HashMap::new();
     let mut image_order: Vec<PathBuf> = Vec::new();
     for page in &layout.pages {
         for img in &page.images {

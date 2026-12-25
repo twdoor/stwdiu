@@ -35,6 +35,7 @@ pub(super) enum ReadingMode {
     ClickToEdit {
         start: usize,
         chapter: bool,
+        visual: Rc<super::visual_text::VisualText>,
     },
     Editing {
         start: usize,
@@ -242,6 +243,7 @@ impl Workspace {
                             if event.modifiers.secondary(cx) {
                                 return;
                             }
+                            window.prevent_default();
                             down.reset_navigation();
                             let field = input.read(cx);
                             let offset = down
@@ -415,12 +417,17 @@ impl Workspace {
             &plugin_blocks,
         );
         let (point_source, visual, active) = match mode {
-            ReadingMode::ClickToEdit { start, chapter } => {
+            ReadingMode::ClickToEdit {
+                start,
+                chapter,
+                visual,
+            } => {
                 let source_offset = document.source_offset.clone();
+                let visual_source_offset = document.source_offset.clone();
                 let workspace = cx.weak_entity();
                 let page = path.to_owned();
-                let click: Rc<dyn Fn(usize, &mut Window, &mut App)> =
-                    Rc::new(move |offset, window, cx| {
+                type PointClick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+                let click: PointClick = Rc::new(move |offset, window, cx| {
                         let _ = workspace.update(cx, |view, cx| {
                             if chapter || view.panes[slot].document() == Some(page.as_path()) {
                                 view.start_editor(
@@ -433,7 +440,15 @@ impl Workspace {
                             }
                         });
                     });
-                (Some((document.markdown.clone(), click)), None, None)
+                let visual = references::VisualSelection {
+                    geometry: visual,
+                    source: document.markdown.clone(),
+                    source_offset: Rc::new(move |offset| start + visual_source_offset(offset)),
+                    selection: 0..0,
+                    literal: None,
+                    editing: false,
+                };
+                (Some((document.markdown.clone(), click)), Some(visual), None)
             }
             ReadingMode::Editing {
                 start,
@@ -448,6 +463,7 @@ impl Workspace {
                     source_offset: Rc::new(move |offset| start + source_offset(offset)),
                     selection,
                     literal: None,
+                    editing: true,
                 };
                 (
                     None,
@@ -499,6 +515,7 @@ impl Workspace {
                 }) as _
             }),
             point: point_source,
+            activate_on_down: self.mobile.is_none(),
             visual,
             spellcheck,
             active_caret,
@@ -596,15 +613,15 @@ impl Workspace {
             .visual
             .as_ref()
             .map(|visual| visual.geometry.clone());
-        let start = active.map_or(0, |(start, _)| start);
-        let field_source_start = source_start.unwrap_or(start);
+        let start = source_start.unwrap_or(0);
+        let field_source_start = start;
         let template_fields: Vec<crate::templates::TemplateField> = vault
             .entries
             .get(path)
             .and_then(|entry| self.templates.template_for(entry))
             .map(|tpl| tpl.fields.clone())
             .unwrap_or_default();
-        let active_caret = active.map(|(_, caret)| caret);
+        let active_caret = active.map(|(start, caret)| start + caret);
         let blank_line = |span: Range<usize>, placeholder: bool| {
             let raw = text[span.clone()].to_owned();
             let geometry = geometry.clone();
@@ -623,12 +640,14 @@ impl Workspace {
                         .text_color(colors.fg_muted.opacity(0.45))
                         .italic()
                         .child("Write here…")
-                        .when_some(handlers.point.clone(), |line, (_, point)| {
-                            line.on_click(move |event, window, cx| {
-                                if !event.modifiers().modified() {
-                                    cx.stop_propagation();
-                                    point(click_at, window, cx);
-                                }
+                        .when(self.mobile.is_some(), |line| {
+                            line.when_some(handlers.point.clone(), |line, (_, point)| {
+                                line.on_click(move |event, window, cx| {
+                                    if !event.modifiers().modified() {
+                                        cx.stop_propagation();
+                                        point(click_at, window, cx);
+                                    }
+                                })
                             })
                         })
                 })
@@ -895,12 +914,14 @@ impl Workspace {
                     .debug_selector(move || format!("markdown-preview-{index}"))
                     .relative()
                     .child(child)
-                    .when_some(handlers.point.clone(), |block, (_, point)| {
-                        block.on_click(move |event, window, cx| {
-                            if !event.modifiers().modified() {
-                                cx.stop_propagation();
-                                point(at, window, cx);
-                            }
+                    .when(self.mobile.is_some(), |block| {
+                        block.when_some(handlers.point.clone(), |block, (_, point)| {
+                            block.on_click(move |event, window, cx| {
+                                if !event.modifiers().modified() {
+                                    cx.stop_propagation();
+                                    point(at, window, cx);
+                                }
+                            })
                         })
                     })
                     .children(geometry.clone().map(|geometry| {
@@ -909,6 +930,41 @@ impl Workspace {
                                 geometry.add_region(
                                     bounds,
                                     vec![(bounds.size.width / 2., start + offset)],
+                                );
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0()
+                    }))
+                    .into_any_element()
+            } else if !literal
+                && matches!(
+                    block.nodes.as_slice(),
+                    [MarkdownBlock::Rule | MarkdownBlock::Code { .. } | MarkdownBlock::Table { .. }]
+                )
+            {
+                let at = block.span.start;
+                div()
+                    .id(preview_id)
+                    .relative()
+                    .child(child)
+                    .when(self.mobile.is_some(), |block| {
+                        block.when_some(handlers.point.clone(), |block, (_, point)| {
+                            block.on_click(move |event, window, cx| {
+                                if !event.modifiers().modified() {
+                                    cx.stop_propagation();
+                                    point(at, window, cx);
+                                }
+                            })
+                        })
+                    })
+                    .children(geometry.clone().map(|geometry| {
+                        canvas(
+                            move |bounds, _, _| {
+                                geometry.add_region(
+                                    bounds,
+                                    vec![(bounds.size.width / 2., start + at)],
                                 );
                             },
                             |_, _, _, _| {},

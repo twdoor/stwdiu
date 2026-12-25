@@ -260,6 +260,7 @@ impl Board {
 }
 
 impl Workspace {
+    #[allow(clippy::too_many_arguments)]
     fn track_card(
         &mut self,
         board: &Board,
@@ -697,6 +698,7 @@ impl Workspace {
                     }))
                     .child(
                         div()
+                            .id("check-dot")
                             .flex()
                             .items_center()
                             .justify_center()

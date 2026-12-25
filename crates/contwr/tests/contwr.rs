@@ -915,3 +915,99 @@ fn flexible_surfaces_controls_and_slider_edge_clicks(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(handle.into(), "end");
     assert_eq!(value.get(), 10.0);
 }
+
+struct HoverAndFieldGallery {
+    input: Entity<TextInput>,
+    parent_focus: FocusHandle,
+}
+
+impl Render for HoverAndFieldGallery {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("field-parent")
+            .track_focus(&self.parent_focus)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .child(
+                div()
+                    .debug_selector(|| "hover-checkbox".into())
+                    .child(Checkbox::new("hc", false).label("Check")),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "hover-switch".into())
+                    .child(Switch::new("hs", false).label("Toggle")),
+            )
+            .child(
+                div()
+                    .w(px(220.0))
+                    .debug_selector(|| "padded-field".into())
+                    .child(Field::new(&self.input).clearable()),
+            )
+    }
+}
+
+#[gpui::test]
+fn checkbox_switch_hover_repaints_and_field_padding_focuses_input(cx: &mut TestAppContext) {
+    cx.update(init_for_tests);
+    let mut input_entity = None;
+    let mut parent_focus = None;
+    let (view, app) = cx.add_window_view(|window, cx| {
+        let input = cx.new(|cx| TextInput::new(window, cx));
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        input_entity = Some(input.clone());
+        parent_focus = Some(focus.clone());
+        HoverAndFieldGallery {
+            input,
+            parent_focus: focus,
+        }
+    });
+    let input = input_entity.unwrap();
+    let parent_focus = parent_focus.unwrap();
+    let renders = Rc::new(Cell::new(0usize));
+    let renders_ref = renders.clone();
+    let _sub = app.update(|_, cx| {
+        cx.observe(&view, move |_, _| {
+            renders_ref.set(renders_ref.get() + 1);
+        })
+    });
+    app.run_until_parked();
+
+    let outside = gpui::point(px(2.0), px(2.0));
+    for selector in ["hover-checkbox", "hover-switch"] {
+        let bounds = app.debug_bounds(selector).unwrap();
+        let target = gpui::point(bounds.left() + px(8.0), bounds.center().y);
+        app.simulate_mouse_move(outside, None, Modifiers::default());
+        renders.set(0);
+        app.simulate_mouse_move(target, None, Modifiers::default());
+        assert!(
+            renders.get() > 0,
+            "hovering {selector} should trigger repaint"
+        );
+        renders.set(0);
+        app.simulate_mouse_move(outside, None, Modifiers::default());
+        assert!(
+            renders.get() > 0,
+            "leaving {selector} should trigger repaint"
+        );
+    }
+
+    let field_bounds = app.debug_bounds("padded-field").unwrap();
+    app.update(|window, cx| {
+        assert!(!input.read(cx).focus().is_focused(window));
+        assert!(parent_focus.is_focused(window));
+    });
+    app.simulate_click(
+        gpui::point(field_bounds.left() + px(3.0), field_bounds.center().y),
+        Modifiers::default(),
+    );
+    app.update(|window, cx| {
+        assert!(
+            input.read(cx).focus().is_focused(window),
+            "clicking Field leading padding should focus TextInput inside track_focus parent"
+        );
+    });
+}

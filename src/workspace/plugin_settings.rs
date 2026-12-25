@@ -551,7 +551,7 @@ impl Workspace {
         actions
     }
 
-    fn plugin_row(&self, index: usize, p: Info<'_>, cx: &Context<Self>) -> Div {
+    fn plugin_row(&self, index: usize, p: Info<'_>, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let colors = &cx.theme().colors;
         let id = p.id.to_owned();
         let expanded = self.plugin_browser.expanded.as_deref() == Some(p.id);
@@ -711,6 +711,7 @@ impl Workspace {
             );
         }
         column()
+            .id(gpui::SharedString::from(format!("plugin-row/{}", p.id)))
             .w_full()
             .min_w_0()
             .debug_selector(move || selector)
@@ -898,10 +899,9 @@ impl Workspace {
         }
         if p.update
             && let Some(entry) = p.official
+            && let Some(version) = &entry.plugin_version
         {
-            if let Some(version) = &entry.plugin_version {
-                meta.push(format!("v{version} available"));
-            }
+            meta.push(format!("v{version} available"));
         }
         let mut details = column()
             .min_w_0()

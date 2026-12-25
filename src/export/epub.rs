@@ -396,6 +396,7 @@ fn wrap_xhtml(title: &str, lang: &str, body: &str) -> String {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_block_xhtml(
     block: &Block,
     section: &ExportSection,

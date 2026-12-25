@@ -300,8 +300,7 @@ fn picture_note(alt: String, status: SharedString, radius: AbsoluteLength, cx: &
         .gap_3()
         .p_3()
         .rounded(radius)
-        .border_1()
-        .border_color(colors.border)
+        .bg(colors.surface)
         .text_color(colors.fg_muted)
         .child(
             Icon::new(IconName::Image)

@@ -1364,7 +1364,7 @@ end
     fn vault_document_text_json_time_and_write_guards() {
         let dir = tempfile::tempdir().unwrap();
         let mut vault = Vault::open(dir.path()).unwrap();
-        let note_path = vault
+        vault
             .create_file(
                 Path::new("Texts/Alpha.md"),
                 "# Alpha\n\n## Intro\n\nHello world! Second sentence? #plot [[Beta]]".into(),
@@ -1473,7 +1473,6 @@ end
         )));
         assert!(rt.exec_command("bad_traversal", &input).is_err());
         assert!(rt.exec_command("bad_ext", &input).is_err());
-        let _ = note_path;
     }
 
     #[test]

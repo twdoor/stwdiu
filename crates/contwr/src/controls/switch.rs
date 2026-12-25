@@ -121,6 +121,7 @@ impl RenderOnce for Switch {
         let thumb_shadow = theme.elevation(Elevation::Raised);
         let inactive = self.disabled;
 
+        let track_id = self.id.clone();
         let mut sw = gpui_base::Switch::new(self.id)
             .checked(self.on)
             .disabled(inactive)
@@ -146,6 +147,7 @@ impl RenderOnce for Switch {
             })
             .child(
                 div()
+                    .id((track_id, "track"))
                     .flex_none()
                     .flex()
                     .items_center()

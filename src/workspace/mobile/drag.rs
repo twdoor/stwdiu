@@ -435,8 +435,7 @@ impl Workspace {
                 }) = self.phone().touch_drag.hit_target(item, at)
                     && s == *slot
                     && p == *path
-                {
-                    if self.preview_outline_drop(
+                    && self.preview_outline_drop(
                         s,
                         &p,
                         *from,
@@ -445,17 +444,16 @@ impl Workspace {
                         label.clone(),
                         target_label.clone(),
                         cx,
-                    ) {
-                        if let Some(active) = &mut self.phone_mut().touch_drag.active {
-                            active.hovered = Some(TouchDropTarget::OutlineRow {
-                                slot: s,
-                                path: p,
-                                index: to,
-                                placement,
-                                label: target_label,
-                            });
-                        }
-                    }
+                    )
+                    && let Some(active) = &mut self.phone_mut().touch_drag.active
+                {
+                    active.hovered = Some(TouchDropTarget::OutlineRow {
+                        slot: s,
+                        path: p,
+                        index: to,
+                        placement,
+                        label: target_label,
+                    });
                 }
             }
             TouchDragItem::Chapter {
@@ -741,7 +739,7 @@ impl Workspace {
                 .gap_2()
                 .rounded(page_radius(cx))
                 .bg(colors.sunken)
-                .shadow(paper_shadows(cx).into())
+                .shadow(paper_shadows(cx))
                 .child(icon(IconName::GripVertical, colors.accent))
                 .child(
                     column()

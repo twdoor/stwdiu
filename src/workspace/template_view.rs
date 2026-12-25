@@ -397,6 +397,7 @@ fn count_tasks(blocks: &[MarkdownBlock], done: &mut usize, total: &mut usize) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn field_list(
     view: &Workspace,
     slot: usize,
@@ -627,6 +628,7 @@ fn render_field_value(
     };
     let display = if is_empty {
         div()
+            .id(gpui::SharedString::from(format!("{id_prefix}/empty-value")))
             .text_color(colors.fg_muted.opacity(0.65))
             .hover(|s| s.text_color(colors.fg_muted))
             .child("Set value")
@@ -813,7 +815,7 @@ impl Workspace {
         } else {
             format!("{prefix} {cleaned}")
         };
-        if replacement == &source[line_start..line_end] {
+        if replacement == source[line_start..line_end] {
             return true;
         }
 

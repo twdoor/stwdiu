@@ -4998,6 +4998,108 @@ fn shortcut_settings_record_reassign_remove_and_reset(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn shortcut_settings_row_hover_click_and_search_focus(cx: &mut TestAppContext) {
+    use crate::actions::Action;
+    use std::{cell::Cell, rc::Rc};
+
+    let config = tempfile::tempdir().unwrap();
+    cx.update(contwr::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(None, config.path().into(), window, cx)
+    });
+    let saved = || config::preferences(config.path()).1.unwrap();
+    let click = |app: &mut gpui::VisualTestContext, selector: &'static str| {
+        let bounds = app
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("Missing {selector}"));
+        app.simulate_click(bounds.center(), gpui::Modifiers::default());
+    };
+    let renders = Rc::new(Cell::new(0usize));
+    let renders_ref = renders.clone();
+    let _sub = handle
+        .update(cx, |_, _, cx| {
+            let entity = cx.entity();
+            cx.observe(&entity, move |_, _, _| {
+                renders_ref.set(renders_ref.get() + 1);
+            })
+        })
+        .unwrap();
+
+    cx.simulate_keystrokes(handle.into(), "ctrl-,");
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    cx.dispatcher.advance_clock(Duration::from_millis(180));
+    app.update(|window, cx| window.simulate_next_frame(cx));
+    click(&mut app, "settings-shortcuts");
+
+    let row_bounds = app.debug_bounds("shortcut-row/open palette").unwrap();
+    let pill_bounds = app.debug_bounds("shortcut/Ctrl+Space").unwrap();
+    let left_point = gpui::point(row_bounds.left() + px(24.), row_bounds.center().y);
+    assert!(!pill_bounds.contains(&left_point));
+
+    renders.set(0);
+    app.simulate_mouse_move(left_point, None, gpui::Modifiers::default());
+    assert!(
+        renders.get() > 0,
+        "hovering left side of shortcut row should trigger repaint"
+    );
+
+    renders.set(0);
+    app.simulate_mouse_move(
+        gpui::point(px(10.), px(10.)),
+        None,
+        gpui::Modifiers::default(),
+    );
+    assert!(
+        renders.get() > 0,
+        "leaving shortcut row should trigger repaint"
+    );
+
+    let plugins_row = app.debug_bounds("shortcut-row/plugins").unwrap();
+    app.simulate_click(
+        gpui::point(plugins_row.left() + px(24.), plugins_row.center().y),
+        gpui::Modifiers::default(),
+    );
+    assert!(app.debug_bounds("save-shortcut").is_some());
+    assert!(app.debug_bounds("remove-shortcut").is_none());
+    handle
+        .update(cx, |view, window, _| assert!(view.focus.is_focused(window)))
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-shift-p enter");
+    assert_eq!(saved().get("Ctrl+Shift+P"), Some(&Action::Plugins));
+
+    click(&mut app, "shortcut/Ctrl+Space");
+    assert!(
+        app.debug_bounds("remove-shortcut").is_some(),
+        "pill click should preserve replace/remove mode"
+    );
+
+    cx.simulate_keystrokes(handle.into(), "escape");
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.form_input.read(cx).focus().is_focused(window));
+            let ib = view.form_input.read(cx).bounds(cx).unwrap();
+            assert!(ib.size.width > px(100.) && ib.size.height > px(10.));
+            window.focus(&view.focus, cx);
+            assert!(!view.form_input.read(cx).focus().is_focused(window));
+        })
+        .unwrap();
+
+    let search = app.debug_bounds("shortcut-search").unwrap();
+    app.simulate_click(
+        gpui::point(search.left() + px(4.), search.center().y),
+        gpui::Modifiers::default(),
+    );
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(
+                view.form_input.read(cx).focus().is_focused(window),
+                "clicking Field leading padding should focus input"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn live_shortcuts_keep_the_last_valid_map_and_allow_unbinding_undo(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
@@ -6811,7 +6913,7 @@ fn responsive_find_and_replace_stays_inside_a_split_pane(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn ely_plugin_widgets_theme_dropdown_and_export_paper_size_work_end_to_end(
+fn contwr_plugin_widgets_theme_dropdown_and_export_paper_size_work_end_to_end(
     cx: &mut TestAppContext,
 ) {
     let directory = tempfile::tempdir().unwrap();
@@ -6831,7 +6933,7 @@ fn ely_plugin_widgets_theme_dropdown_and_export_paper_size_work_end_to_end(
     )
     .unwrap();
 
-    let plugin_dir = config.path().join("plugins/ely-suite");
+    let plugin_dir = config.path().join("plugins/contwr-suite");
     fs::create_dir_all(plugin_dir.join("themes")).unwrap();
     fs::write(
         plugin_dir.join("themes/sepia.toml"),
@@ -6842,8 +6944,8 @@ fn ely_plugin_widgets_theme_dropdown_and_export_paper_size_work_end_to_end(
         plugin_dir.join("plugin.toml"),
         r#"
 version = 2
-id = "local.ely-suite"
-name = "Ely Suite"
+id = "local.contwr-suite"
+name = "Contwr Suite"
 entry = "main.lua"
 permissions = ["vault.read"]
 
@@ -6957,11 +7059,11 @@ end
                 gpui::rgb(0x071936).into()
             );
 
-            let theme = view.plugins.theme("local.ely-suite:sepia").unwrap();
+            let theme = view.plugins.theme("local.contwr-suite:sepia").unwrap();
             let toml = theme.toml_source.clone();
             let sepia = crate::config::apply_plugin_theme(
                 &view.config_dir,
-                "local.ely-suite:sepia",
+                "local.contwr-suite:sepia",
                 &toml,
             )
             .unwrap();
@@ -7006,7 +7108,7 @@ end
     // 3. Kanban Board renders natively and persists moved cards to vault plugin-data across reload.
     handle
         .update(cx, |view, window, cx| {
-            view.open_plugin_view(0, "local.ely-suite:board", false, window, cx);
+            view.open_plugin_view(0, "local.contwr-suite:board", false, window, cx);
         })
         .unwrap();
     app.run_until_parked();
@@ -7016,14 +7118,14 @@ end
         .update(cx, |view, window, cx| {
             view.dispatch_plugin_action(
                 0,
-                "local.ely-suite",
+                "local.contwr-suite",
                 "change_board",
                 Some(r#"{"kind":"move_card","card":"c1","column":"done","index":0}"#.into()),
                 window,
                 cx,
             );
             view.reload_plugins(cx);
-            let plugin = view.plugins.plugin("local.ely-suite").unwrap();
+            let plugin = view.plugins.plugin("local.contwr-suite").unwrap();
             let cols = plugin.state.borrow();
             let saved = cols.get("cols").expect("kanban state persisted to disk");
             assert_eq!(saved[1]["cards"][0]["id"], "c1");
@@ -7033,7 +7135,7 @@ end
     // 4. Infinite Whiteboard, Mind Map, and countdown render natively without error.
     handle
         .update(cx, |view, window, cx| {
-            view.open_plugin_view(0, "local.ely-suite:canvas", false, window, cx);
+            view.open_plugin_view(0, "local.contwr-suite:canvas", false, window, cx);
         })
         .unwrap();
     app.run_until_parked();
@@ -7041,7 +7143,7 @@ end
 
     handle
         .update(cx, |view, window, cx| {
-            view.open_plugin_view(0, "local.ely-suite:map", false, window, cx);
+            view.open_plugin_view(0, "local.contwr-suite:map", false, window, cx);
         })
         .unwrap();
     app.run_until_parked();
@@ -7050,7 +7152,7 @@ end
     handle
         .update(cx, |view, window, cx| {
             view.open_document(0, draft.clone(), window, cx);
-            view.open_plugin_view(0, "local.ely-suite:sprint", false, window, cx);
+            view.open_plugin_view(0, "local.contwr-suite:sprint", false, window, cx);
         })
         .unwrap();
     app.run_until_parked();
@@ -8217,4 +8319,478 @@ end
             assert_eq!(view.panes[0].document(), Some(target_doc.as_path()));
         })
         .unwrap();
+}
+
+#[gpui::test]
+fn manuscript_click_switches_chapter_to_clicked_offset_even_when_previous_chapter_collapses(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let book = vault.create(Kind::Manuscript, "Book").unwrap();
+    let note = vault.create(Kind::Wiki, "Note").unwrap();
+    let ch1 = vault.create(Kind::Text, "One").unwrap();
+    let ch2 = vault.create(Kind::Text, "Two").unwrap();
+    vault.save(&ch1, "# One\n\n**Bold** opening.".into()).unwrap();
+    vault
+        .save(
+            &ch2,
+            "# Two\n\nAlpha beta gamma.\n\nDelta [[Note|link]] omega.".into(),
+        )
+        .unwrap();
+    vault.attach(&book, &ch1).unwrap();
+    vault.attach(&book, &ch2).unwrap();
+
+    cx.update(contwr::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, book.clone(), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    let modifiers = gpui::Modifiers::default();
+    let (ch1_bold, ch2_len, alpha_at, beta_at, blank_at, link_at) = handle
+        .update(cx, |view, _, cx| {
+            let ch1_text = view.panes[0].editors[&ch1].input.read(cx).text();
+            let ch2_text = view.panes[0].editors[&ch2].input.read(cx).text();
+            (
+                ch1_text.find("Bold").unwrap() + 1,
+                ch2_text.len(),
+                ch2_text.find("Alpha").unwrap(),
+                ch2_text.find("beta").unwrap(),
+                ch2_text.find("\n\nDelta").unwrap() + 1,
+                ch2_text.find("link]]").unwrap() + 2,
+            )
+        })
+        .unwrap();
+
+    let reset_ch2_end_focus_ch1 = |app: &mut gpui::VisualTestContext| {
+        handle
+            .update(app, |view, window, cx| {
+                view.start_editor(0, ch2.clone(), Some(ch2_len), window, cx);
+                view.start_editor(0, ch1.clone(), Some(ch1_bold), window, cx);
+            })
+            .unwrap();
+        app.run_until_parked();
+    };
+
+    // Click "Alpha" in Chapter 2 with a frame between MouseDown and MouseUp so blur/collapse happens mid-click.
+    reset_ch2_end_focus_ch1(&mut app);
+    let alpha_point = handle
+        .update(cx, |view, _, _| {
+            view.panes[0].editors[&ch2]
+                .visual
+                .caret(alpha_at)
+                .unwrap()
+                .center()
+        })
+        .unwrap();
+    app.simulate_mouse_down(alpha_point, gpui::MouseButton::Left, modifiers);
+    app.update(|window, cx| window.simulate_next_frame(cx));
+    app.simulate_mouse_up(alpha_point, gpui::MouseButton::Left, modifiers);
+    app.run_until_parked();
+    handle
+        .update(cx, |view, _, cx| {
+            let editor = view.manuscript_editor(0).unwrap();
+            assert_eq!(editor.path, ch2);
+            let cursor = editor.input.read(cx).cursor();
+            assert!(
+                cursor >= alpha_at && cursor < beta_at,
+                "expected cursor on 'Alpha' ({alpha_at}..{beta_at}), got {cursor} (old end was {ch2_len})"
+            );
+        })
+        .unwrap();
+
+    // Click the blank line between paragraphs in Chapter 2.
+    reset_ch2_end_focus_ch1(&mut app);
+    let blank_point = handle
+        .update(cx, |view, _, _| {
+            view.panes[0].editors[&ch2]
+                .visual
+                .caret(blank_at)
+                .unwrap()
+                .center()
+        })
+        .unwrap();
+    app.simulate_mouse_down(blank_point, gpui::MouseButton::Left, modifiers);
+    app.update(|window, cx| window.simulate_next_frame(cx));
+    app.simulate_mouse_up(blank_point, gpui::MouseButton::Left, modifiers);
+    app.run_until_parked();
+    handle
+        .update(cx, |view, _, cx| {
+            let editor = view.manuscript_editor(0).unwrap();
+            assert_eq!(editor.path, ch2);
+            assert_eq!(editor.input.read(cx).cursor(), blank_at);
+        })
+        .unwrap();
+
+    // Click the wikilink in inactive Chapter 2 — should still follow on single click.
+    reset_ch2_end_focus_ch1(&mut app);
+    let link_point = handle
+        .update(cx, |view, _, _| {
+            view.panes[0].editors[&ch2]
+                .visual
+                .caret(link_at)
+                .unwrap()
+                .center()
+        })
+        .unwrap();
+    app.simulate_mouse_down(link_point, gpui::MouseButton::Left, modifiers);
+    app.update(|window, cx| window.simulate_next_frame(cx));
+    app.simulate_mouse_up(link_point, gpui::MouseButton::Left, modifiers);
+    app.run_until_parked();
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.panes[0].document(), Some(note.as_path()));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn manuscript_arrow_and_page_keys_navigate_continuously_across_chapters(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let book = vault.create(Kind::Manuscript, "Book").unwrap();
+    let ch1 = vault.create(Kind::Text, "One").unwrap();
+    let ch2 = vault.create(Kind::Text, "Two").unwrap();
+    let ch3 = vault.create(Kind::Text, "Three").unwrap();
+    vault
+        .save(
+            &ch1,
+            "# One\n\nFirst line one.\n\nSecond line one.".into(),
+        )
+        .unwrap();
+    vault.save(&ch2, "# Two\n\n".into()).unwrap();
+    vault
+        .save(
+            &ch3,
+            "# Three\n\nFirst line three.\n\nSecond line three.".into(),
+        )
+        .unwrap();
+    vault.attach(&book, &ch1).unwrap();
+    vault.attach(&book, &ch2).unwrap();
+    vault.attach(&book, &ch3).unwrap();
+
+    cx.update(contwr::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, book.clone(), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+
+    let (ch1_start, ch1_len, ch2_start, ch3_start, ch3_len) = handle
+        .update(cx, |view, _, cx| {
+            let t1 = view.panes[0].editors[&ch1].input.read(cx).text();
+            let t2 = view.panes[0].editors[&ch2].input.read(cx).text();
+            let t3 = view.panes[0].editors[&ch3].input.read(cx).text();
+            (
+                t1.find("First").unwrap(),
+                t1.len(),
+                t2.len(),
+                t3.find("First").unwrap(),
+                t3.len(),
+            )
+        })
+        .unwrap();
+
+    let state = |app: &mut gpui::VisualTestContext| {
+        handle
+            .update(app, |view, _, cx| {
+                let editor = view.manuscript_editor(0).unwrap();
+                (editor.path.clone(), editor.input.read(cx).cursor())
+            })
+            .unwrap()
+    };
+
+    // Start at ch1 body start; Left must not enter hidden "# One\n\n".
+    handle
+        .update(cx, |view, window, cx| {
+            view.start_editor(0, ch1.clone(), Some(ch1_start), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    app.simulate_keystrokes("left");
+    app.run_until_parked();
+    assert_eq!(state(&mut app), (ch1.clone(), ch1_start));
+
+    // Down walks from ch1 -> ch2 -> ch3.
+    let mut visited = vec![state(&mut app).0];
+    for _ in 0..12 {
+        app.simulate_keystrokes("down");
+        app.run_until_parked();
+        let current = state(&mut app).0;
+        if visited.last() != Some(&current) {
+            visited.push(current.clone());
+        }
+        if current == ch3 {
+            break;
+        }
+    }
+    assert_eq!(visited, vec![ch1.clone(), ch2.clone(), ch3.clone()]);
+
+    // Up walks back from ch3 -> ch2 -> ch1.
+    let mut back = vec![state(&mut app).0];
+    for _ in 0..12 {
+        app.simulate_keystrokes("up");
+        app.run_until_parked();
+        let current = state(&mut app).0;
+        if back.last() != Some(&current) {
+            back.push(current.clone());
+        }
+        if current == ch1 {
+            break;
+        }
+    }
+    assert_eq!(back, vec![ch3.clone(), ch2.clone(), ch1.clone()]);
+
+    // Right across ch1 -> ch2 -> ch3, then Left back ch3 -> ch2 -> ch1 end.
+    handle
+        .update(cx, |view, window, cx| {
+            view.start_editor(0, ch1.clone(), Some(ch1_len), window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    app.simulate_keystrokes("right");
+    app.run_until_parked();
+    assert_eq!(state(&mut app), (ch2.clone(), ch2_start));
+    app.simulate_keystrokes("right");
+    app.run_until_parked();
+    assert_eq!(state(&mut app), (ch3.clone(), ch3_start));
+    app.simulate_keystrokes("left");
+    app.run_until_parked();
+    assert_eq!(state(&mut app), (ch2.clone(), ch2_start));
+    app.simulate_keystrokes("left");
+    app.run_until_parked();
+    assert_eq!(state(&mut app), (ch1.clone(), ch1_len));
+
+    // Ctrl-End / Ctrl-Home jump across manuscript bounds.
+    app.simulate_keystrokes("ctrl-end");
+    app.run_until_parked();
+    assert_eq!(state(&mut app), (ch3.clone(), ch3_len));
+    app.simulate_keystrokes("ctrl-home");
+    app.run_until_parked();
+    assert_eq!(state(&mut app), (ch1.clone(), ch1_start));
+
+    // PageDown crosses forward into ch3; PageUp returns to ch1.
+    app.simulate_keystrokes("pagedown");
+    app.run_until_parked();
+    assert_ne!(state(&mut app).0, ch1);
+    for _ in 0..4 {
+        if state(&mut app).0 == ch3 {
+            break;
+        }
+        app.simulate_keystrokes("pagedown");
+        app.run_until_parked();
+    }
+    assert_eq!(state(&mut app).0, ch3);
+    app.simulate_keystrokes("pageup");
+    app.run_until_parked();
+    for _ in 0..4 {
+        if state(&mut app).0 == ch1 {
+            break;
+        }
+        app.simulate_keystrokes("pageup");
+        app.run_until_parked();
+    }
+    assert_eq!(state(&mut app).0, ch1);
+}
+
+#[gpui::test]
+fn manuscript_vertical_arrows_never_get_stuck_on_wrapped_lines_or_drop_caps(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(directory.path()).unwrap();
+    let book = vault.create(Kind::Manuscript, "Draft").unwrap();
+    let ch = vault.create(Kind::Text, "Opening").unwrap();
+    let p1 = "An opening paragraph with enough words to fill many wrapped lines inside the manuscript editor view. "
+        .repeat(6);
+    let p2 = "A second wrapped paragraph after the scene break that should also navigate cleanly across every single row. "
+        .repeat(4);
+    vault
+        .save(&ch, format!("# Opening\n\n{p1}\n\n***\n\n{p2}"))
+        .unwrap();
+    vault.attach(&book, &ch).unwrap();
+
+    cx.update(contwr::init_for_tests);
+    let handle = cx.open_window(size(px(1240.), px(810.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(directory.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    let mut app = gpui::VisualTestContext::from_window(handle.into(), cx);
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_document(0, book.clone(), window, cx);
+            view.start_editor(0, ch.clone(), None, window, cx);
+        })
+        .unwrap();
+    app.run_until_parked();
+    assert!(app.debug_bounds("drop-cap-opening").is_some());
+    assert!(app.debug_bounds("drop-cap-continuation").is_some());
+
+    let (body_start, p2_start, text_len) = handle
+        .update(cx, |view, _, cx| {
+            let text = view.panes[0].editors[&ch].input.read(cx).text();
+            (
+                text.find("An opening").unwrap(),
+                text.find("A second").unwrap(),
+                text.len(),
+            )
+        })
+        .unwrap();
+
+    let caret_info = |app: &mut gpui::VisualTestContext| {
+        handle
+            .update(app, |view, _, cx| {
+                let editor = &view.panes[0].editors[&ch];
+                let cursor = editor.input.read(cx).cursor();
+                let bounds = editor.visual.caret(cursor).unwrap();
+                (cursor, bounds.center().y, bounds.right())
+            })
+            .unwrap()
+    };
+
+    let row0_end = handle
+        .update(cx, |view, _, _| {
+            let visual = &view.panes[0].editors[&ch].visual;
+            let row0_y = visual.caret(body_start).unwrap().center().y;
+            visual.offset(gpui::point(px(2000.), row0_y)).unwrap()
+        })
+        .unwrap();
+
+    let max_bottom = handle
+        .update(cx, |view, _, _| {
+            view.panes[0].editors[&ch].visual.vertical_bounds().unwrap().1
+        })
+        .unwrap();
+
+    let mut final_row_offset = body_start;
+    for start in [body_start, body_start + 1, row0_end] {
+        handle
+            .update(cx, |view, window, cx| {
+                view.start_editor(0, ch.clone(), Some(start), window, cx);
+            })
+            .unwrap();
+        app.run_until_parked();
+        let (mut prev_cursor, mut prev_y, _) = caret_info(&mut app);
+        let mut steps = 0;
+        loop {
+            app.simulate_keystrokes("down");
+            app.run_until_parked();
+            let (cursor, y, _) = caret_info(&mut app);
+            if cursor == prev_cursor {
+                break;
+            }
+            assert!(
+                y > prev_y + px(1.),
+                "down stalled or moved wrong way from {prev_cursor} (y={prev_y:?}) to {cursor} (y={y:?}) starting at {start}"
+            );
+            prev_cursor = cursor;
+            prev_y = y;
+            steps += 1;
+            assert!(steps < 50, "too many down steps starting at {start}");
+        }
+        assert!(
+            steps >= 6,
+            "expected multiple wrapped rows, only stepped {steps} times from {start}"
+        );
+        assert!(
+            prev_cursor >= p2_start && prev_cursor <= text_len,
+            "expected down to reach second paragraph ({p2_start}..={text_len}), stopped at {prev_cursor}"
+        );
+        assert!(
+            prev_y >= max_bottom - px(40.),
+            "expected down to reach bottom row near {max_bottom:?}, stopped at {prev_y:?}"
+        );
+        final_row_offset = prev_cursor;
+    }
+
+    let final_row_col0 = handle
+        .update(cx, |view, _, _| {
+            let visual = &view.panes[0].editors[&ch].visual;
+            let y = visual.caret(final_row_offset).unwrap().center().y;
+            visual.offset(gpui::point(px(0.), y)).unwrap()
+        })
+        .unwrap();
+    let final_row_end = handle
+        .update(cx, |view, _, _| {
+            let visual = &view.panes[0].editors[&ch].visual;
+            let y = visual.caret(final_row_offset).unwrap().center().y;
+            visual.offset(gpui::point(px(2000.), y)).unwrap()
+        })
+        .unwrap();
+    let row0_y = handle
+        .update(cx, |view, _, _| {
+            view.panes[0].editors[&ch]
+                .visual
+                .caret(body_start)
+                .unwrap()
+                .center()
+                .y
+        })
+        .unwrap();
+
+    for start in [final_row_col0, final_row_end] {
+        handle
+            .update(cx, |view, window, cx| {
+                view.start_editor(0, ch.clone(), Some(start), window, cx);
+            })
+            .unwrap();
+        app.run_until_parked();
+        let (mut prev_cursor, mut prev_y, _) = caret_info(&mut app);
+        let mut steps = 0;
+        loop {
+            app.simulate_keystrokes("up");
+            app.run_until_parked();
+            let (cursor, y, _) = caret_info(&mut app);
+            if cursor == prev_cursor {
+                break;
+            }
+            assert!(
+                y < prev_y - px(1.),
+                "up stalled or moved wrong way from {prev_cursor} (y={prev_y:?}) to {cursor} (y={y:?}) starting at {start}"
+            );
+            prev_cursor = cursor;
+            prev_y = y;
+            steps += 1;
+            assert!(steps < 50, "too many up steps starting at {start}");
+        }
+        assert!(
+            steps >= 6,
+            "expected multiple wrapped rows upward, only stepped {steps} times from {start}"
+        );
+        assert!(
+            prev_y <= row0_y + px(1.),
+            "expected up to reach row 0 ({row0_y:?}), stopped at {prev_y:?}"
+        );
+    }
 }

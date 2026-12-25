@@ -2814,7 +2814,7 @@ mod tests {
         );
 
         assert!(vault.relations(&first, 1).is_empty());
-        assert_eq!(vault.relations(&second, 1), [page.clone()]);
+        assert_eq!(vault.relations(&second, 1), std::slice::from_ref(&page));
         assert!(vault.wiki_mentions.borrow().contains_key(&page));
         vault
             .save_editor_text(&page, "Read [[Oak]].".into())
@@ -3077,7 +3077,10 @@ mod tests {
         assert_eq!(vault.outline_manuscripts(&outline).count(), 2);
         assert!(vault.outline_chapters(&outline).contains(&from_outline));
         assert!(vault.outline_chapters(&outline).contains(&from_book));
-        assert_eq!(vault.outline_chapters(&second_outline), [from_book.clone()]);
+        assert_eq!(
+            vault.outline_chapters(&second_outline),
+            std::slice::from_ref(&from_book)
+        );
         for manuscript in [book, other] {
             let chapters: Vec<_> = vault
                 .chapters(&manuscript)
@@ -3110,7 +3113,7 @@ mod tests {
         assert!(vault.entries[&book].text.contains("outline = [[Plan]]"));
 
         assert_eq!(vault.outline(&book), Some(outline.clone()));
-        assert_eq!(vault.outline_chapters(&outline), [next.clone()]);
+        assert_eq!(vault.outline_chapters(&outline), std::slice::from_ref(&next));
         assert_eq!(
             vault
                 .chapters(&book)

@@ -153,6 +153,7 @@ fn section_actions(view: &Workspace, slot: usize, index: usize) -> Vec<Action> {
 }
 
 impl Workspace {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn preview_outline_drop(
         &mut self,
         slot: usize,

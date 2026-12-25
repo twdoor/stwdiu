@@ -5,7 +5,7 @@ use contwr::overlays::Tooltip;
 use contwr::layout::column;
 use contwr::layout::row;
 use contwr::layout::small_label;
-use std::{collections::BTreeSet, ops::Range, path::Path};
+use std::{collections::BTreeSet, ops::Range, path::Path, rc::Rc};
 
 use contwr::controls::{ButtonVariant, Scrollbar, TextInput};
 use contwr::icons::IconName;
@@ -440,6 +440,7 @@ impl Workspace {
             (DocumentView::Wiki, false) => {
                 let saved = editor.is_none().then(|| vault.editor_text(path, text));
                 let text = saved.as_deref().unwrap_or(text);
+                let visual = editor.map(|e| e.visual.clone()).unwrap_or_default();
                 let body = self.reading_view(
                     slot,
                     path,
@@ -447,11 +448,12 @@ impl Workspace {
                     ReadingMode::ClickToEdit {
                         start: 0,
                         chapter: false,
+                        visual: visual.clone(),
                     },
                     markdown_style,
                     cx,
                 );
-                self.click_to_edit(slot, path, body, cx)
+                self.click_to_edit(slot, path, Some((0, visual)), body, cx)
             }
             (DocumentView::Markdown { prose }, _) => {
                 let text = if editor.is_none() {
@@ -465,16 +467,21 @@ impl Workspace {
                     self.live_editor(slot, &pane.editors[path], start, markdown_style, cx)
                         .into_any_element()
                 } else {
-                    let mode = if prose {
-                        ReadingMode::Plain { start }
+                    let (mode, visual) = if prose {
+                        (ReadingMode::Plain { start }, None)
                     } else {
-                        ReadingMode::ClickToEdit {
-                            start,
-                            chapter: false,
-                        }
+                        let visual = editor.map(|e| e.visual.clone()).unwrap_or_default();
+                        (
+                            ReadingMode::ClickToEdit {
+                                start,
+                                chapter: false,
+                                visual: visual.clone(),
+                            },
+                            Some((start, visual)),
+                        )
                     };
                     let body = self.reading_view(slot, path, body, mode, markdown_style, cx);
-                    self.click_to_edit(slot, path, body, cx)
+                    self.click_to_edit(slot, path, visual, body, cx)
                 }
             }
             (_, true) => self.editor_view(slot, &pane.editors[path], cx),
@@ -937,6 +944,10 @@ impl Workspace {
                             )
                             .into_any_element()
                         } else {
+                            let visual = editor
+                                .filter(|_| first)
+                                .map(|e| e.visual.clone())
+                                .unwrap_or_default();
                             let body = self.reading_view(
                                 slot,
                                 path,
@@ -944,11 +955,12 @@ impl Workspace {
                                 ReadingMode::ClickToEdit {
                                     start,
                                     chapter: true,
+                                    visual: visual.clone(),
                                 },
                                 style,
                                 cx,
                             );
-                            self.click_to_edit(slot, path, body, cx)
+                            self.click_to_edit(slot, path, Some((start, visual)), body, cx)
                         },
                     )
                     .into_any_element();
@@ -995,24 +1007,71 @@ impl Workspace {
         &self,
         slot: usize,
         path: &Path,
+        visual: Option<(usize, Rc<super::visual_text::VisualText>)>,
         body: AnyElement,
         cx: &Context<Self>,
     ) -> AnyElement {
         let path = path.to_owned();
-        div()
+        let clear = visual.as_ref().map(|(_, visual)| visual.clone());
+        let container = div()
             .id(SharedString::from(format!(
                 "{slot}/edit/{}",
                 path.display()
             )))
             .debug_selector(|| "click-to-edit".to_owned())
+            .relative()
             .cursor_text()
-            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                if !event.modifiers().modified() {
-                    view.start_editor(slot, path.clone(), None, window, cx);
-                }
+            .children(clear.map(|clear| {
+                canvas(move |_, _, _| clear.clear(), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0()
             }))
-            .child(body)
-            .into_any_element()
+            .child(body);
+        if self.mobile.is_none() {
+            container
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                        if event.modifiers.modified() {
+                            return;
+                        }
+                        window.prevent_default();
+                        let caret = visual.as_ref().map(|(start, visual)| {
+                            visual
+                                .offset(event.position)
+                                .map_or(*start, |offset| offset.max(*start))
+                        });
+                        view.start_editor(slot, path.clone(), caret, window, cx);
+                        if event.click_count >= 2
+                            && let Some(offset) = caret
+                            && let Some(editor) = view.panes[slot].editor()
+                        {
+                            editor.input.update(cx, |input, cx| {
+                                let range = super::markdown_view::click_selection(
+                                    input.text(),
+                                    offset,
+                                    event.click_count,
+                                );
+                                input.select(range, cx);
+                            });
+                        }
+                    }),
+                )
+                .into_any_element()
+        } else {
+            container
+                .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                    if !event.modifiers().modified() {
+                        let caret = visual.as_ref().map(|(start, visual)| {
+                            visual
+                                .offset(event.position())
+                                .map_or(*start, |offset| offset.max(*start))
+                        });
+                        view.start_editor(slot, path.clone(), caret, window, cx);
+                    }
+                }))
+                .into_any_element()
+        }
     }
 
     pub(super) fn editable_document_title(

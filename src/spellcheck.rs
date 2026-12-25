@@ -1198,7 +1198,11 @@ mod tests {
 
         // Passing a skip range suppresses flagged words inside it (e.g. inline code).
         let wrng_start = text.find("wrng").unwrap();
-        let skipped = checker.misspelled_ranges(text, &[wrng_start..wrng_start + 4], Some(text.len()));
+        let skipped = checker.misspelled_ranges(
+            text,
+            std::slice::from_ref(&(wrng_start..wrng_start + 4)),
+            Some(text.len()),
+        );
         assert!(skipped.is_empty());
     }
 

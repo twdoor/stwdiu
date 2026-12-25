@@ -134,9 +134,10 @@ impl LinkedFolder {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "view")]
 pub(crate) enum Location {
+    #[default]
     Library,
     Home { id: u64 },
     Folder { id: u64, path: PathBuf },
@@ -159,12 +160,6 @@ impl Location {
             | Self::Overview { id, .. }
             | Self::PluginView { id, .. } => Some(*id),
         }
-    }
-}
-
-impl Default for Location {
-    fn default() -> Self {
-        Self::Library
     }
 }
 

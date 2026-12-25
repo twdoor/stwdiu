@@ -116,8 +116,13 @@ impl RenderOnce for Field {
                     field.h(theme.control_height(self.size))
                 }
             })
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&focus, cx)
+            .when(!disabled, |field| {
+                field
+                    .cursor_text()
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        window.focus(&focus, cx);
+                        window.prevent_default();
+                    })
             })
             .when_some(self.leading_icon, |field, glyph| {
                 field.child(

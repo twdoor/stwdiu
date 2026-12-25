@@ -1338,15 +1338,18 @@ impl Workspace {
     }
 
     fn save_vault_session(&mut self) {
-        if let Some(history) = self.active_vault_history_mut() {
-            if let Err(error) = history.save_portable() {
-                self.status = Some(format!("Remember vault: {error:#}"));
-            }
+        if let Some(history) = self.active_vault_history_mut()
+            && let Err(error) = history.save_portable()
+        {
+            self.status = Some(format!("Remember vault: {error:#}"));
         }
-        if self.device_id.is_none() || self.active_vault_history().is_some_and(|history| !history.is_portable()) {
-            if let Err(error) = self.session.save(&self.config_dir) {
-                self.status = Some(format!("Remember workspace: {error:#}"));
-            }
+        if (self.device_id.is_none()
+            || self
+                .active_vault_history()
+                .is_some_and(|history| !history.is_portable()))
+            && let Err(error) = self.session.save(&self.config_dir)
+        {
+            self.status = Some(format!("Remember workspace: {error:#}"));
         }
     }
 

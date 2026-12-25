@@ -193,11 +193,11 @@ impl Default for Viewport {
 }
 
 impl Viewport {
-    fn to_view(&self, p: (f32, f32)) -> (f32, f32) {
+    fn to_view(self, p: (f32, f32)) -> (f32, f32) {
         ((p.0 - self.x) * self.zoom, (p.1 - self.y) * self.zoom)
     }
 
-    fn to_canvas(&self, p: (f32, f32)) -> (f32, f32) {
+    fn to_canvas(self, p: (f32, f32)) -> (f32, f32) {
         (p.0 / self.zoom + self.x, p.1 / self.zoom + self.y)
     }
 
@@ -3002,7 +3002,7 @@ impl RenderOnce for WhiteboardView {
                             .rounded_full()
                             .cursor_pointer()
                             .tooltip(Tooltip::text(HUE_NAMES[i]))
-                            .when(active, |d| d.border_1().border_color(colors.fg))
+                            .when(active, |d| d.bg(colors.fg.opacity(0.22)))
                             .on_click(move |_, window, cx| {
                                 s.update(cx, |s, cx| s.set_hue(i, &cb, window, cx));
                                 window.focus(&back, cx);

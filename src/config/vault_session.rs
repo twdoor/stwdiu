@@ -435,7 +435,7 @@ mod tests {
         remote.load_portable(&device_b).unwrap();
         assert_eq!(remote.daily_goal(), Some(50));
         assert_eq!(remote.cover_color(), Some(0x668ac3));
-        assert_eq!(remote.recent_documents(), [first.clone()]);
+        assert_eq!(remote.recent_documents(), std::slice::from_ref(&first));
         assert_eq!(remote.cursor(&first).unwrap().offset, 12);
         assert_eq!(remote.activity_summary().words_on(day), 20);
         remote.set_daily_goal(None);

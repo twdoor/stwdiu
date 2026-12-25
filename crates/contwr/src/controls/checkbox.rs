@@ -135,6 +135,7 @@ impl RenderOnce for Checkbox {
         let radius = theme.radius_for(Radius::Sm);
         let inactive = self.disabled;
 
+        let box_id = self.id.clone();
         let mut cb = gpui_base::Checkbox::new(self.id)
             .state(state)
             .disabled(inactive)
@@ -162,6 +163,7 @@ impl RenderOnce for Checkbox {
             })
             .child(
                 div()
+                    .id((box_id, "box"))
                     .flex_none()
                     .flex()
                     .items_center()

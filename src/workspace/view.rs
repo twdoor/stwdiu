@@ -79,6 +79,7 @@ pub(super) fn preview_excerpt(
             hold: None,
             hover: Rc::new(|_, _, _| {}),
             point: None,
+            activate_on_down: false,
             visual: None,
             toggle_task: None,
             image: None,

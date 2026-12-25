@@ -160,6 +160,7 @@ impl Template {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn local(
         id: String,
         plugin_id: String,

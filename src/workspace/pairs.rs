@@ -538,13 +538,9 @@ fn should_em_dash(source: &str, at: usize) -> bool {
     // Keep horizontal rules / YAML frontmatter (`---`) and list items at line start intact.
     let line_start = before.rfind('\n').map_or(0, |i| i + 1);
     let line_prefix = &before[line_start..];
-    if line_prefix
+    !line_prefix
         .trim_matches(|ch: char| ch.is_whitespace() || ch == '-' || ch == '>')
         .is_empty()
-    {
-        return false;
-    }
-    true
 }
 
 /// Returns true when the caret sits inside a fenced code block, YAML frontmatter,

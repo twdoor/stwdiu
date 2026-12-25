@@ -901,8 +901,6 @@ impl Workspace {
             .debug_selector(|| "find-bar".into())
             .rounded(corner_radius(cx))
             .bg(colors.overlay)
-            .border_1()
-            .border_color(colors.border)
             .px_2()
             .py_1p5()
             .shadow_md()

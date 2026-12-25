@@ -298,15 +298,14 @@ impl Workspace {
 
     pub(super) fn action_available(&self, slot: usize, action: &Action) -> bool {
         use Action::*;
-        if let Some(phone) = &self.mobile {
-            if phone.loading
+        if let Some(phone) = &self.mobile
+            && (phone.loading
                 || self.form.is_some_and(|(_, form)| form != Form::Commands)
                 || phone.forgetting.is_some()
                 || phone.links_open
-                || phone.export_open
-            {
-                return false;
-            }
+                || phone.export_open)
+        {
+            return false;
         }
         let platform = self.platform();
         match action {
@@ -355,7 +354,7 @@ impl Workspace {
             | SmartTypography => {
                 unreachable!()
             }
-            Library => self.mobile.as_ref().map_or(true, |phone| {
+            Library => self.mobile.as_ref().is_none_or(|phone| {
                 phone.library.current != crate::mobile_storage::Location::Library
             }),
             Back => self
@@ -368,19 +367,19 @@ impl Workspace {
                 .mobile
                 .as_ref()
                 .map_or(!pane.forward.is_empty(), |phone| !phone.forward.is_empty()),
-            Sidebar => self.mobile.as_ref().map_or(true, |phone| phone.indexed),
+            Sidebar => self.mobile.as_ref().is_none_or(|phone| phone.indexed),
             Split => self
                 .mobile
                 .as_ref()
                 .map_or(self.can_split, |phone| phone.indexed && pane.document().is_some()),
             Swap => self.show_split() || self.mobile_split(),
-            Home => self.mobile.as_ref().map_or(true, |phone| {
+            Home => self.mobile.as_ref().is_none_or(|phone| {
                 !matches!(
                     phone.library.current,
                     crate::mobile_storage::Location::Home { .. }
                 )
             }),
-            Files => self.mobile.as_ref().map_or(true, |phone| {
+            Files => self.mobile.as_ref().is_none_or(|phone| {
                 !matches!(
                     phone.library.current,
                     crate::mobile_storage::Location::Folder { .. }

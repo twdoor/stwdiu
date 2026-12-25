@@ -436,8 +436,8 @@ fn infer_mode_from_bg(bg: HexColor) -> ColorMode {
 pub fn external_theme_label(directory: &Path) -> Option<String> {
     let path = directory.join("theme.toml");
     let raw = fs::read_to_string(&path).ok()?;
-    if let Ok(parsed) = toml::from_str::<Table>(&raw) {
-        if let Some(name) = parsed
+    if let Ok(parsed) = toml::from_str::<Table>(&raw)
+        && let Some(name) = parsed
             .get("name")
             .and_then(Value::as_str)
             .or_else(|| {
@@ -449,9 +449,8 @@ pub fn external_theme_label(directory: &Path) -> Option<String> {
             })
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            return Some(name.to_owned());
-        }
+    {
+        return Some(name.to_owned());
     }
     if raw.to_ascii_lowercase().contains("noctalia")
         || dirs::config_dir().is_some_and(|dir| dir.join("noctalia").exists())

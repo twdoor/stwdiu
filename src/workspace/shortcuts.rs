@@ -18,7 +18,7 @@ use anyhow::Result;
 use contwr::controls::{Button, ButtonVariant, ScrollArea};
 use contwr::icons::IconName;
 use contwr::theme::{ActiveTheme, ControlSize};
-use gpui::{Context, Div, Keystroke, ScrollHandle, Window, div, prelude::*, px};
+use gpui::{Context, Div, Keystroke, MouseButton, ScrollHandle, SharedString, Window, div, prelude::*, px};
 
 #[derive(Default)]
 pub(super) struct ShortcutSettings {
@@ -170,6 +170,7 @@ impl Workspace {
                     div()
                         .min_w_0()
                         .flex_1()
+                        .debug_selector(|| "shortcut-search".into())
                         .child(Field::new(&self.form_input).clearable()),
                 )
                 .child(
@@ -330,22 +331,29 @@ impl Workspace {
                 let id = format!("shortcut/{key}");
                 let target = action.clone();
                 bindings = bindings.child(
-                    div().debug_selector(move || id.clone()).child(
-                        Button::new(format!("shortcut/{key}"), key.clone())
-                            .variant(ButtonVariant::Subtle)
-                            .size(ControlSize::Sm)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.set_shortcut_edit(
-                                    Some(Edit::Record {
-                                        action: target.clone(),
-                                        old: Some(key.clone()),
-                                        candidate: None,
-                                    }),
-                                    window,
-                                    cx,
-                                )
-                            })),
-                    ),
+                    div()
+                        .debug_selector(move || id.clone())
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            Button::new(format!("shortcut/{key}"), key.clone())
+                                .variant(ButtonVariant::Subtle)
+                                .size(ControlSize::Sm)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    cx.stop_propagation();
+                                    view.set_shortcut_edit(
+                                        Some(Edit::Record {
+                                            action: target.clone(),
+                                            old: Some(key.clone()),
+                                            candidate: None,
+                                        }),
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        ),
                 );
             }
             let id = format!("add-shortcut/{name}");
@@ -366,34 +374,61 @@ impl Workspace {
                             .child(plugin_name.to_owned()),
                     )
                 });
+            let row_id = SharedString::from(format!("shortcut-row/{name}"));
+            let row_selector = row_id.clone();
+            let row_action = action.clone();
             rows = rows.child(
                 row()
+                    .id(row_id)
+                    .debug_selector(move || row_selector.to_string())
+                    .cursor_pointer()
                     .gap_2()
                     .py_1()
                     .px_1()
                     .rounded(corner_radius(cx))
                     .when(selected, |row| row.bg(colors.active))
-                    .hover(|style| style.bg(colors.hover))
+                    .when(!selected, |row| row.hover(|style| style.bg(colors.hover)))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.set_shortcut_edit(
+                            Some(Edit::Record {
+                                action: row_action.clone(),
+                                old: None,
+                                candidate: None,
+                            }),
+                            window,
+                            cx,
+                        );
+                    }))
                     .child(icon(action.icon(), colors.fg_muted))
                     .child(title_col)
                     .child(bindings)
-                    .child(div().debug_selector(move || id.clone()).child(icon_button(
-                        format!("add-shortcut/{name}"),
-                        format!("Add shortcut for {label}"),
-                        IconName::Plus,
-                        cx,
-                        move |view, window, cx| {
-                            view.set_shortcut_edit(
-                                Some(Edit::Record {
-                                    action: action.clone(),
-                                    old: None,
-                                    candidate: None,
-                                }),
-                                window,
+                    .child(
+                        div()
+                            .debug_selector(move || id.clone())
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .child(icon_button(
+                                format!("add-shortcut/{name}"),
+                                format!("Add shortcut for {label}"),
+                                IconName::Plus,
                                 cx,
-                            )
-                        },
-                    ))),
+                                move |view, window, cx| {
+                                    cx.stop_propagation();
+                                    view.set_shortcut_edit(
+                                        Some(Edit::Record {
+                                            action: action.clone(),
+                                            old: None,
+                                            candidate: None,
+                                        }),
+                                        window,
+                                        cx,
+                                    )
+                                },
+                            )),
+                    ),
             );
         }
         if group.is_none() {

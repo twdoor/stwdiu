@@ -6,7 +6,9 @@ use std::{
 };
 
 use contwr::controls::{InputEvent, TextInput, Undo};
-use gpui::{App, AppContext, Context, Entity, KeyDownEvent, Keystroke, Subscription, Window};
+use gpui::{
+    App, AppContext, Context, Entity, KeyDownEvent, Keystroke, Pixels, Subscription, Window, px,
+};
 
 use super::activity::writing_words;
 use super::markdown_view::CaretReveal;
@@ -375,6 +377,7 @@ impl Workspace {
                 self.add_editor(slot, path.clone(), window, cx);
             }
         }
+        let reveal_mode = self.caret_reveal_mode();
         let pane = &mut self.panes[slot];
         pane.selected_editor = Some(path);
         pane.enter = None;
@@ -387,7 +390,8 @@ impl Workspace {
                     input.select(caret..caret, cx);
                 });
             }
-            editor.reveal.set(Some(CaretReveal::KeepVisible));
+            editor.visual.reset_navigation();
+            editor.reveal.set(Some(reveal_mode));
         }
         self.focus_pane(slot, window, cx);
     }
@@ -483,7 +487,7 @@ impl Workspace {
                         pane.chapter_history.redo.clear();
                     }
                     editor.reveal.set(Some(reveal_mode));
-                    view.index_mobile_links(&input, cx);
+                    view.index_mobile_links(input, cx);
                     view.editor_changed(cx);
                 }
                 InputEvent::Focus => {
@@ -522,109 +526,547 @@ impl Workspace {
         );
     }
 
+    fn manuscript_chapters(&self, slot: usize) -> Vec<(PathBuf, String)> {
+        let Some(book) = self.panes[slot].document() else {
+            return Vec::new();
+        };
+        let Some(vault) = self.vault.as_ref() else {
+            return Vec::new();
+        };
+        if vault.entries.get(book).map(|entry| entry.kind) != Some(Kind::Manuscript) {
+            return Vec::new();
+        }
+        let mut seen = BTreeSet::new();
+        vault
+            .chapters(book)
+            .into_iter()
+            .filter_map(|chapter| {
+                let path = chapter.path?;
+                seen.insert(path.clone()).then_some((path, chapter.title))
+            })
+            .collect()
+    }
+
+    fn editor_body_start(&self, slot: usize, path: &Path, cx: &App) -> usize {
+        let Some(editor) = self.panes[slot].editors.get(path) else {
+            return 0;
+        };
+        let Some(vault) = self.vault.as_ref() else {
+            return 0;
+        };
+        let text = editor.input.read(cx).text();
+        let file = crate::vault::file_title(path);
+        if let Some(book) = self.panes[slot].document()
+            && path != book
+            && vault.entries.get(book).map(|entry| entry.kind) == Some(Kind::Manuscript)
+        {
+            let title = vault
+                .chapters(book)
+                .into_iter()
+                .find(|chapter| chapter.path.as_deref() == Some(path))
+                .map(|chapter| chapter.title);
+            let title = title
+                .as_deref()
+                .or_else(|| vault.entries.get(path).map(|entry| entry.title.as_str()))
+                .unwrap_or(file.as_str());
+            let body = crate::vault::body_without_title(text, &[title, &file]);
+            return text.len() - body.len();
+        }
+        if let Some(entry) = vault.entries.get(path)
+            && matches!(self.templates.view(entry), DocumentView::Markdown { .. })
+        {
+            let body = crate::vault::body_without_title(text, &[&entry.title, &file]);
+            return text.len() - body.len();
+        }
+        0
+    }
+
+    fn chapter_text_len_and_start(
+        &self,
+        slot: usize,
+        path: &Path,
+        title: &str,
+        cx: &App,
+    ) -> (usize, usize) {
+        let editor = self.panes[slot]
+            .editors
+            .get(path)
+            .or_else(|| self.other_editor(slot, path));
+        let text = editor.map_or_else(
+            || {
+                self.vault
+                    .as_ref()
+                    .and_then(|vault| vault.entries.get(path))
+                    .map_or("", |entry| templates::without_binding(&entry.text))
+            },
+            |editor| editor.input.read(cx).text(),
+        );
+        let file = crate::vault::file_title(path);
+        let body = crate::vault::body_without_title(text, &[title, &file]);
+        (text.len() - body.len(), text.len())
+    }
+
+    fn move_manuscript_chapter(
+        &mut self,
+        slot: usize,
+        path: PathBuf,
+        caret: usize,
+        column: Option<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_editor(slot, path, Some(caret), window, cx);
+        if let Some(editor) = self.panes[slot].editor() {
+            editor.visual.column.set(column);
+        }
+    }
+
     pub(super) fn editor_keystroke(
         &mut self,
         key: &Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let reveal_mode = self.caret_reveal_mode();
-        for (slot, pane) in self.panes.iter_mut().enumerate() {
-            let Some(editor) = pane
-                .editors
+        let Some((slot, path)) = self.panes.iter().enumerate().find_map(|(slot, pane)| {
+            pane.editors
                 .values()
                 .find(|editor| editor.input.read(cx).focus().is_focused(window))
-            else {
-                continue;
-            };
-            self.active = slot;
-            if pane.selected_editor.as_ref() != Some(&editor.path) {
-                pane.selected_editor = Some(editor.path.clone());
-                pane.enter = None;
-            }
-            editor.reveal.set(Some(reveal_mode));
-            if pane.link_hover.take().is_some() {
-                pane.hover_close = None;
-                cx.notify();
-            }
-            let visual = self
-                .vault
-                .as_ref()
-                .is_some_and(|vault| self.templates.view(&vault.entries[&editor.path]).live());
-            if visual {
-                let modifiers = key.modifiers;
-                if !modifiers.control
-                    && !modifiers.alt
-                    && !modifiers.platform
-                    && matches!(key.key.as_str(), "up" | "down")
-                {
-                    let field = editor.input.read(cx);
-                    let selection = field.selection();
-                    let cursor = editor
+                .map(|editor| (slot, editor.path.clone()))
+        }) else {
+            return false;
+        };
+        let reveal_mode = self.caret_reveal_mode();
+        self.active = slot;
+        let pane = &mut self.panes[slot];
+        if pane.selected_editor.as_ref() != Some(&path) {
+            pane.selected_editor = Some(path.clone());
+            pane.enter = None;
+        }
+        pane.editors[&path].reveal.set(Some(reveal_mode));
+        if pane.link_hover.take().is_some() {
+            pane.hover_close = None;
+            cx.notify();
+        }
+        let visual = self
+            .vault
+            .as_ref()
+            .is_some_and(|vault| self.templates.view(&vault.entries[&path]).live());
+        let body_start = self.editor_body_start(slot, &path, cx);
+        let in_manuscript = self.manuscript_editor(slot).is_some();
+        if visual {
+            let modifiers = key.modifiers;
+            if !modifiers.control
+                && !modifiers.alt
+                && !modifiers.platform
+                && matches!(key.key.as_str(), "up" | "down")
+            {
+                let down = key.key == "down";
+                let editor = &self.panes[slot].editors[&path];
+                let field = editor.input.read(cx);
+                let selection = field.selection();
+                let cursor = editor
+                    .visual
+                    .anchor
+                    .get()
+                    .filter(|_| modifiers.shift && !selection.is_empty())
+                    .map_or_else(
+                        || field.cursor(),
+                        |anchor| {
+                            if anchor == selection.end {
+                                selection.start
+                            } else {
+                                selection.end
+                            }
+                        },
+                    );
+                let next = editor
+                    .visual
+                    .vertical(cursor, down)
+                    .filter(|next| *next >= body_start);
+                if let Some(next) = next {
+                    let anchor = if modifiers.shift {
+                        editor.visual.anchor.get().unwrap_or(cursor)
+                    } else {
+                        next
+                    };
+                    editor.visual.anchor.set(modifiers.shift.then_some(anchor));
+                    let input = editor.input.clone();
+                    input.update(cx, |input, cx| {
+                        input.select(anchor.min(next)..anchor.max(next), cx)
+                    });
+                    cx.notify();
+                    return true;
+                }
+                if !modifiers.shift && in_manuscript {
+                    let column = editor
                         .visual
-                        .anchor
+                        .column
                         .get()
-                        .filter(|_| modifiers.shift && !selection.is_empty())
-                        .map_or_else(
-                            || field.cursor(),
-                            |anchor| {
-                                if anchor == selection.end {
-                                    selection.start
+                        .or_else(|| editor.visual.caret(cursor).map(|c| c.left()));
+                    let chapters = self.manuscript_chapters(slot);
+                    let target = chapters
+                        .iter()
+                        .position(|(p, _)| p == &path)
+                        .and_then(|index| {
+                            if down {
+                                chapters.get(index + 1)
+                            } else {
+                                index.checked_sub(1).and_then(|i| chapters.get(i))
+                            }
+                        })
+                        .cloned();
+                    if let Some((target_path, target_title)) = target {
+                        let (target_start, target_len) =
+                            self.chapter_text_len_and_start(slot, &target_path, &target_title, cx);
+                        let target_caret = self.panes[slot]
+                            .editors
+                            .get(&target_path)
+                            .zip(column)
+                            .and_then(|(target_editor, x)| {
+                                if down {
+                                    target_editor.visual.first_line_offset(x)
                                 } else {
-                                    selection.end
+                                    target_editor.visual.last_line_offset(x)
                                 }
-                            },
+                            })
+                            .map_or_else(
+                                || {
+                                    if down {
+                                        target_start
+                                    } else {
+                                        target_len.max(target_start)
+                                    }
+                                },
+                                |offset| offset.clamp(target_start, target_len.max(target_start)),
+                            );
+                        self.move_manuscript_chapter(
+                            slot,
+                            target_path,
+                            target_caret,
+                            column,
+                            window,
+                            cx,
                         );
-                    let next = editor.visual.vertical(cursor, key.key == "down");
-                    if let Some(next) = next {
-                        let anchor = if modifiers.shift {
-                            editor.visual.anchor.get().unwrap_or(cursor)
+                    }
+                }
+                return true;
+            }
+            if !modifiers.control
+                && !modifiers.alt
+                && !modifiers.platform
+                && matches!(key.key.as_str(), "pageup" | "pagedown")
+            {
+                let down = key.key == "pagedown";
+                let viewport_h = self.panes[slot].scroll.bounds().size.height;
+                let step = if viewport_h > px(0.) {
+                    (viewport_h * 0.85).max(px(60.))
+                } else {
+                    px(400.)
+                };
+                let editor = &self.panes[slot].editors[&path];
+                let field = editor.input.read(cx);
+                let selection = field.selection();
+                let cursor = editor
+                    .visual
+                    .anchor
+                    .get()
+                    .filter(|_| modifiers.shift && !selection.is_empty())
+                    .map_or_else(
+                        || field.cursor(),
+                        |anchor| {
+                            if anchor == selection.end {
+                                selection.start
+                            } else {
+                                selection.end
+                            }
+                        },
+                    );
+                if !modifiers.shift && in_manuscript {
+                    let caret = editor.visual.caret(cursor);
+                    let x = editor
+                        .visual
+                        .column
+                        .get()
+                        .or_else(|| caret.map(|c| c.left()));
+                    let target_y = caret.map(|c| {
+                        if down {
+                            c.center().y + step
                         } else {
-                            next
+                            c.center().y - step
+                        }
+                    });
+                    let stays_in_chapter = matches!(
+                        (target_y, editor.visual.vertical_bounds()),
+                        (Some(ty), Some((min_top, max_bottom)))
+                            if (down && ty <= max_bottom) || (!down && ty >= min_top)
+                    );
+                    if stays_in_chapter
+                        && let Some(next) = editor
+                            .visual
+                            .page(cursor, step, down)
+                            .filter(|next| *next >= body_start)
+                    {
+                        let input = editor.input.clone();
+                        editor.visual.anchor.set(None);
+                        input.update(cx, |input, cx| input.select(next..next, cx));
+                        cx.notify();
+                        return true;
+                    }
+                    let chapters = self.manuscript_chapters(slot);
+                    if let Some(index) = chapters.iter().position(|(p, _)| p == &path) {
+                        let remaining: Vec<_> = if down {
+                            chapters[index + 1..].iter().collect()
+                        } else {
+                            chapters[..index].iter().rev().collect()
                         };
-                        editor.visual.anchor.set(modifiers.shift.then_some(anchor));
-                        editor.input.update(cx, |input, cx| {
-                            input.select(anchor.min(next)..anchor.max(next), cx)
-                        });
+                        if !remaining.is_empty() {
+                            let mut chosen: Option<(PathBuf, usize)> = None;
+                            if let (Some(tx), Some(ty)) = (x, target_y) {
+                                let mut furthest: Option<(PathBuf, usize)> = None;
+                                for (cand_path, cand_title) in &remaining {
+                                    let Some(cand_editor) = self.panes[slot].editors.get(cand_path)
+                                    else {
+                                        continue;
+                                    };
+                                    let Some((min_top, max_bottom)) =
+                                        cand_editor.visual.vertical_bounds()
+                                    else {
+                                        continue;
+                                    };
+                                    let (cand_start, cand_len) = self.chapter_text_len_and_start(
+                                        slot, cand_path, cand_title, cx,
+                                    );
+                                    let clamp = |offset: usize| {
+                                        offset.clamp(cand_start, cand_len.max(cand_start))
+                                    };
+                                    if ty >= min_top && ty <= max_bottom {
+                                        let offset = cand_editor
+                                            .visual
+                                            .offset_for_y(tx, ty)
+                                            .map_or(cand_start, clamp);
+                                        chosen = Some((cand_path.clone(), offset));
+                                        break;
+                                    }
+                                    let edge = if down {
+                                        cand_editor
+                                            .visual
+                                            .last_line_offset(tx)
+                                            .map_or(cand_len.max(cand_start), clamp)
+                                    } else {
+                                        cand_editor
+                                            .visual
+                                            .first_line_offset(tx)
+                                            .map_or(cand_start, clamp)
+                                    };
+                                    furthest = Some((cand_path.clone(), edge));
+                                    if (down && ty < min_top) || (!down && ty > max_bottom) {
+                                        break;
+                                    }
+                                }
+                                chosen = chosen.or(furthest);
+                            }
+                            let (target_path, target_caret) = chosen.unwrap_or_else(|| {
+                                let (next_path, next_title) = remaining[0];
+                                let (next_start, next_len) = self
+                                    .chapter_text_len_and_start(slot, next_path, next_title, cx);
+                                let offset = if down {
+                                    next_start
+                                } else {
+                                    next_len.max(next_start)
+                                };
+                                (next_path.clone(), offset)
+                            });
+                            self.move_manuscript_chapter(
+                                slot,
+                                target_path,
+                                target_caret,
+                                x,
+                                window,
+                                cx,
+                            );
+                            return true;
+                        }
+                    }
+                    let editor = &self.panes[slot].editors[&path];
+                    if let Some(next) = editor
+                        .visual
+                        .page(cursor, step, down)
+                        .filter(|next| *next >= body_start)
+                    {
+                        let input = editor.input.clone();
+                        editor.visual.anchor.set(None);
+                        input.update(cx, |input, cx| input.select(next..next, cx));
                         cx.notify();
                     }
                     return true;
                 }
-                editor.visual.reset_navigation();
-                cx.notify();
-            }
-            if self.form.is_none()
-                && self.context_menu.is_none()
-                && (self.appearance.layout.auto_pairs || self.appearance.layout.smart_typography)
-                && editor.pairs.borrow_mut().key(
-                    key,
-                    &editor.input,
-                    self.appearance.layout.auto_pairs,
-                    self.appearance.layout.smart_typography,
-                    window,
-                    cx,
-                )
-            {
-                pane.enter = None;
-                pane.chapter_history.backspace = false;
+                if let Some(next) = editor
+                    .visual
+                    .page(cursor, step, down)
+                    .filter(|next| *next >= body_start)
+                {
+                    let anchor = if modifiers.shift {
+                        editor.visual.anchor.get().unwrap_or(cursor)
+                    } else {
+                        next
+                    };
+                    editor.visual.anchor.set(modifiers.shift.then_some(anchor));
+                    let input = editor.input.clone();
+                    input.update(cx, |input, cx| {
+                        input.select(anchor.min(next)..anchor.max(next), cx)
+                    });
+                    cx.notify();
+                }
                 return true;
             }
-            let modifiers = key.modifiers;
-            if editor.wiki_saved_source.is_some()
-                && key.key == "tab"
-                && !modifiers.control
+            if !modifiers.shift
                 && !modifiers.platform
-                && !modifiers.alt
-                && !modifiers.function
+                && matches!(key.key.as_str(), "left" | "right")
             {
-                let input = editor.input.clone();
-                Self::tab_wiki_block(&input, modifiers.shift, cx);
-                return true;
+                let editor = &self.panes[slot].editors[&path];
+                let field = editor.input.read(cx);
+                let selection = field.selection();
+                let cursor = field.cursor();
+                let text = field.text();
+                let text_len = text.len();
+                if selection.is_empty() {
+                    if key.key == "left" {
+                        if cursor <= body_start {
+                            if in_manuscript {
+                                let chapters = self.manuscript_chapters(slot);
+                                if let Some(prev) = chapters
+                                    .iter()
+                                    .position(|(p, _)| p == &path)
+                                    .and_then(|index| {
+                                        index.checked_sub(1).and_then(|i| chapters.get(i))
+                                    })
+                                    .cloned()
+                                {
+                                    let (prev_start, prev_len) =
+                                        self.chapter_text_len_and_start(slot, &prev.0, &prev.1, cx);
+                                    self.move_manuscript_chapter(
+                                        slot,
+                                        prev.0,
+                                        prev_len.max(prev_start),
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                    return true;
+                                }
+                            }
+                            if body_start > 0 {
+                                let editor = &self.panes[slot].editors[&path];
+                                if cursor < body_start {
+                                    let input = editor.input.clone();
+                                    input.update(cx, |input, cx| {
+                                        input.select(body_start..body_start, cx)
+                                    });
+                                    cx.notify();
+                                }
+                                editor.visual.reset_navigation();
+                                return true;
+                            }
+                        } else if (modifiers.control || modifiers.alt)
+                            && body_start > 0
+                            && text
+                                .get(body_start..cursor)
+                                .is_some_and(|slice| !slice.chars().any(|c| c.is_alphanumeric()))
+                        {
+                            let editor = &self.panes[slot].editors[&path];
+                            let input = editor.input.clone();
+                            editor.visual.reset_navigation();
+                            input.update(cx, |input, cx| input.select(body_start..body_start, cx));
+                            cx.notify();
+                            return true;
+                        }
+                    } else if cursor >= text_len && in_manuscript {
+                        let chapters = self.manuscript_chapters(slot);
+                        if let Some(next) = chapters
+                            .iter()
+                            .position(|(p, _)| p == &path)
+                            .and_then(|index| chapters.get(index + 1))
+                            .cloned()
+                        {
+                            let (next_start, _) =
+                                self.chapter_text_len_and_start(slot, &next.0, &next.1, cx);
+                            self.move_manuscript_chapter(slot, next.0, next_start, None, window, cx);
+                            return true;
+                        }
+                    }
+                }
             }
-            if self.manuscript_editor(slot).is_none() {
-                break;
+            if !modifiers.shift && in_manuscript {
+                let to_start = (modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && key.key == "home")
+                    || (modifiers.platform
+                        && !modifiers.control
+                        && !modifiers.alt
+                        && key.key == "up");
+                let to_end = (modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && key.key == "end")
+                    || (modifiers.platform
+                        && !modifiers.control
+                        && !modifiers.alt
+                        && key.key == "down");
+                if to_start || to_end {
+                    let chapters = self.manuscript_chapters(slot);
+                    let target = if to_start {
+                        chapters.first().cloned()
+                    } else {
+                        chapters.last().cloned()
+                    };
+                    if let Some((target_path, target_title)) = target {
+                        let (target_start, target_len) =
+                            self.chapter_text_len_and_start(slot, &target_path, &target_title, cx);
+                        let caret = if to_start {
+                            target_start
+                        } else {
+                            target_len.max(target_start)
+                        };
+                        self.move_manuscript_chapter(slot, target_path, caret, None, window, cx);
+                    }
+                    return true;
+                }
             }
-            let backspace = key.key == "backspace" && !key.modifiers.modified();
+            self.panes[slot].editors[&path].visual.reset_navigation();
+            cx.notify();
+        }
+        let editor = &self.panes[slot].editors[&path];
+        if self.form.is_none()
+            && self.context_menu.is_none()
+            && (self.appearance.layout.auto_pairs || self.appearance.layout.smart_typography)
+            && editor.pairs.borrow_mut().key(
+                key,
+                &editor.input,
+                self.appearance.layout.auto_pairs,
+                self.appearance.layout.smart_typography,
+                window,
+                cx,
+            )
+        {
+            self.panes[slot].enter = None;
+            self.panes[slot].chapter_history.backspace = false;
+            return true;
+        }
+        let modifiers = key.modifiers;
+        if self.panes[slot].editors[&path].wiki_saved_source.is_some()
+            && key.key == "tab"
+            && !modifiers.control
+            && !modifiers.platform
+            && !modifiers.alt
+            && !modifiers.function
+        {
+            let input = self.panes[slot].editors[&path].input.clone();
+            Self::tab_wiki_block(&input, modifiers.shift, cx);
+            return true;
+        }
+        let backspace = key.key == "backspace" && !key.modifiers.modified();
+        if in_manuscript {
             if backspace {
                 if self.chapter_backspace(slot, window, cx) {
                     return true;
@@ -635,7 +1077,12 @@ impl Workspace {
             if key.key != "enter" || key.modifiers.modified() {
                 self.panes[slot].enter = None;
             }
-            break;
+        }
+        if visual && backspace && body_start > 0 {
+            let field = self.panes[slot].editors[&path].input.read(cx);
+            if field.selection().is_empty() && field.cursor() <= body_start {
+                return true;
+            }
         }
         false
     }

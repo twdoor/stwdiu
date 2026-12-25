@@ -38,6 +38,7 @@ pub(super) struct VisualSelection {
     pub(super) source_offset: Rc<dyn Fn(usize) -> usize>,
     pub(super) selection: Range<usize>,
     pub(super) literal: Option<Range<usize>>,
+    pub(super) editing: bool,
 }
 
 #[derive(Clone)]
@@ -54,6 +55,7 @@ pub(super) struct ReferenceHandlers {
     pub(super) hold: Option<FollowLink>,
     pub(super) hover: HoverReference,
     pub(super) point: Option<(Rc<str>, PointSource)>,
+    pub(super) activate_on_down: bool,
     pub(super) visual: Option<VisualSelection>,
     pub(super) toggle_task: Option<ToggleTask>,
     pub(super) image: Option<DrawImage>,
@@ -563,6 +565,7 @@ pub(super) fn inline_fragment(paragraph: &Inline, span: Range<usize>) -> Inline 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn formatted_fragment(
     id: ElementId,
     inline: &Inline,
@@ -691,7 +694,10 @@ pub(super) fn formatted_fragment(
     let layout = text.layout().clone();
     let (ranges, urls): (Vec<_>, Vec<_>) = inline.links.iter().cloned().unzip();
     let follow = handlers.follow.clone();
-    let editing = handlers.visual.is_some();
+    let editing = handlers
+        .visual
+        .as_ref()
+        .is_some_and(|visual| visual.editing);
     let hover = handlers.hover.clone();
     let leave = hover.clone();
     let hover_layout = layout.clone();
@@ -711,25 +717,47 @@ pub(super) fn formatted_fragment(
         .when_some(heading, |block, level| {
             block.debug_selector(move || format!("markdown-heading-level-{level}"))
         })
-        .when_some(handlers.point.clone(), |block, (source, point)| {
-            let layout = layout.clone();
-            let (original, start) = original.unwrap_or((inline, 0));
-            let original = original.clone();
-            let inline = inline.clone();
-            block.on_click(move |event, window, cx| {
-                if event.modifiers().modified() {
-                    return;
-                }
-                let at = layout
-                    .index_for_position(event.position())
-                    .unwrap_or_else(|near| near);
-                if inline.links.iter().any(|(range, _)| range.contains(&at)) {
-                    return;
-                }
-                if let Some(offset) = source_offset(&original, &source, start + at) {
-                    cx.stop_propagation();
-                    point(offset, window, cx);
-                }
+        .when(
+            handlers.activate_on_down && handlers.point.is_some() && !inline.links.is_empty(),
+            |block| {
+                let layout = layout.clone();
+                let links = inline.links.clone();
+                block.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    if event.modifiers.modified() {
+                        return;
+                    }
+                    if let Ok(at) = layout.index_for_position(event.position)
+                        && links.iter().any(|(range, _)| range.contains(&at))
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                })
+            },
+        )
+        .when(!handlers.activate_on_down, |block| {
+            block.when_some(handlers.point.clone(), |block, (source, point)| {
+                let layout = layout.clone();
+                let (original, start) = original.unwrap_or((inline, 0));
+                let original = original.clone();
+                let inline = inline.clone();
+                block.on_click(move |event, window, cx| {
+                    if event.modifiers().modified() {
+                        return;
+                    }
+                    if let Ok(at) = layout.index_for_position(event.position())
+                        && inline.links.iter().any(|(range, _)| range.contains(&at))
+                    {
+                        return;
+                    }
+                    let at = layout
+                        .index_for_position(event.position())
+                        .unwrap_or_else(|near| near);
+                    if let Some(offset) = source_offset(&original, &source, start + at) {
+                        cx.stop_propagation();
+                        point(offset, window, cx);
+                    }
+                })
             })
         })
         .on_mouse_move(move |event, _, cx| {

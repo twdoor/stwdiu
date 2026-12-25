@@ -29,6 +29,7 @@ use super::{
 use contwr::layout::{column, icon, row, small_label};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 pub(super) enum PluginHookEvent {
     OnOpen,
     OnSave,
@@ -2030,6 +2031,7 @@ impl contwr::declarative::ViewHost<StwdiuNode> for StwdiuViewHost<'_, '_> {
                         hold: None,
                         hover: std::rc::Rc::new(|_, _, _| {}),
                         point: None,
+                        activate_on_down: false,
                         visual: None,
                         toggle_task: None,
                         image: None,

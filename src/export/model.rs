@@ -71,6 +71,7 @@ pub struct FootnoteEntry {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::enum_variant_names)]
 pub enum Block {
     Heading {
         level: u8,
@@ -97,25 +98,13 @@ pub enum Block {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InlineStyle {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
     pub strike: bool,
     pub superscript: bool,
-}
-
-impl Default for InlineStyle {
-    fn default() -> Self {
-        Self {
-            bold: false,
-            italic: false,
-            code: false,
-            strike: false,
-            superscript: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -204,7 +193,8 @@ pub fn assemble_document(
     }
 
     // Pass 1: collect all footnote definitions across all chapters/sections.
-    let mut parsed_sections: Vec<(Option<String>, bool, u8, Vec<Block>, Vec<String>)> = Vec::new();
+    type ParsedSection = (Option<String>, bool, u8, Vec<Block>, Vec<String>);
+    let mut parsed_sections: Vec<ParsedSection> = Vec::new();
     let mut footnote_order: Vec<String> = Vec::new();
     let mut label_to_number: HashMap<String, usize> = HashMap::new();
 
@@ -359,10 +349,12 @@ fn remap_inline_footnotes(
     }
 }
 
+type FootnoteDef = (String, Vec<InlineSpan>);
+
 fn parse_markdown_blocks(
     markdown: &str,
     base_dir: &Path,
-) -> (Vec<Block>, Vec<(String, Vec<InlineSpan>)>, Vec<String>) {
+) -> (Vec<Block>, Vec<FootnoteDef>, Vec<String>) {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
