@@ -38,7 +38,7 @@ The name comes from the Romanian *studiu*. Think of a quiet study with a book op
 curl -fsSLo install.sh https://github.com/twdoor/stwdiu/releases/latest/download/install.sh && sh install.sh
 ```
 
-The [installer](install.sh) uses `curl`, `flock`, and `sha256sum`. It verifies the download, installs Stwdiu in `~/.local/bin`, and adds it to your application menu. To install a specific release, pass its tag to the downloaded script with `sh install.sh v0.8.0`.
+The [installer](install.sh) uses `curl`, `flock`, and `sha256sum`. It verifies the download, installs Stwdiu in `~/.local/bin`, and adds it to your application menu. To install a specific release, pass its tag to the downloaded script with `sh install.sh v0.9.0`.
 
 Both AppImages support Wayland and X11. See [installation and updates](https://twdoor.github.io/stwdiu/guide.html#install) for FUSE troubleshooting and desktop integration.
 
@@ -103,7 +103,7 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory docs
 
 ### Publish a release
 
-Update both Cargo manifests and `Cargo.lock`, then push a matching tag such as `v0.8.0`. Tags such as `v0.8.0-rc.1` publish prereleases.
+Update both Cargo manifests and `Cargo.lock`, then push a matching tag such as `v0.9.0`. Tags such as `v0.9.0-rc.1` publish prereleases.
 
 To try the packages first, run [Release builds](.github/workflows/release.yml) manually on `main`. This runs desktop tests and release builds in parallel, caches compiled dependencies for later runs, and makes the packages available to download without publishing. Once the run succeeds, tag that exact commit to publish the tested packages without rebuilding. If there is no matching successful run with all five packages, including the signed Android APK, the tag triggers a full build and test run.
 
