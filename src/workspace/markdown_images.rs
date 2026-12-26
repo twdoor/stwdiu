@@ -14,8 +14,8 @@ use contwr::theme::{ActiveTheme, IconSize};
 use gpui::{
     AbsoluteLength, AnyElement, App, Asset, ClipboardEntry, Context as ViewContext, ElementId,
     Entity, Image, ImageAssetLoader, ImageFormat, InteractiveElement, IntoElement, ParentElement,
-    RenderImage, RenderOnce, Resource, SMOOTH_SVG_SCALE_FACTOR, SharedString, Styled, Window, div,
-    img, px,
+    RenderImage, RenderOnce, Resource, SMOOTH_SVG_SCALE_FACTOR, SharedString, Styled, StyledImage,
+    Window, div, img, px,
 };
 use percent_encoding::percent_decode_str;
 
@@ -267,6 +267,23 @@ pub(super) fn load_picture(
 pub(super) fn picture_size(image: &RenderImage, svg: bool) -> gpui::Size<gpui::Pixels> {
     let factor = if svg { SMOOTH_SVG_SCALE_FACTOR } else { 1. };
     image.size(0).map(|dim| px(i32::from(dim) as f32 / factor))
+}
+
+#[derive(IntoElement)]
+pub(super) struct BoardPicture(pub PathBuf);
+
+impl RenderOnce for BoardPicture {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = ElementId::Name(self.0.to_string_lossy().into_owned().into());
+        match load_local_picture(id, self.0, window, cx) {
+            Some(Ok((image, _))) => img(image)
+                .size_full()
+                .object_fit(gpui::ObjectFit::Cover)
+                .into_any_element(),
+            Some(Err(_)) => div().child("Image unavailable").into_any_element(),
+            None => div().size_full().into_any_element(),
+        }
+    }
 }
 
 impl RenderOnce for MarkdownPicture {

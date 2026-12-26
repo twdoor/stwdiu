@@ -1,7 +1,9 @@
+use crate::config::AndroidInstaller;
+use crate::mobile_storage::{ApkInstallStatus, InstallerApp};
+use contwr::icons::IconName;
 use contwr::layout::column;
 use contwr::layout::row;
 use contwr::layout::small_label;
-use crate::mobile_storage::ApkInstallStatus;
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
@@ -10,9 +12,7 @@ use contwr::controls::{Button, ButtonVariant, Switch};
 use contwr::theme::{ActiveTheme, ControlSize};
 use gpui::{Context, Div, ParentElement, Styled, Task, prelude::*};
 
-use super::{
-    Workspace,
-};
+use super::{Workspace, context_menu::Action};
 use crate::{
     config,
     updates::{self, Update},
@@ -35,7 +35,8 @@ pub(super) struct Updates {
     appimage: Option<PathBuf>,
     dismissed: bool,
     include_prereleases: bool,
-    android_installer: config::AndroidInstaller,
+    android_installer: AndroidInstaller,
+    installer_apps: Option<Vec<InstallerApp>>,
     status: Status,
     task: Option<Task<()>>,
 }
@@ -50,6 +51,7 @@ impl Updates {
             dismissed: false,
             include_prereleases: config::include_prereleases(config_dir),
             android_installer: config::android_installer(config_dir),
+            installer_apps: None,
             status: Status::Unchecked,
             task: None,
         }
@@ -67,6 +69,19 @@ impl Updates {
             Status::Installed(_) => true,
             _ => false,
         }
+    }
+}
+
+fn installer_app_label(apps: &[InstallerApp], app: &InstallerApp) -> String {
+    let reserved = matches!(
+        app.label.as_str(),
+        "Android default" | "Ask every time" | "Built-in"
+    );
+    let duplicate = apps.iter().filter(|other| other.label == app.label).count() > 1;
+    if reserved || duplicate {
+        format!("{} ({})", app.label, app.package)
+    } else {
+        app.label.clone()
     }
 }
 
@@ -121,13 +136,35 @@ impl Workspace {
         }
     }
 
-    fn set_android_installer(&mut self, mode: config::AndroidInstaller, cx: &mut Context<Self>) {
+    pub(super) fn refresh_apk_installers(&mut self, cx: &mut Context<Self>) {
+        self.mobile_job(
+            cx,
+            |provider| provider.apk_installers(),
+            |view, result, _, cx| match result {
+                Ok(mut apps) => {
+                    apps.sort_by_cached_key(|app| {
+                        (app.label.to_lowercase(), app.package.to_lowercase())
+                    });
+                    view.updates.installer_apps = Some(apps);
+                }
+                Err(error) => {
+                    view.updates.installer_apps = Some(Vec::new());
+                    view.set_status(error, cx);
+                }
+            },
+        );
+    }
+
+    fn set_android_installer(&mut self, mode: AndroidInstaller, cx: &mut Context<Self>) {
         if self.updates.pending_restart() || self.updates.android_installer == mode {
             return;
         }
-        match config::write_android_installer(&self.config_dir, mode) {
+        match config::write_android_installer(&self.config_dir, mode.clone()) {
             Ok(()) => {
                 self.updates.android_installer = mode;
+                if let Status::Android(update, _) = &self.updates.status {
+                    self.updates.status = Status::Available(update.clone(), None);
+                }
                 self.form_error = None;
                 cx.notify();
             }
@@ -145,7 +182,7 @@ impl Workspace {
         if let Some(phone) = &self.mobile {
             let provider = phone.provider.clone();
             let directory = self.config_dir.clone();
-            let mode = self.updates.android_installer;
+            let mode = self.updates.android_installer.clone();
             if !self.flush(cx) {
                 return;
             }
@@ -258,14 +295,7 @@ impl Workspace {
                         "Continue",
                     ),
                     ApkInstallStatus::Prompted => (
-                        match self.updates.android_installer {
-                            config::AndroidInstaller::Session => {
-                                "Confirm the update in Android’s installer. If you cancelled, you can retry."
-                            }
-                            config::AndroidInstaller::System => {
-                                "Choose your APK installer (such as Shizuku / Install with Options) to finish updating, or tap Retry."
-                            }
-                        },
+                        "Confirm the update in your APK installer. If you cancelled, you can retry.",
                         "Retry",
                     ),
                 };
@@ -340,6 +370,82 @@ impl Workspace {
         Some(notice)
     }
 
+    fn apk_installer_picker(&self, cx: &Context<Self>) -> Div {
+        let colors = &cx.theme().colors;
+        let active = &self.updates.android_installer;
+        let apps = self.updates.installer_apps.as_deref().unwrap_or(&[]);
+        let (label, description) = match active {
+            AndroidInstaller::AndroidDefault => (
+                "Android default".to_owned(),
+                "Use your preferred APK installer. Android asks if you haven’t set one.".to_owned(),
+            ),
+            AndroidInstaller::System => (
+                "Ask every time".to_owned(),
+                "Choose an app for each update.".to_owned(),
+            ),
+            AndroidInstaller::Session => (
+                "Built-in".to_owned(),
+                "Install updates directly from Stwdiu.".to_owned(),
+            ),
+            AndroidInstaller::App(package) => match apps.iter().find(|app| app.package == *package)
+            {
+                Some(app) => (installer_app_label(apps, app), package.clone()),
+                None if self.updates.installer_apps.is_none() => (
+                    package.clone(),
+                    "Checking installed APK installers…".to_owned(),
+                ),
+                None => (
+                    package.clone(),
+                    "Installer unavailable. Choose another app.".to_owned(),
+                ),
+            },
+        };
+        column()
+            .gap_1()
+            .pt_1()
+            .child(small_label("APK installer", colors.fg_muted))
+            .child(
+                gpui::div()
+                    .debug_selector(|| "android-installer-picker".into())
+                    .child(
+                        Button::new("android-installer-picker", label)
+                            .trailing_icon(IconName::ChevronDown)
+                            .full_width()
+                            .size(ControlSize::Lg)
+                            .disabled(self.updates.pending_restart())
+                            .on_click(cx.listener(|view, event: &gpui::ClickEvent, window, cx| {
+                                let item = |mode: AndroidInstaller, label: String| {
+                                    let icon = if mode == view.updates.android_installer {
+                                        IconName::Check
+                                    } else {
+                                        IconName::ExternalLink
+                                    };
+                                    Action::new(label, icon, move |v, _, cx| {
+                                        v.set_android_installer(mode.clone(), cx)
+                                    })
+                                };
+                                let apps = view.updates.installer_apps.as_deref().unwrap_or(&[]);
+                                let mut choices = vec![
+                                    item(
+                                        AndroidInstaller::AndroidDefault,
+                                        "Android default".into(),
+                                    ),
+                                    item(AndroidInstaller::System, "Ask every time".into()),
+                                ];
+                                for app in apps {
+                                    choices.push(item(
+                                        AndroidInstaller::App(app.package.clone()),
+                                        installer_app_label(apps, app),
+                                    ));
+                                }
+                                choices.push(item(AndroidInstaller::Session, "Built-in".into()));
+                                view.open_actions_at(event.position(), window, choices, cx);
+                            })),
+                    ),
+            )
+            .child(small_label(description, colors.fg_muted))
+    }
+
     pub(super) fn update_settings(&self, cx: &Context<Self>) -> Div {
         let colors = &cx.theme().colors;
         let workspace = cx.weak_entity();
@@ -379,39 +485,7 @@ impl Workspace {
                     }),
             )
             .when(self.mobile.is_some(), |col| {
-                let active = self.updates.android_installer;
-                let disabled = self.updates.pending_restart();
-                col.child(
-                    column()
-                        .gap_1()
-                        .pt_1()
-                        .child(small_label("APK installer", colors.fg_muted))
-                        .child(row().flex_wrap().gap_1p5().children(
-                            config::AndroidInstaller::ALL.into_iter().map(|mode| {
-                                let selected = mode == active;
-                                let selector = format!("android-installer-{}", mode.as_str());
-                                gpui::div()
-                                    .debug_selector(move || selector.clone())
-                                    .child(
-                                        Button::new(
-                                            format!("installer-mode-{}", mode.as_str()),
-                                            mode.label(),
-                                        )
-                                        .size(ControlSize::Md)
-                                        .variant(if selected {
-                                            ButtonVariant::Primary
-                                        } else {
-                                            ButtonVariant::Subtle
-                                        })
-                                        .disabled(disabled)
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.set_android_installer(mode, cx);
-                                        })),
-                                    )
-                            }),
-                        ))
-                        .child(small_label(active.description(), colors.fg_muted)),
-                )
+                col.child(self.apk_installer_picker(cx))
             })
             .children(status)
     }

@@ -37,6 +37,12 @@ pub struct FileVersion {
 
 pub use crate::config::AndroidInstaller;
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct InstallerApp {
+    pub package: String,
+    pub label: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApkInstallStatus {
     /// Android's system package installer confirmation dialog was opened.
@@ -98,6 +104,9 @@ pub trait VaultProvider: Send + Sync + 'static {
     /// Streams an HTTPS download directly to `destination` and returns its lowercase SHA-256 hex.
     fn download_file(&self, _url: &str, _destination: &Path, _max_bytes: usize) -> Result<String> {
         anyhow::bail!("File downloads are unavailable on this provider")
+    }
+    fn apk_installers(&self) -> Result<Vec<InstallerApp>> {
+        Ok(Vec::new())
     }
     /// Opens the per-app permission screen if needed, before downloading the APK.
     fn request_install_permission(&self) -> Result<bool> {
@@ -176,7 +185,7 @@ impl Location {
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub(crate) struct Library {
     next_id: u64,
     pub current: Location,
@@ -631,6 +640,10 @@ impl Documents {
                     continue;
                 }
                 if let Some(kind) = classify_asset(&path) {
+                    if item.version.is_some() && known.get(&path) == Some(&item.version) {
+                        documents.versions.insert(path, item.version);
+                        continue;
+                    }
                     let size = item.version.as_ref().map_or(0, |v| v.size);
                     documents.versions.insert(path.clone(), item.version);
                     documents.assets.insert(path, AssetEntry { kind, size });

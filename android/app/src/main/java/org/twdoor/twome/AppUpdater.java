@@ -7,11 +7,14 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -26,6 +29,7 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.HashSet;
 import java.util.Locale;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -71,12 +75,15 @@ final class AppUpdater {
                     }
                     value = true;
                     break;
+                case "apkInstallers":
+                    value = apkInstallers(activity);
+                    break;
                 case "installApk":
                     installApk(
                             activity,
                             new File(args.getString("apk")),
                             args.getString("version"),
-                            args.optString("mode", "session"));
+                            args.optString("mode", "default"));
                     value = true;
                     break;
                 default:
@@ -202,8 +209,8 @@ final class AppUpdater {
                 || !version.equals(info.versionName)) {
             throw new IOException("Downloaded APK does not match this app and release.");
         }
-        if ("system".equals(mode)) {
-            installViaSystemChooser(activity, apk, version);
+        if (!"session".equals(mode)) {
+            installViaApp(activity, apk, version, mode);
             return;
         }
         UpdateApkProvider.clearStaged(activity);
@@ -238,8 +245,39 @@ final class AppUpdater {
         }
     }
 
-    private static void installViaSystemChooser(Activity activity, File apk, String version)
+    private static Intent apkIntent(Activity activity) {
+        return new Intent(Intent.ACTION_VIEW).setDataAndType(
+                UpdateApkProvider.contentUri(activity), UpdateApkProvider.APK_MIME);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static JSONArray apkInstallers(Activity activity) throws Exception {
+        PackageManager manager = activity.getPackageManager();
+        JSONArray apps = new JSONArray();
+        HashSet<String> seen = new HashSet<>();
+        for (ResolveInfo match : manager.queryIntentActivities(
+                apkIntent(activity), PackageManager.MATCH_DEFAULT_ONLY)) {
+            if (match.activityInfo == null || !match.activityInfo.exported) continue;
+            String name = match.activityInfo.packageName;
+            if (name.equals(activity.getPackageName()) || !seen.add(name)) continue;
+            CharSequence label = match.activityInfo.applicationInfo != null
+                    ? match.activityInfo.applicationInfo.loadLabel(manager)
+                    : match.loadLabel(manager);
+            apps.put(new JSONObject().put("package", name)
+                    .put("label", label == null ? name : label.toString()));
+        }
+        return apps;
+    }
+
+    private static void installViaApp(Activity activity, File apk, String version, String mode)
             throws IOException {
+        Intent view = apkIntent(activity);
+        if (mode.startsWith("app:")) {
+            view.setPackage(mode.substring(4));
+            if (view.resolveActivity(activity.getPackageManager()) == null) {
+                throw new IOException("Selected installer unavailable. Choose another APK installer in Updates.");
+            }
+        }
         File staged = UpdateApkProvider.stagedApk(activity);
         File parent = staged.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
@@ -267,16 +305,17 @@ final class AppUpdater {
             throw new IOException("Could not finalize staged APK.");
         }
 
-        Uri uri = UpdateApkProvider.contentUri(activity);
-        Intent view = new Intent(Intent.ACTION_VIEW);
-        view.setDataAndType(uri, UpdateApkProvider.APK_MIME);
-        view.setClipData(ClipData.newRawUri("Stwdiu update", uri));
+        view.setClipData(ClipData.newRawUri("Stwdiu update", view.getData()));
         view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
 
-        Intent chooser = Intent.createChooser(view, "Install Stwdiu " + version);
-        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        // An ordinary VIEW intent honors the user's Android default. Only the
+        // explicit "Ask every time" option should force the chooser.
+        Intent target = "system".equals(mode)
+                ? Intent.createChooser(view, "Install Stwdiu " + version)
+                : view;
+        target.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
-            activity.startActivity(chooser);
+            activity.startActivity(target);
         } catch (ActivityNotFoundException missing) {
             throw new IOException("No APK installer app is available.");
         }

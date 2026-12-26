@@ -51,6 +51,7 @@ impl Workspace {
     pub(super) fn set_mobile_media(&self, cx: &mut Context<Self>) {
         let phone = self.phone();
         if let Some(id) = phone.library.current.id()
+            && !phone.library.is_local(id)
             && let Ok(folder) = phone.library.folder(id)
         {
             cx.set_global(Media {

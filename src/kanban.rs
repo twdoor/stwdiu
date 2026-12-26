@@ -840,18 +840,19 @@ impl KanbanCard {
                 out_lines.push(line.to_owned());
                 continue;
             }
-            if let Some((_, checked, text_start)) = parse_checkbox_line(line)
-                && let Some(target_raw) = first_wikilink_target(&line[text_start..])
+            if let Some((_, _, text_start)) = parse_checkbox_line(line)
+                && let Some((target_raw, span)) = first_wikilink(&line[text_start..])
                 && let Some(resolved) = normalized_join(card_dir, Path::new(target_raw))
             {
                 seen_targets.insert(resolved.clone());
                 if let Some((title, rel)) = entry_by_path.get(&resolved) {
-                    let mark = if checked { 'x' } else { ' ' };
-                    let indent_len = line
-                        .bytes()
-                        .take_while(|&b| matches!(b, b' ' | b'\t'))
-                        .count();
-                    let expected = format!("{}- [{mark}] [[{rel}|{title}]]", &line[..indent_len]);
+                    // Only the generated link belongs to the category. Keep task text,
+                    // whitespace, checkbox style and any other links on the same line.
+                    let mut expected = line.to_owned();
+                    expected.replace_range(
+                        text_start + span.start..text_start + span.end,
+                        &format!("[[{rel}|{title}]]"),
+                    );
                     if line != expected {
                         changed = true;
                     }
@@ -895,13 +896,13 @@ impl KanbanCard {
     }
 }
 
-fn first_wikilink_target(text: &str) -> Option<&str> {
+fn first_wikilink(text: &str) -> Option<(&str, std::ops::Range<usize>)> {
     let start = text.find("[[")?;
     let after = &text[start + 2..];
     let end = after.find("]]")?;
     let inner = &after[..end];
     let target = inner.split_once('|').map_or(inner, |(t, _)| t).trim();
-    (!target.is_empty()).then_some(target)
+    (!target.is_empty()).then_some((target, start..start + end + 4))
 }
 
 fn split_toml_frontmatter(source: &str) -> Option<(&str, &str)> {

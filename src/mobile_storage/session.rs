@@ -27,6 +27,7 @@ const VAULT_META_FILES: &[&str] = &[
     ".twome/spellcheck.toml",
     ".twome/dictionary.txt",
     ".twome/plugins.toml",
+    ".twome/modules.toml",
 ];
 
 fn valid_plugin_data_name(name: &str) -> bool {

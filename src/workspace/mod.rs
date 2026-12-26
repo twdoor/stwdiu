@@ -1926,6 +1926,7 @@ impl Workspace {
             return;
         }
         self.vault_modules = next;
+        self.publish_mobile_metadata(cx);
         if !enabled {
             let matches_module = |page: &Page| match module {
                 crate::vault::VaultModule::Moodboards => matches!(page, Page::Moodboard(_)),
@@ -2212,7 +2213,7 @@ impl Workspace {
         if self.updates.is_installing() {
             return false;
         }
-        if !self.flush(cx) {
+        if !self.flush(cx) || self.board_save_pending() {
             return false;
         }
         if self.checkpoint_vault_time(false, cx) {

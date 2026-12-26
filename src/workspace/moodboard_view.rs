@@ -20,9 +20,9 @@ use contwr::{
 use gpui::{
     AnyElement, Bounds, ClickEvent, ClipboardEntry, Context, CursorStyle, DispatchPhase, Div,
     Entity, ExternalPaths, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, PinchEvent, Pixels,
-    Point, ScrollDelta, ScrollEvent, SharedString, Subscription, Window, canvas, div, fill, img,
-    linear_color_stop, linear_gradient, point, prelude::*, px, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point,
+    ScrollDelta, ScrollEvent, SharedString, Subscription, TouchDragEvent, TouchPhase, Window,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
 
 use super::{
@@ -53,6 +53,17 @@ const MAX_BOARD_ZOOM: f32 = 3.0;
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(380);
 const DRAW_WIDTHS: [f32; 3] = [2.0, 4.0, 8.0];
 
+fn touch_endpoint(pt: (f32, f32), items: &[BoardItem], zoom: f32) -> ConnectorEndpoint {
+    if let Some(item) = items
+        .iter()
+        .rev()
+        .find(|i| (i.x..=i.x + i.w).contains(&pt.0) && (i.y..=i.y + i.h).contains(&pt.1))
+    {
+        return snap_endpoint(pt, std::slice::from_ref(item), f32::MAX);
+    }
+    snap_endpoint(pt, items, 24. / zoom)
+}
+
 fn clamp_zoom(vp: Viewport, factor: f32, about: (f32, f32)) -> Viewport {
     let target = (vp.zoom * factor).clamp(MIN_BOARD_ZOOM, MAX_BOARD_ZOOM);
     let safe_factor = target / vp.zoom.max(0.05);
@@ -77,7 +88,7 @@ pub(super) enum PaletteItemKind {
 }
 
 impl PaletteItemKind {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Note => "Note",
             Self::Checklist => "To-do",
@@ -87,7 +98,7 @@ impl PaletteItemKind {
         }
     }
 
-    fn glyph(self) -> IconName {
+    pub(super) fn glyph(self) -> IconName {
         match self {
             Self::Note => IconName::StickyNote,
             Self::Checklist => IconName::ListChecks,
@@ -227,6 +238,8 @@ pub(super) struct MoodboardPaneState {
     focus: Option<FocusHandle>,
     pub(super) viewport: Viewport,
     pub(super) tool: MoodboardTool,
+    pub(super) adding: bool,
+    touch_active: bool,
     pub(super) draw_hue: usize,
     pub(super) draw_width: f32,
     pub(super) selected: Option<BoardSelection>,
@@ -246,6 +259,8 @@ impl Default for MoodboardPaneState {
             focus: None,
             viewport: Viewport::new(0.0, 0.0, 1.0),
             tool: MoodboardTool::Pointer,
+            adding: false,
+            touch_active: false,
             draw_hue: 0,
             draw_width: 3.0,
             selected: None,
@@ -263,6 +278,8 @@ impl MoodboardPaneState {
     fn reset(&mut self) {
         self.viewport = Viewport::new(0.0, 0.0, 1.0);
         self.tool = MoodboardTool::Pointer;
+        self.adding = false;
+        self.touch_active = false;
         self.selected = None;
         self.gesture = None;
         self.working_board = None;
@@ -277,10 +294,52 @@ impl MoodboardPaneState {
         self.viewport.to_canvas((f32::from(rel.x), f32::from(rel.y)))
     }
 
+    /// Prefer the center, then nearby open space inside the phone viewport.
+    pub(super) fn mobile_placement(&self, board: &Moodboard) -> (f32, f32) {
+        let center = self.viewport_center();
+        let size = self.canvas_bounds.borrow().size;
+        let dx = (f32::from(size.width) / self.viewport.zoom * 0.5 - 132.).clamp(0., 264.);
+        let dy = (f32::from(size.height) / self.viewport.zoom * 0.5 - 84.).clamp(0., 168.);
+        let mut best = center;
+        let mut least_overlap = f32::INFINITY;
+        for (x, y) in [
+            (0., 0.),
+            (0., dy),
+            (0., -dy),
+            (dx, 0.),
+            (-dx, 0.),
+            (dx, dy),
+            (-dx, dy),
+            (dx, -dy),
+            (-dx, -dy),
+        ] {
+            let (x, y) = (center.0 + x, center.1 + y);
+            let overlap = board
+                .items
+                .iter()
+                .map(|item| {
+                    let w = (x + 124.).min(item.x + item.w) - (x - 124.).max(item.x);
+                    let h = (y + 76.).min(item.y + item.h) - (y - 76.).max(item.y);
+                    w.max(0.) * h.max(0.)
+                })
+                .sum::<f32>();
+            if overlap < least_overlap {
+                best = (x, y);
+                least_overlap = overlap;
+                if overlap == 0. {
+                    break;
+                }
+            }
+        }
+        best
+    }
+
     pub(super) fn viewport_center(&self) -> (f32, f32) {
         let bounds = *self.canvas_bounds.borrow();
-        let w = f32::from(bounds.size.width).max(600.0);
-        let h = f32::from(bounds.size.height).max(400.0);
+        let w = f32::from(bounds.size.width);
+        let h = f32::from(bounds.size.height);
+        let w = if w > 0.0 { w } else { 600.0 };
+        let h = if h > 0.0 { h } else { 400.0 };
         self.viewport.to_canvas((w * 0.5, h * 0.5))
     }
 }
@@ -548,7 +607,7 @@ impl Workspace {
         let mut next = before.clone();
         let mut changed = false;
 
-        match edit.target {
+        match edit.target.clone() {
             InlineEditTarget::Note(id) => {
                 if let Some(item) = next.items.iter_mut().find(|i| i.id == id) {
                     let t = primary.trim().to_owned();
@@ -620,8 +679,11 @@ impl Workspace {
             }
         }
 
-        if changed && let Some(vault) = self.vault.as_mut() {
-            if let Err(err) = vault.save_moodboard(&board_path, next) {
+        if changed {
+            if let Err(err) =
+                self.apply_board_edit(cx, |vault| vault.save_moodboard(&board_path, next))
+            {
+                self.moodboard_panes[slot].inline_edit = Some(edit);
                 self.set_status(err, cx);
                 return false;
             }
@@ -643,18 +705,13 @@ impl Workspace {
         next.camera.x = vp.x;
         next.camera.y = vp.y;
         next.camera.zoom = vp.zoom;
-        // Keep the committed state visible until `mutate_vault` writes it so
-        // dragged columns and cards never flash back to pre-drag positions.
-        self.moodboard_panes[slot].working_board = Some(next.clone());
-        self.moodboard_panes[slot].history.push(previous);
-        self.mutate_vault(
+        self.moodboard_panes[slot].working_board = None;
+        self.mutate_board(
             window,
             cx,
             move |vault| vault.save_moodboard(&board_path, next),
             move |view, (), _, cx| {
-                if view.moodboard_panes[slot].gesture.is_none() {
-                    view.moodboard_panes[slot].working_board = None;
-                }
+                view.moodboard_panes[slot].history.push(previous);
                 view.status = None;
                 cx.notify();
             },
@@ -681,7 +738,7 @@ impl Workspace {
         let Some(prev) = self.moodboard_panes[slot].history.undo(&current) else {
             return;
         };
-        self.mutate_vault(
+        self.mutate_board(
             window,
             cx,
             move |vault| vault.save_moodboard(&board_path, prev),
@@ -712,7 +769,7 @@ impl Workspace {
         let Some(next) = self.moodboard_panes[slot].history.redo(&current) else {
             return;
         };
-        self.mutate_vault(
+        self.mutate_board(
             window,
             cx,
             move |vault| vault.save_moodboard(&board_path, next),
@@ -866,7 +923,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn commit_moodboard_inline_edit(
+    pub(super) fn commit_moodboard_inline_edit(
         &mut self,
         slot: usize,
         window: &mut Window,
@@ -894,7 +951,7 @@ impl Workspace {
                 .as_ref()
                 .and_then(|v| v.moodboards.get(&board_path))
                 .map(|(b, _)| b.clone());
-            self.mutate_vault(
+            self.mutate_board(
                 window,
                 cx,
                 move |vault| vault.create_sub_moodboard(&board_path, &name, x, y),
@@ -919,7 +976,9 @@ impl Workspace {
                 }
                 _ => None,
             });
-        let _ = self.flush_moodboard_edit(slot, cx);
+        if !self.flush_moodboard_edit(slot, cx) {
+            return;
+        }
         if let Some(id) = checklist_reopen {
             self.begin_moodboard_inline_edit(slot, InlineEditTarget::ChecklistAdd(id), window, cx);
         } else {
@@ -964,7 +1023,7 @@ impl Workspace {
                 let col_id = next.add_column("Column", canvas_pt.0 - 148.0, canvas_pt.1 - 32.0);
                 self.moodboard_panes[slot].history.push(before);
                 let col_edit = col_id.clone();
-                self.mutate_vault(
+                self.mutate_board(
                     window,
                     cx,
                     move |vault| vault.save_moodboard(&board_path, next),
@@ -1060,7 +1119,7 @@ impl Workspace {
         let select_id = id.clone();
         let bp = board_path.clone();
         self.moodboard_panes[slot].history.push(before);
-        self.mutate_vault(
+        self.mutate_board(
             window,
             cx,
             move |vault| vault.save_moodboard(&bp, next),
@@ -1214,7 +1273,7 @@ impl Workspace {
                 let (x, y) = at_canvas.unwrap_or_else(|| self.moodboard_panes[slot].viewport_center());
                 let ext = image.format.extension().to_owned();
                 let bytes = image.bytes.clone();
-                self.mutate_vault(
+                self.mutate_board(
                     window,
                     cx,
                     move |vault| {
@@ -1364,6 +1423,142 @@ impl Workspace {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    // Android offers a raw drag before deciding whether a finger will tap or
+    // scroll. Claim only tool strokes and selected objects. The rest keep GPUI's
+    // ordinary tap, checkbox, two-finger pinch and inertial pan behavior.
+    fn start_board_touch(&mut self, slot: usize, path: &Path, pos: Point<Pixels>) -> bool {
+        let state = &mut self.moodboard_panes[slot];
+        if state.adding
+            || state.inline_edit.is_some()
+            || !state.canvas_bounds.borrow().contains(&pos)
+            || self.context_menu.is_some()
+            || self.image_preview.is_some()
+        {
+            return false;
+        }
+        let Some((board, _)) = self.vault.as_ref().and_then(|v| v.moodboards.get(path)) else {
+            return false;
+        };
+        let start = state.screen_to_canvas(pos);
+        let zoom = state.viewport.zoom;
+        let hit = |x: f32, y: f32, w: f32, h: f32| {
+            (x..=x + w).contains(&start.0) && (y..=y + h).contains(&start.1)
+        };
+        let gesture = match state.tool {
+            MoodboardTool::Draw => CanvasGesture::Draw {
+                color: hue_hex(state.draw_hue).to_owned(),
+                width: state.draw_width,
+                points: vec![start],
+            },
+            MoodboardTool::Connect => CanvasGesture::Connect {
+                from: touch_endpoint(start, &board.items, zoom),
+                current_canvas: start,
+                snapped_to: None,
+            },
+            MoodboardTool::Pointer => match &state.selected {
+                Some(BoardSelection::Item(id)) => {
+                    let Some(item) = board.items.iter().find(|i| &i.id == id) else {
+                        return false;
+                    };
+                    if item.locked || !hit(item.x, item.y, item.w, item.h) {
+                        return false;
+                    }
+                    if (item.x + item.w - start.0) * zoom <= 32.
+                        && (item.y + item.h - start.1) * zoom <= 32.
+                    {
+                        CanvasGesture::ResizeItem {
+                            id: id.clone(),
+                            start_screen: pos,
+                            start_canvas: start,
+                            orig_size: (item.w, item.h),
+                            moved: false,
+                            snapshot: board.clone(),
+                        }
+                    } else {
+                        if item.kind == BoardItemKind::Checklist && start.1 - item.y > 36. {
+                            return false;
+                        }
+                        CanvasGesture::MoveItem {
+                            id: id.clone(),
+                            start_screen: pos,
+                            start_canvas: start,
+                            last_canvas: start,
+                            orig_pos: (item.x, item.y),
+                            moved: false,
+                            snapshot: board.clone(),
+                        }
+                    }
+                }
+                Some(BoardSelection::Column(id)) => {
+                    let Some(idx) = board.columns.iter().position(|c| &c.id == id) else {
+                        return false;
+                    };
+                    let (x, y, w, h) = board.column_rect(idx);
+                    if !hit(x, y, w, h) {
+                        return false;
+                    }
+                    if (x + w - start.0) * zoom < 18. {
+                        CanvasGesture::ResizeColumn {
+                            id: id.clone(),
+                            start_screen: pos,
+                            start_canvas: start,
+                            orig_width: w,
+                            moved: false,
+                            snapshot: board.clone(),
+                        }
+                    } else if start.1 - y < COLUMN_HEADER_H && (x + w - start.0) * zoom > 60. {
+                        CanvasGesture::MoveColumn {
+                            id: id.clone(),
+                            start_screen: pos,
+                            start_canvas: start,
+                            orig_pos: (x, y),
+                            moved: false,
+                            snapshot: board.clone(),
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+                Some(BoardSelection::Stroke(id))
+                    if board.hit_test_stroke(start, 18. / zoom).as_ref() == Some(id) =>
+                {
+                    let Some(stroke) = board.strokes.iter().find(|s| &s.id == id) else {
+                        return false;
+                    };
+                    CanvasGesture::MoveStroke {
+                        id: id.clone(),
+                        start_screen: pos,
+                        start_canvas: start,
+                        orig_points: stroke.points.clone(),
+                        moved: false,
+                        snapshot: board.clone(),
+                    }
+                }
+                Some(BoardSelection::Connector(id))
+                    if board.hit_test_connector(start, 18. / zoom).as_ref() == Some(id) =>
+                {
+                    let Some(link) = board.links.iter().find(|l| &l.id == id) else {
+                        return false;
+                    };
+                    CanvasGesture::MoveConnector {
+                        id: id.clone(),
+                        start_screen: pos,
+                        start_canvas: start,
+                        orig_from: link.from.clone(),
+                        orig_to: link.to.clone(),
+                        moved: false,
+                        snapshot: board.clone(),
+                    }
+                }
+                _ => return false,
+            },
+        };
+        state.gesture = Some(gesture);
+        state.working_board = Some(board.clone());
+        state.touch_active = true;
+        true
     }
 
     fn handle_canvas_pointer_move(
@@ -1582,10 +1777,13 @@ impl Workspace {
             }
             CanvasGesture::Connect { from, .. } => {
                 let zoom = self.moodboard_panes[slot].viewport.zoom.max(0.2);
-                let snapped = self.moodboard_panes[slot]
-                    .working_board
-                    .as_ref()
-                    .map(|b| snap_endpoint(canvas_pt, &b.items, 18.0 / zoom));
+                let snapped = self.moodboard_panes[slot].working_board.as_ref().map(|b| {
+                    if self.moodboard_panes[slot].touch_active {
+                        touch_endpoint(canvas_pt, &b.items, zoom)
+                    } else {
+                        snap_endpoint(canvas_pt, &b.items, 18.0 / zoom)
+                    }
+                });
                 CanvasGesture::Connect {
                     from,
                     current_canvas: canvas_pt,
@@ -2010,7 +2208,7 @@ impl Workspace {
                                 let ext = image.format.extension().to_owned();
                                 let bytes = image.bytes.clone();
                                 let bp = bp.clone();
-                                view.mutate_vault(
+                                view.mutate_board(
                                     window,
                                     cx,
                                     move |vault| {
@@ -2176,10 +2374,25 @@ impl Workspace {
         let colors = &cx.theme().colors;
         let state = &self.moodboard_panes[slot];
         let bounds_ref = state.canvas_bounds.clone();
+        let visible = |(x, y, w, h): (f32, f32, f32, f32)| {
+            let bounds = state.canvas_bounds.borrow();
+            let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            if width <= 0. || height <= 0. {
+                return true;
+            }
+            let (left, top) = vp.to_view((x, y));
+            left < width + 64.
+                && top < height + 64.
+                && left + w * vp.zoom > -64.
+                && top + h * vp.zoom > -64.
+        };
         let dot_color = colors.fg_muted.opacity(0.2);
         let grid_layer = canvas(
-            move |bounds, _, _| {
-                *bounds_ref.borrow_mut() = bounds;
+            move |bounds, window, _| {
+                // Culling uses the last frame's bounds. Repaint on rotation or resize.
+                if bounds_ref.replace(bounds).size != bounds.size {
+                    window.refresh();
+                }
             },
             move |bounds, _, window, _| {
                 let step = 32.0 * vp.zoom;
@@ -2388,9 +2601,55 @@ impl Workspace {
         let ws = cx.weak_entity();
         let bp_up = board_path.to_owned();
         let bp_move = board_path.to_owned();
+        let mobile = self.mobile.is_some();
         let capture_layer = canvas(
             |_, _, _| {},
             move |_, _, window, _| {
+                if mobile {
+                    let touch = ws.clone();
+                    let path = bp_up.clone();
+                    window.on_mouse_event(move |ev: &TouchDragEvent, phase, win, cx| {
+                        if phase != DispatchPhase::Capture || win.default_prevented() {
+                            return;
+                        }
+                        let _ = touch.update(cx, |view, cx| {
+                            if ev.phase == TouchPhase::Started {
+                                if !view.start_board_touch(slot, &path, ev.position) {
+                                    return;
+                                }
+                            } else if !view.moodboard_panes[slot].touch_active {
+                                return;
+                            } else if ev.phase == TouchPhase::Cancelled
+                                || (ev.phase == TouchPhase::Ended
+                                    && !screen_dist_exceeded(ev.position, ev.start_position, 3.)
+                                    && matches!(
+                                        view.moodboard_panes[slot].gesture,
+                                        Some(CanvasGesture::Connect { .. })
+                                    ))
+                            {
+                                let pane = &mut view.moodboard_panes[slot];
+                                pane.touch_active = false;
+                                pane.gesture = None;
+                                pane.working_board = None;
+                                cx.notify();
+                            } else {
+                                view.handle_canvas_pointer_move(slot, ev.position, cx);
+                                if ev.phase == TouchPhase::Ended {
+                                    view.moodboard_panes[slot].touch_active = false;
+                                    view.handle_canvas_pointer_up(
+                                        slot,
+                                        &path,
+                                        ev.position,
+                                        win,
+                                        cx,
+                                    );
+                                }
+                            }
+                            win.prevent_default();
+                            cx.stop_propagation();
+                        });
+                    });
+                }
                 let w1 = ws.clone();
                 let bp_m = bp_move.clone();
                 window.on_mouse_event(move |ev: &MouseMoveEvent, phase, win, cx| {
@@ -2467,6 +2726,12 @@ impl Workspace {
             }))
             .on_pinch(cx.listener(move |view, ev: &PinchEvent, _, cx| {
                 let b = *view.moodboard_panes[slot].canvas_bounds.borrow();
+                if view.moodboard_panes[slot].touch_active {
+                    let pane = &mut view.moodboard_panes[slot];
+                    pane.touch_active = false;
+                    pane.gesture = None;
+                    pane.working_board = None;
+                }
                 let about = ev.position - b.origin;
                 let factor = (1.0 + ev.delta).clamp(0.5, 2.0);
                 view.moodboard_panes[slot].viewport = clamp_zoom(
@@ -2524,7 +2789,7 @@ impl Workspace {
                         .to_owned();
                     let bp = bp_ext.clone();
                     let offset = i as f32 * 28.0;
-                    view.mutate_vault(
+                    view.mutate_board(
                         window,
                         cx,
                         move |vault| {
@@ -2739,10 +3004,15 @@ impl Workspace {
                 }),
             )
             .child(grid_layer)
-            .children((0..board.columns.len()).map(|idx| {
-                let highlight = hovered_col.as_deref() == Some(board.columns[idx].id.as_str());
-                self.moodboard_column_view(slot, board_path, board, idx, vp, highlight, cx)
-            }))
+            .children(
+                (0..board.columns.len())
+                    .filter(|&idx| visible(board.column_rect(idx)))
+                    .map(|idx| {
+                        let highlight =
+                            hovered_col.as_deref() == Some(board.columns[idx].id.as_str());
+                        self.moodboard_column_view(slot, board_path, board, idx, vp, highlight, cx)
+                    }),
+            )
             .children(
                 board
                     .items
@@ -2754,6 +3024,7 @@ impl Workspace {
                             .iter()
                             .filter(|item| dragged_item_id == Some(item.id.as_str())),
                     )
+                    .filter(|item| visible((item.x, item.y, item.w, item.h)))
                     .map(|item| self.moodboard_item_view(slot, board_path, board, item, vp, vault, cx)),
             )
             .child(vector_layer)
@@ -2979,7 +3250,11 @@ impl Workspace {
         let show_col_count = screen_w >= 170.0 && !col.items.is_empty();
         let col_count = col.items.len();
         let col_radius = corner_radius(cx) * 1.15 * zoom.clamp(0.45, 1.35);
-        let resize_grip = px((12.0 * zoom).clamp(7.0, 14.0));
+        let resize_grip = if self.mobile.is_some() {
+            px(20.)
+        } else {
+            px((12.0 * zoom).clamp(7.0, 14.0))
+        };
 
         column()
             .id(SharedString::from(format!("mb-col-{}", col.id)))
@@ -3126,7 +3401,7 @@ impl Workspace {
                                             Some(next.clone());
                                         view.moodboard_panes[slot].history.push(before);
                                         let bp = bp_add.clone();
-                                        view.mutate_vault(
+                                        view.mutate_board(
                                             window,
                                             cx,
                                             move |vault| vault.save_moodboard(&bp, next),
@@ -3360,10 +3635,9 @@ impl Workspace {
                 }
             }
             BoardItemKind::Asset => {
-                let abs = item
-                    .path
+                let abs = resolved_rel
                     .as_deref()
-                    .and_then(|p| vault.moodboard_asset_file(board_path, p));
+                    .and_then(|path| self.board_image_path(vault, path));
                 let is_img = abs
                     .as_deref()
                     .is_some_and(|p| classify_asset(p) == Some(AssetKind::Image));
@@ -3374,11 +3648,11 @@ impl Workspace {
                         is_img && abs.is_some(),
                         |c| {
                             c.child(
-                                img(abs.unwrap())
+                                div()
                                     .w_full()
                                     .flex_1()
                                     .min_h_0()
-                                    .object_fit(ObjectFit::Cover),
+                                    .child(super::markdown_images::BoardPicture(abs.unwrap())),
                             )
                         },
                         |c| {
@@ -4023,7 +4297,11 @@ impl Workspace {
         let is_editing_this = editing_this.is_some();
 
         let card_radius = corner_radius(cx) * zoom.clamp(0.45, 1.35);
-        let resize_grip = px((12.0 * zoom).clamp(7.0, 14.0));
+        let resize_grip = if self.mobile.is_some() {
+            px(20.)
+        } else {
+            px((12.0 * zoom).clamp(7.0, 14.0))
+        };
 
         div()
             .id(SharedString::from(format!("mb-item-{}", item.id)))
@@ -4060,7 +4338,7 @@ impl Workspace {
                             move |v, w, cx| {
                                 let bp = bp.clone();
                                 let id = id.clone();
-                                v.mutate_vault(
+                                v.mutate_board(
                                     w,
                                     cx,
                                     move |vault| vault.promote_moodboard_note_to_doc(&bp, &id),
@@ -4168,7 +4446,7 @@ impl Workspace {
             .when(selected && !is_editing_this, |card| {
                 let resize_id = item_id_resize.clone();
                 let is_doc = item.kind == BoardItemKind::Doc;
-                card.when(!is_doc, |card| {
+                card.when(!is_doc && self.mobile.is_none(), |card| {
                     card.child(
                         stop_mouse_down(
                             div()

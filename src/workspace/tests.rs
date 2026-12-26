@@ -9465,3 +9465,102 @@ fn native_moodboard_drag_resize_columns_and_zoomed_doc_cards(cx: &mut TestAppCon
         .unwrap();
     assert_eq!(remaining_strokes, 0, "clicking stroke delete must remove the stroke");
 }
+
+#[test]
+fn kanban_checkbox_preserves_card_kind_and_excludes_draft_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(dir.path()).unwrap();
+    let board = vault.create_kanban(Path::new("Kanban"), "Alpha").unwrap();
+    let path = vault
+        .create_kanban_card(
+            &board,
+            "backlog",
+            crate::kanban::KanbanCard::parse("- [ ] Ship it", "ship").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(vault.entries[&path].kind, Kind::Card);
+    vault.toggle_kanban_card_checkbox(&board, &path, 0).unwrap();
+    let entry = &vault.entries[&path];
+    assert_eq!(entry.draft_words, 0);
+    assert_eq!(entry.kind, Kind::Card);
+}
+
+#[gpui::test]
+fn kanban_sheet_saves_text_after_cover_changes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(dir.path()).unwrap();
+    let board = vault.create_kanban(Path::new("Kanban"), "Alpha").unwrap();
+    let path = vault
+        .create_kanban_card(
+            &board,
+            "backlog",
+            crate::kanban::KanbanCard::parse("", "ship").unwrap(),
+        )
+        .unwrap();
+    cx.update(contwr::init_for_tests);
+    let handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        Workspace::with_config_dir(
+            Some(dir.path().to_owned()),
+            config.path().to_owned(),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, window, cx| {
+            view.navigate(0, Page::Kanban(board.clone()), window, cx);
+            view.open_kanban_card_drawer(0, board.clone(), "ship".into(), window, cx);
+            view.vault
+                .as_mut()
+                .unwrap()
+                .set_kanban_card_cover(
+                    &board,
+                    &path,
+                    Some("card-cover"),
+                    "svg",
+                    include_bytes!("../../stwdiu_colored.svg"),
+                )
+                .unwrap();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, window, cx| {
+            let d = view.native_kanban[0].drawer.as_mut().unwrap();
+            d.body_input
+                .update(cx, |i, cx| i.set_text("important draft", window, cx));
+            d.dirty = true;
+            view.close_kanban_drawer(0, window, cx);
+            assert!(view.native_kanban[0].drawer.is_none());
+        })
+        .unwrap();
+    assert!(
+        Vault::open(dir.path()).unwrap().entries[&path]
+            .text
+            .contains("important draft")
+    );
+}
+
+#[test]
+fn wiki_checklist_sync_preserves_annotations() {
+    let path = Path::new("Kanban/Test/cards/enemies.md");
+    let category = Path::new("Wikis/Game/Enemies");
+    let entries = vec![(category.join("Slime.md"), String::from("Slime"))];
+    let mut card = crate::kanban::build_category_checklist_card(
+        path,
+        "enemies",
+        "Enemies",
+        Some(category),
+        &entries,
+        "backlog",
+    );
+    card.body = format!("{} tune damage to 15\n", card.body.trim_end());
+    card.sync_wiki_category_entries(path, category, &entries);
+    assert!(
+        card.body.contains("tune damage to 15"),
+        "after sync: {:?}",
+        card.body
+    );
+}

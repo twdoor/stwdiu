@@ -4,6 +4,7 @@ type MobileExportTarget = (
     PathBuf,
 );
 
+mod boards;
 pub(super) mod drag;
 mod kanban;
 mod library;
@@ -125,6 +126,7 @@ pub(super) struct Mobile {
     positions: HashMap<PathBuf, (ScrollHandle, HashSet<usize>)>,
     pub(super) forgetting: Option<u64>,
     working: Option<WorkingFile>,
+    boards: boards::BoardWrites,
     saving: bool,
     save_again: bool,
     after_save: Option<Destination>,
@@ -187,6 +189,7 @@ impl Workspace {
             positions: HashMap::new(),
             forgetting: None,
             working: None,
+            boards: Default::default(),
             saving: false,
             save_again: false,
             after_save: None,
@@ -422,7 +425,7 @@ impl Workspace {
 
     // Only the active document can enqueue writes. Browsing and the picker
     // replace the page with a loading state until their worker returns.
-    fn mobile_job<T: Send + 'static>(
+    pub(super) fn mobile_job<T: Send + 'static>(
         &self,
         cx: &mut Context<Self>,
         job: impl FnOnce(&dyn VaultProvider) -> Result<T> + Send + 'static,
@@ -1072,6 +1075,15 @@ impl Workspace {
         if self.phone().loading || !self.flush(cx) {
             return;
         }
+        if self.board_save_pending() {
+            if !matches!(
+                destination,
+                Destination::Moodboard(_) | Destination::Kanban(_)
+            ) {
+                return self.wait_for_board_writes(destination);
+            }
+            self.phone_mut().boards.leave = None;
+        }
         // Keep the user on a conflicting document for in-vault navigation,
         // but allow returning to Library (e.g. to re-grant a revoked folder).
         if self.phone().sync_error.is_some() && !matches!(destination, Destination::Library) {
@@ -1350,9 +1362,6 @@ impl Workspace {
             self.cancel_kanban_edit(self.active, window, cx);
             return;
         }
-        if self.mobile_close_board_overlay(window, cx) {
-            return;
-        }
         if self.phone().loading {
             if let Some(cancel) = self.phone_mut().cancel_scan.take() {
                 cancel.store(true, Ordering::Relaxed);
@@ -1377,6 +1386,9 @@ impl Workspace {
             if self.phone().links_open {
                 window.focus(&self.focus, cx);
             }
+            return;
+        }
+        if self.mobile_close_board_overlay(window, cx) {
             return;
         }
         if self.close_find_bar(window, cx) {

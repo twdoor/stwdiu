@@ -839,43 +839,34 @@ fn write_toml(directory: &Path, path: &Path, content: &str, replace: bool) -> Re
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum AndroidInstaller {
     #[default]
-    Session,
+    AndroidDefault,
+    /// The original "system" setting always opened the chooser.
     System,
+    Session,
+    App(String),
 }
 
 impl AndroidInstaller {
-    pub const ALL: [Self; 2] = [Self::Session, Self::System];
-
-    pub const fn as_str(self) -> &'static str {
+    pub fn value(&self) -> String {
         match self {
-            Self::Session => "session",
-            Self::System => "system",
+            Self::AndroidDefault => "default".into(),
+            Self::Session => "session".into(),
+            Self::System => "system".into(),
+            Self::App(package) => format!("app:{package}"),
         }
     }
 
     pub fn from_config(raw: &str) -> Self {
         match raw.trim() {
+            "session" => Self::Session,
             "system" => Self::System,
-            _ => Self::Session,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Session => "Built-in",
-            Self::System => "System / Shizuku",
-        }
-    }
-
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Session => "Uses Android's built-in in-app package installer.",
-            Self::System => {
-                "Opens the verified APK in Android's installer chooser (works with Shizuku / Install with Options, App Manager, etc.)."
-            }
+            value => match value.strip_prefix("app:") {
+                Some(package) if !package.is_empty() => Self::App(package.to_owned()),
+                _ => Self::AndroidDefault,
+            },
         }
     }
 }
@@ -929,7 +920,7 @@ pub fn write_android_installer(directory: &Path, mode: AndroidInstaller) -> Resu
         .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
         .as_table_like_mut()
         .context("Expected an [updates] table in config.toml")?;
-    updates.insert("android_installer", toml_edit::value(mode.as_str()));
+    updates.insert("android_installer", toml_edit::value(mode.value()));
     write_toml(directory, &path, &document.to_string(), true)
 }
 
@@ -1193,12 +1184,17 @@ mod tests {
         write_include_prereleases(directory.path(), false).unwrap();
         assert!(!include_prereleases(directory.path()));
 
-        assert_eq!(android_installer(directory.path()), AndroidInstaller::Session);
+        assert_eq!(android_installer(directory.path()), AndroidInstaller::AndroidDefault);
         write_android_installer(directory.path(), AndroidInstaller::System).unwrap();
         assert_eq!(android_installer(directory.path()), AndroidInstaller::System);
         assert!(fs::read_to_string(&file).unwrap().starts_with(LEGACY_DEFAULT));
         write_android_installer(directory.path(), AndroidInstaller::Session).unwrap();
         assert_eq!(android_installer(directory.path()), AndroidInstaller::Session);
+        let app = AndroidInstaller::App("org.example.installer".into());
+        write_android_installer(directory.path(), app.clone()).unwrap();
+        assert_eq!(android_installer(directory.path()), app);
+        write_android_installer(directory.path(), AndroidInstaller::AndroidDefault).unwrap();
+        assert_eq!(android_installer(directory.path()), AndroidInstaller::AndroidDefault);
     }
 
     #[test]

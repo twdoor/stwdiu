@@ -12,8 +12,8 @@ use contwr::{
     theme::{ActiveTheme, ControlSize, IconSize, Tone, corner_radius},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, MouseButton, ObjectFit, SharedString,
-    Window, div, img, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, MouseButton, SharedString, Window, div,
+    prelude::*, px,
 };
 
 use super::{Workspace, view::mobile_sheet};
@@ -38,22 +38,32 @@ impl Workspace {
                 .flex_1()
                 .child(self.mobile_header("Kanban".into(), "Not found", cx))
                 .child(mobile_sheet(
-                    div().p_5().text_color(colors.fg_muted).child("Kanban board not found."),
+                    div()
+                        .p_5()
+                        .text_color(colors.fg_muted)
+                        .child("Kanban board not found."),
                     cx,
                 ));
         };
 
-        let cards = vault.kanban_cards(board_path);
         let state = &self.native_kanban[0];
         let title = board_title(board_path, board);
 
         // When a card is open, present its full rich sheet cleanly on mobile.
         if let Some(drawer) = state.drawer.as_ref() {
-            let card_title = cards
-                .get(&drawer.card_id)
-                .map(|c| c.meta.title.clone())
+            let card_title = vault
+                .entries
+                .get(&Vault::kanban_card_path(board_path, &drawer.card_id))
+                .map(|e| e.title.clone())
                 .unwrap_or_else(|| "Card".into());
-            let header = self.mobile_header(card_title, title, cx);
+            let header = self.mobile_header(card_title, title, cx).child(
+                Button::new("mobile-card-done", "Done")
+                    .primary()
+                    .size(ControlSize::Lg)
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.close_kanban_drawer(0, window, cx)),
+                    ),
+            );
             let sheet = self.native_kanban_drawer(0, board_path, board, drawer, vault, cx);
             return column()
                 .debug_selector(|| "mobile-kanban-card-sheet".into())
@@ -63,11 +73,12 @@ impl Workspace {
                 .child(mobile_sheet(sheet, cx));
         }
 
+        let cards = vault.kanban_cards(board_path);
         let filter = state.filter(cx);
-        let visible_cards: BTreeMap<String, KanbanCard> = cards
+        let visible_cards: BTreeMap<&str, &KanbanCard> = cards
             .iter()
             .filter(|(_, card)| KanbanBoard::matches_filter(card, &filter))
-            .map(|(id, card)| (id.clone(), card.clone()))
+            .map(|(id, card)| (id.as_str(), card))
             .collect();
         let active_filters = state.active_filter_count();
         let count_label = if filter.is_empty() {
@@ -87,7 +98,6 @@ impl Workspace {
             .or_else(|| board.columns.first().map(|c| c.id.as_str()))
             .map(ToOwned::to_owned);
 
-        let bp_menu = board_path.to_owned();
         let lane_for_menu = active_lane_id.clone();
         let has_wiki_folders = !vault.wiki_folders.is_empty();
         let current_sort = state.sort;
@@ -114,92 +124,66 @@ impl Workspace {
                     ),
             )
             .child(
-                div()
-                    .debug_selector(|| "mobile-kanban-mode-toggle".into())
-                    .child(
-                        IconButton::new(
-                            "m-kb-mode",
-                            if is_list {
-                                IconName::Columns2
-                            } else {
-                                IconName::List
-                            },
-                        )
+                div().debug_selector(|| "mobile-kanban-menu".into()).child(
+                    IconButton::new("m-kb-menu", IconName::Ellipsis)
                         .size(ControlSize::Lg)
-                        .tooltip(if is_list { "Board view" } else { "List view" })
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.native_kanban[0].view_mode =
-                                match view.native_kanban[0].view_mode {
-                                    KanbanViewMode::Board => KanbanViewMode::List,
-                                    KanbanViewMode::List => KanbanViewMode::Board,
-                                };
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "mobile-kanban-menu".into())
-                    .child(
-                        IconButton::new("m-kb-menu", IconName::Ellipsis)
-                            .size(ControlSize::Lg)
-                            .tooltip("Board actions")
-                            .on_click(cx.listener(move |view, ev: &ClickEvent, window, cx| {
-                                let mut actions = Vec::new();
+                        .tooltip("Board actions")
+                        .on_click(cx.listener(move |view, ev: &ClickEvent, window, cx| {
+                            let mut actions = Vec::new();
+                            actions.push(Action::new(
+                                "Add column",
+                                IconName::Plus,
+                                move |v, w, cx| {
+                                    v.begin_native_quick_edit(
+                                        0,
+                                        QuickEditTarget::NewColumn,
+                                        "",
+                                        "Column title",
+                                        w,
+                                        cx,
+                                    );
+                                },
+                            ));
+                            if has_wiki_folders && let Some(col_id) = &lane_for_menu {
+                                let cid = col_id.clone();
                                 actions.push(Action::new(
-                                    "Add column",
-                                    IconName::Plus,
-                                    move |v, w, cx| {
-                                        v.begin_native_quick_edit(
-                                            0,
-                                            QuickEditTarget::NewColumn,
-                                            "",
-                                            "Column title",
-                                            w,
-                                            cx,
-                                        );
-                                    },
-                                ));
-                                if has_wiki_folders && let Some(col_id) = &lane_for_menu {
-                                    let cid = col_id.clone();
-                                    actions.push(Action::new(
-                                        "Import wiki category…",
-                                        IconName::Globe,
-                                        move |v, _, cx| {
-                                            v.native_kanban[0].category_import_column =
-                                                Some(cid.clone());
-                                            cx.notify();
-                                        },
-                                    ));
-                                }
-                                actions.push(Action::new(
-                                    "Labels & milestones",
-                                    IconName::Tag,
-                                    |v, _, cx| {
-                                        v.native_kanban[0].manage_taxonomy =
-                                            !v.native_kanban[0].manage_taxonomy;
+                                    "Import wiki category…",
+                                    IconName::Globe,
+                                    move |v, _, cx| {
+                                        v.native_kanban[0].view_mode = KanbanViewMode::Board;
+                                        v.native_kanban[0].category_import_column =
+                                            Some(cid.clone());
                                         cx.notify();
                                     },
                                 ));
-                                for sort in CardSort::ALL {
-                                    let label = if sort == current_sort {
-                                        format!("Sort: {} ✓", sort.label())
-                                    } else {
-                                        format!("Sort: {}", sort.label())
-                                    };
-                                    actions.push(Action::new(
-                                        label,
-                                        IconName::ArrowUpDown,
-                                        move |v, _, cx| {
-                                            v.native_kanban[0].sort = sort;
-                                            cx.notify();
-                                        },
-                                    ));
-                                }
-                                let _ = &bp_menu;
-                                view.open_actions_at(ev.position(), window, actions, cx);
-                            })),
-                    ),
+                            }
+                            actions.push(Action::new(
+                                "Labels & milestones",
+                                IconName::Tag,
+                                |v, _, cx| {
+                                    v.native_kanban[0].manage_taxonomy =
+                                        !v.native_kanban[0].manage_taxonomy;
+                                    cx.notify();
+                                },
+                            ));
+                            for sort in CardSort::ALL {
+                                let label = if sort == current_sort {
+                                    format!("Sort: {} ✓", sort.label())
+                                } else {
+                                    format!("Sort: {}", sort.label())
+                                };
+                                actions.push(Action::new(
+                                    label,
+                                    IconName::ArrowUpDown,
+                                    move |v, _, cx| {
+                                        v.native_kanban[0].sort = sort;
+                                        cx.notify();
+                                    },
+                                ));
+                            }
+                            view.open_actions_at(ev.position(), window, actions, cx);
+                        })),
+                ),
             );
 
         let search_row = state.filter_open.then(|| {
@@ -211,8 +195,8 @@ impl Workspace {
                         .pt_2()
                         .gap_1p5()
                         .items_center()
-                        .child(div().flex_1().min_w_0().child(Field::new(input).compact()))
-                        .when(active_filters > 0, |r| {
+                        .child(div().flex_1().min_w_0().child(Field::new(input).large()))
+                        .when(!filter.is_empty(), |r| {
                             r.child(
                                 Button::new("m-kb-clear-filters", "Clear")
                                     .size(ControlSize::Sm)
@@ -224,12 +208,22 @@ impl Workspace {
                             )
                         })
                 }))
-                .child(self.native_kanban_filter_bar(0, board, cx))
+                .child(
+                    div()
+                        .id("m-filter-scroll")
+                        .max_h(px(148.))
+                        .overflow_y_scroll()
+                        .child(self.native_kanban_filter_bar(0, board, cx)),
+                )
         });
 
-        let taxonomy_bar = state
-            .manage_taxonomy
-            .then(|| self.native_kanban_taxonomy(0, board_path, board, cx));
+        let taxonomy_bar = state.manage_taxonomy.then(|| {
+            div()
+                .id("m-taxonomy-scroll")
+                .max_h(px(182.))
+                .overflow_y_scroll()
+                .child(self.native_kanban_taxonomy(0, board_path, board, cx))
+        });
 
         let new_col_bar = state
             .quick_edit
@@ -241,7 +235,12 @@ impl Workspace {
                     .py_2()
                     .gap_2()
                     .items_center()
-                    .child(div().flex_1().min_w_0().child(Field::new(&edit.input).compact()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Field::new(&edit.input).compact()),
+                    )
                     .child(
                         Button::new("m-kb-col-save", "Add")
                             .size(ControlSize::Md)
@@ -284,8 +283,128 @@ impl Workspace {
                     .min_h_0()
                     .children(search_row)
                     .children(taxonomy_bar)
+                    .child(body)
+                    .child(divider(cx))
                     .children(new_col_bar)
-                    .child(body),
+                    .when_some(active_lane_id.as_ref(), |page, lane| {
+                        if state
+                            .quick_edit
+                            .as_ref()
+                            .is_some_and(|q| q.target == QuickEditTarget::NewColumn)
+                        {
+                            return page;
+                        }
+                        let title = board
+                            .columns
+                            .iter()
+                            .find(|c| c.id == *lane)
+                            .map(|c| c.title.as_str())
+                            .unwrap_or("");
+                        let lane = lane.clone();
+                        let adding = state
+                            .quick_edit
+                            .as_ref()
+                            .filter(|e| matches!(e.target, QuickEditTarget::NewCard(_)));
+                        let bar = row()
+                            .w_full()
+                            .flex_none()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py_2();
+                        if let Some(edit) = adding {
+                            page.child(
+                                bar.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Field::new(&edit.input).large()),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(|| "mobile-kanban-save-card".into())
+                                        .child(
+                                            Button::new("m-kb-add-save", "Add")
+                                                .primary()
+                                                .size(ControlSize::Lg)
+                                                .on_click(cx.listener(|v, _, w, cx| {
+                                                    v.submit_native_quick_edit(0, w, cx)
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    icon_button(
+                                        "m-kb-add-cancel",
+                                        "Cancel",
+                                        IconName::X,
+                                        cx,
+                                        |v, w, cx| v.cancel_native_quick_edit(0, w, cx),
+                                    )
+                                    .size(ControlSize::Lg),
+                                ),
+                            )
+                        } else {
+                            let placeholder = if is_list {
+                                format!("New card in {title}")
+                            } else {
+                                "Card title".to_owned()
+                            };
+                            page.child(
+                                bar.child(
+                                    div()
+                                        .debug_selector(|| "mobile-kanban-mode-toggle".into())
+                                        .child(
+                                            Button::new(
+                                                "m-kb-mode",
+                                                if is_list { "Board" } else { "List" },
+                                            )
+                                            .icon(if is_list {
+                                                IconName::Columns2
+                                            } else {
+                                                IconName::List
+                                            })
+                                            .size(ControlSize::Lg)
+                                            .variant(ButtonVariant::Subtle)
+                                            .on_click(
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.native_kanban[0].view_mode = if is_list {
+                                                        KanbanViewMode::Board
+                                                    } else {
+                                                        KanbanViewMode::List
+                                                    };
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .debug_selector(|| "mobile-kanban-add-card".into())
+                                        .child(
+                                            Button::new("m-kb-add-card", "Add card")
+                                                .icon(IconName::Plus)
+                                                .size(ControlSize::Lg)
+                                                .full_width()
+                                                .primary()
+                                                .on_click(cx.listener(move |v, _, w, cx| {
+                                                    v.native_kanban[0].filter_open = false;
+                                                    v.native_kanban[0].manage_taxonomy = false;
+                                                    v.begin_native_quick_edit(
+                                                        0,
+                                                        QuickEditTarget::NewCard(lane.clone()),
+                                                        "",
+                                                        placeholder.clone(),
+                                                        w,
+                                                        cx,
+                                                    );
+                                                })),
+                                        ),
+                                ),
+                            )
+                        }
+                    }),
                 cx,
             ))
     }
@@ -294,7 +413,7 @@ impl Workspace {
         &self,
         board_path: &Path,
         board: &KanbanBoard,
-        visible_cards: &BTreeMap<String, KanbanCard>,
+        visible_cards: &BTreeMap<&str, &KanbanCard>,
         active_lane_id: Option<&str>,
         vault: &Vault,
         cx: &Context<Self>,
@@ -331,14 +450,20 @@ impl Workspace {
                     .debug_selector(move || format!("mobile-kanban-lane/{sel_id}"))
                     .child(
                         Button::new(format!("m-lane-{}", col.id), label)
-                            .size(ControlSize::Md)
+                            .size(ControlSize::Lg)
                             .variant(if is_active {
                                 ButtonVariant::Primary
                             } else {
                                 ButtonVariant::Subtle
                             })
                             .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(edit) = &mut view.native_kanban[0].quick_edit
+                                    && matches!(edit.target, QuickEditTarget::NewCard(_))
+                                {
+                                    edit.target = QuickEditTarget::NewCard(lane_id.clone());
+                                }
                                 view.native_kanban[0].mobile_lane = Some(lane_id.clone());
+                                view.native_kanban[0].scroll.scroll_to_top_of_item(0);
                                 cx.notify();
                             })),
                     )
@@ -365,22 +490,18 @@ impl Workspace {
             .and_then(|id| board.columns.iter().find(|c| c.id == id))
             .or_else(|| board.columns.first())
         else {
-            return column()
-                .flex_1()
-                .min_h_0()
-                .child(lane_tabs)
-                .child(
-                    div()
-                        .p_5()
-                        .text_color(colors.fg_muted)
-                        .child("No columns yet. Tap + to add one."),
-                );
+            return column().flex_1().min_h_0().child(lane_tabs).child(
+                div()
+                    .p_5()
+                    .text_color(colors.fg_muted)
+                    .child("No columns yet. Tap + to add one."),
+            );
         };
 
         let mut col_cards: Vec<&KanbanCard> = col
             .cards
             .iter()
-            .filter_map(|id| visible_cards.get(id))
+            .filter_map(|id| visible_cards.get(id.as_str()).copied())
             .collect();
         sort_cards(&mut col_cards, state.sort);
 
@@ -415,7 +536,7 @@ impl Workspace {
                             .to_owned();
                         let bp = board_path.to_owned();
                         let cid = col.id.clone();
-                        Button::new(format!("m-imp-{name}"), name)
+                        Button::new(format!("m-imp-{}", folder.display()), name)
                             .icon(IconName::Globe)
                             .size(ControlSize::Md)
                             .variant(ButtonVariant::Ghost)
@@ -424,7 +545,7 @@ impl Workspace {
                                 let cid = cid.clone();
                                 let folder = folder.clone();
                                 view.native_kanban[0].category_import_column = None;
-                                view.mutate_vault(
+                                view.mutate_board(
                                     window,
                                     cx,
                                     move |vault| {
@@ -440,72 +561,17 @@ impl Workspace {
                     }))
             });
 
-        let adding_card = state
-            .quick_edit
-            .as_ref()
-            .filter(|e| e.target == QuickEditTarget::NewCard(col.id.clone()));
-        let add_col_id = col.id.clone();
-        let footer: AnyElement = if let Some(edit) = adding_card {
-            column()
-                .gap_2()
-                .p_3()
-                .rounded(corner_radius(cx))
-                .bg(colors.surface)
-                .shadow(paper_shadows(cx))
-                .child(Field::new(&edit.input).large())
-                .child(
-                    row()
-                        .gap_2()
-                        .child(
-                            Button::new("m-kb-add-save", "Add card")
-                                .size(ControlSize::Lg)
-                                .variant(ButtonVariant::Primary)
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.submit_native_quick_edit(0, window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("m-kb-add-cancel", "Cancel")
-                                .size(ControlSize::Lg)
-                                .variant(ButtonVariant::Ghost)
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.cancel_native_quick_edit(0, window, cx);
-                                })),
-                        ),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .debug_selector(|| "mobile-kanban-add-card".into())
-                .child(
-                    Button::new("m-kb-add-card", "Add a card")
-                        .icon(IconName::Plus)
-                        .size(ControlSize::Lg)
-                        .variant(ButtonVariant::Subtle)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.begin_native_quick_edit(
-                                0,
-                                QuickEditTarget::NewCard(add_col_id.clone()),
-                                "",
-                                "Card title…",
-                                window,
-                                cx,
-                            );
-                        })),
-                )
-                .into_any_element()
-        };
-
         let card_count = col_cards.len();
+        let manual = state.sort == CardSort::Manual && state.filter(cx).is_empty();
         let cards_list = column()
-            .id("mobile-kanban-cards")
+            .id(format!("mobile-kanban-cards-{}", col.id))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&state.scroll)
             .px_3()
-            .pb_4()
+            .py_3()
             .gap_2p5()
-            .children(import_picker)
             .when(col_cards.is_empty(), |c| {
                 c.child(
                     div()
@@ -513,19 +579,40 @@ impl Workspace {
                         .rounded(corner_radius(cx))
                         .bg(colors.surface)
                         .text_color(colors.fg_muted)
-                        .child("No cards in this column yet."),
+                        .child(if state.filter(cx).is_empty() {
+                            "No cards yet. Tap Add card below."
+                        } else {
+                            "No matches here. Try another column or clear filters."
+                        }),
                 )
             })
             .children(col_cards.into_iter().enumerate().map(|(idx, card)| {
-                self.mobile_kanban_card(board_path, board, &col.id, idx, card_count, card, vault, cx)
-            }))
-            .child(footer);
+                self.mobile_kanban_card(
+                    board_path,
+                    board,
+                    &col.id,
+                    if manual { idx } else { 0 },
+                    if manual { card_count } else { 0 },
+                    card,
+                    vault,
+                    cx,
+                )
+            }));
 
         column()
             .flex_1()
             .min_h_0()
             .child(lane_tabs)
             .child(divider(cx))
+            .when_some(import_picker, |body, picker| {
+                body.child(
+                    div()
+                        .id("mobile-import-categories")
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .child(picker),
+                )
+            })
             .child(cards_list)
     }
 
@@ -543,9 +630,12 @@ impl Workspace {
     ) -> AnyElement {
         let colors = &cx.theme().colors;
         let card_path = Vault::kanban_card_path(board_path, &card.meta.id);
-        let cover = vault.card_cover(&card_path);
+        let cover = card
+            .cover_path(&card_path)
+            .and_then(|path| self.board_image_path(vault, &path));
         let checklist = card.checklist_items();
-        let (done, total) = card.checklist_progress();
+        let total = checklist.len();
+        let done = checklist.iter().filter(|item| item.checked).count();
         let card_uid = card.meta.id.clone();
         let card_sel = card.meta.id.clone();
         let open_bp = board_path.to_owned();
@@ -573,20 +663,15 @@ impl Workspace {
                 .find(|m| m.id == mid)
                 .map(|m| m.name.clone())
         });
-        let move_targets: Vec<(String, String)> = board
-            .columns
-            .iter()
-            .filter(|c| c.id != column_id)
-            .map(|c| (c.id.clone(), c.title.clone()))
-            .collect();
         let act_bp = board_path.to_owned();
         let act_id = card.meta.id.clone();
         let act_col = column_id.to_owned();
-        let act_path = card_path.clone();
+        let can_move = board.columns.len() > 1 || col_len > 1;
 
         column()
             .id(SharedString::from(format!("m-card-{}", card.meta.id)))
             .debug_selector(move || format!("mobile-kanban-card/{card_sel}"))
+            .flex_none()
             .rounded(corner_radius(cx))
             .bg(colors.surface)
             .shadow(paper_shadows(cx))
@@ -596,10 +681,7 @@ impl Workspace {
             }))
             .when_some(cover, |c, image| {
                 c.child(
-                    img(image)
-                        .w_full()
-                        .h(px(120.))
-                        .object_fit(ObjectFit::Cover),
+                    div().w_full().h(px(120.)).child(crate::workspace::markdown_images::BoardPicture(image)),
                 )
             })
             .child(
@@ -637,148 +719,49 @@ impl Workspace {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(card.meta.title.clone()),
                             )
-                            .child(
+                            .when(can_move, |header| header.child(
                                 div()
                                     .debug_selector({
                                         let id = card.meta.id.clone();
                                         move || format!("mobile-kanban-card-actions/{id}")
                                     })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .child(
-                                        IconButton::new(
-                                            format!("m-card-act-{}", card.meta.id),
-                                            IconName::Ellipsis,
-                                        )
-                                        .size(ControlSize::Md)
-                                        .tooltip("Card actions")
-                                        .on_click(cx.listener(
-                                            move |view, ev: &ClickEvent, window, cx| {
-                                                cx.stop_propagation();
-                                                let mut actions = Vec::new();
-                                                for (dest_id, dest_title) in &move_targets {
-                                                    let bp = act_bp.clone();
-                                                    let cid = act_id.clone();
-                                                    let did = dest_id.clone();
-                                                    actions.push(Action::new(
-                                                        format!("Move to {dest_title}"),
-                                                        IconName::ArrowRight,
-                                                        move |v, w, cx| {
-                                                            let bp = bp.clone();
-                                                            let cid = cid.clone();
-                                                            let did = did.clone();
-                                                            v.mutate_vault(
-                                                                w,
-                                                                cx,
-                                                                move |vault| {
-                                                                    vault.move_kanban_card(
-                                                                        &bp, &cid, &did, None,
-                                                                    )
-                                                                },
-                                                                |_, (), _, cx| cx.notify(),
-                                                            );
-                                                        },
-                                                    ));
-                                                }
-                                                if index > 0 {
-                                                    let bp = act_bp.clone();
-                                                    let cid = act_id.clone();
-                                                    let col = act_col.clone();
-                                                    actions.push(Action::new(
-                                                        "Move up",
-                                                        IconName::ArrowUp,
-                                                        move |v, w, cx| {
-                                                            let bp = bp.clone();
-                                                            let cid = cid.clone();
-                                                            let col = col.clone();
-                                                            v.mutate_vault(
-                                                                w,
-                                                                cx,
-                                                                move |vault| {
-                                                                    vault.move_kanban_card(
-                                                                        &bp,
-                                                                        &cid,
-                                                                        &col,
-                                                                        Some(index - 1),
-                                                                    )
-                                                                },
-                                                                |_, (), _, cx| cx.notify(),
-                                                            );
-                                                        },
-                                                    ));
-                                                }
-                                                if index + 1 < col_len {
-                                                    let bp = act_bp.clone();
-                                                    let cid = act_id.clone();
-                                                    let col = act_col.clone();
-                                                    actions.push(Action::new(
-                                                        "Move down",
-                                                        IconName::ArrowDown,
-                                                        move |v, w, cx| {
-                                                            let bp = bp.clone();
-                                                            let cid = cid.clone();
-                                                            let col = col.clone();
-                                                            v.mutate_vault(
-                                                                w,
-                                                                cx,
-                                                                move |vault| {
-                                                                    vault.move_kanban_card(
-                                                                        &bp,
-                                                                        &cid,
-                                                                        &col,
-                                                                        Some(index + 1),
-                                                                    )
-                                                                },
-                                                                |_, (), _, cx| cx.notify(),
-                                                            );
-                                                        },
-                                                    ));
-                                                }
-                                                let p_open = act_path.clone();
-                                                actions.push(Action::new(
-                                                    "Open Markdown file",
-                                                    IconName::ExternalLink,
-                                                    move |v, w, cx| {
-                                                        v.open_link(0, p_open.clone(), false, w, cx);
-                                                    },
-                                                ));
-                                                let bp_d = act_bp.clone();
-                                                let cid_d = act_id.clone();
-                                                actions.push(
-                                                    Action::new(
-                                                        "Delete card",
-                                                        IconName::Trash,
-                                                        move |v, w, cx| {
-                                                            let bp_d = bp_d.clone();
-                                                            let cid_d = cid_d.clone();
-                                                            v.mutate_vault(
-                                                                w,
-                                                                cx,
-                                                                move |vault| {
-                                                                    vault.delete_kanban_card(
-                                                                        &bp_d, &cid_d,
-                                                                    )
-                                                                },
-                                                                |v, (), _, cx| {
-                                                                    v.set_notice("Card removed", cx);
-                                                                },
-                                                            );
-                                                        },
-                                                    )
-                                                    .danger(),
-                                                );
-                                                view.open_actions_at(
-                                                    ev.position(),
-                                                    window,
-                                                    actions,
-                                                    cx,
-                                                );
-                                            },
-                                        )),
+                                        Button::new(format!("m-card-act-{}", card.meta.id), "Move")
+                                        .icon(IconName::ArrowRight)
+                                        .size(ControlSize::Lg)
+                                        .variant(ButtonVariant::Subtle)
+                                        .on_click(cx.listener(move |view, ev: &ClickEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            let Some((board, _)) = view.vault.as_ref().and_then(|v| v.kanbans.get(&act_bp)) else { return };
+                                            let movement = |label: String, icon, dest: String, position| {
+                                                let path = act_bp.clone();
+                                                let id = act_id.clone();
+                                                Action::new(label, icon, move |v, w, cx| {
+                                                    v.mutate_board(w, cx,
+                                                        |vault| vault.move_kanban_card(&path, &id, &dest, position),
+                                                        |_, (), _, cx| cx.notify());
+                                                })
+                                            };
+                                            let mut actions = board.columns.iter()
+                                                .filter(|col| col.id != act_col)
+                                                .map(|col| movement(format!("Move to {}", col.title), IconName::ArrowRight, col.id.clone(), None))
+                                                .collect::<Vec<_>>();
+                                            if index > 0 {
+                                                actions.push(movement("Move up".into(), IconName::ArrowUp, act_col.clone(), Some(index - 1)));
+                                            }
+                                            if index + 1 < col_len {
+                                                actions.push(movement("Move down".into(), IconName::ArrowDown, act_col.clone(), Some(index + 1)));
+                                            }
+                                            view.open_actions_at(ev.position(), window, actions, cx);
+                                        })),
                                     ),
-                            ),
+                            )),
                     )
+                    .when(checklist.is_empty() && !card.body.trim().is_empty(), |body| {
+                        body.child(div().text_size(px(13.)).text_color(colors.fg_muted).truncate()
+                            .child(card.body.trim().lines().next().unwrap_or("").to_owned()))
+                    })
                     .when(!checklist.is_empty(), |body| {
                         let collapsed = self.native_kanban[0]
                             .collapsed_checklists
@@ -802,7 +785,7 @@ impl Workspace {
                                             format!("mobile-kanban-chk-toggle/{toggle_sel}")
                                         })
                                         .gap_1p5()
-                                        .py_0p5()
+                                        .min_h(px(36.))
                                         .items_center()
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
@@ -839,7 +822,8 @@ impl Workspace {
                                         let ws = cx.weak_entity();
                                         let label = item.display_text();
                                         div()
-                                            .py_0p5()
+                                            .min_h(px(36.))
+                                            .flex().items_center()
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                 cx.stop_propagation();
                                             })
@@ -855,7 +839,7 @@ impl Workspace {
                                                     let bp = bp.clone();
                                                     let cp = cp.clone();
                                                     let _ = ws.update(cx, |view, cx| {
-                                                        view.mutate_vault(
+                                                        view.mutate_board(
                                                             window,
                                                             cx,
                                                             move |vault| {
@@ -924,11 +908,11 @@ impl Workspace {
         &self,
         board_path: &Path,
         board: &KanbanBoard,
-        visible_cards: &BTreeMap<String, KanbanCard>,
+        visible_cards: &BTreeMap<&str, &KanbanCard>,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let colors = &cx.theme().colors;
-        let mut all: Vec<&KanbanCard> = visible_cards.values().collect();
+        let mut all: Vec<&KanbanCard> = visible_cards.values().copied().collect();
         sort_cards(&mut all, self.native_kanban[0].sort);
         column()
             .id("mobile-kanban-list")
@@ -996,6 +980,31 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if matches!(
+            self.phone().library.current,
+            super::Location::Moodboard { .. }
+        ) {
+            if self.moodboard_panes[0].adding {
+                self.moodboard_panes[0].adding = false;
+            } else if self.moodboard_panes[0].inline_edit.is_some() {
+                if !self.flush_moodboard_edit(0, cx) {
+                    return true;
+                }
+                window.focus(&self.focus, cx);
+            } else if self.moodboard_panes[0].tool
+                != crate::workspace::moodboard_view::MoodboardTool::Pointer
+            {
+                self.moodboard_panes[0].tool =
+                    crate::workspace::moodboard_view::MoodboardTool::Pointer;
+            } else if self.moodboard_panes[0].selected.take().is_none() {
+                return false;
+            }
+            cx.notify();
+            return true;
+        }
+        if !matches!(self.phone().library.current, super::Location::Kanban { .. }) {
+            return false;
+        }
         if self.native_kanban[0].quick_edit.is_some() {
             self.cancel_native_quick_edit(0, window, cx);
             return true;
@@ -1016,17 +1025,6 @@ impl Workspace {
         }
         if self.native_kanban[0].filter_open {
             self.native_kanban[0].filter_open = false;
-            cx.notify();
-            return true;
-        }
-        if self.moodboard_panes[0].inline_edit.is_some() {
-            let _ = self.flush_moodboard_edit(0, cx);
-            window.focus(&self.focus, cx);
-            cx.notify();
-            return true;
-        }
-        if self.moodboard_panes[0].selected.is_some() {
-            self.moodboard_panes[0].selected = None;
             cx.notify();
             return true;
         }

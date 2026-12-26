@@ -166,6 +166,13 @@ impl VaultProvider for FakeProvider {
         Ok(format!("{}  Stwdiu-Android-arm64-v8a.apk", "a".repeat(64)).into_bytes())
     }
 
+    fn apk_installers(&self) -> Result<Vec<crate::mobile_storage::InstallerApp>> {
+        Ok(vec![crate::mobile_storage::InstallerApp {
+            package: "org.example.installer".into(),
+            label: "Example Installer".into(),
+        }])
+    }
+
     fn request_install_permission(&self) -> Result<bool> {
         self.permission_requested.store(true, Ordering::Relaxed);
         Ok(self.allow_install.load(Ordering::Relaxed))
@@ -3679,7 +3686,7 @@ fn mobile_parity_vault_search_find_replace_export_spellcheck_and_soft_keyboard_t
 
 #[cfg(target_os = "linux")]
 #[gpui::test]
-fn mobile_update_requires_permission_and_matching_checksum(cx: &mut TestAppContext) {
+fn mobile_builtin_update_requires_permission_and_matching_checksum(cx: &mut TestAppContext) {
     let files = tempfile::tempdir().unwrap();
     cx.update(contwr::init_for_tests);
     let provider = Arc::new(FakeProvider::default());
@@ -3691,8 +3698,11 @@ fn mobile_update_requires_permission_and_matching_checksum(cx: &mut TestAppConte
     cx.run_until_parked();
     tap(&mut app, "review-update");
     cx.run_until_parked();
+    tap(&mut app, "android-installer-picker");
+    tap(&mut app, "context-menu/action/Built-in");
     tap(&mut app, "install-update");
     cx.run_until_parked();
+    assert!(provider.permission_requested.load(Ordering::Relaxed));
     assert!(!provider.prompted.load(Ordering::Relaxed));
     provider.allow_install.store(true, Ordering::Relaxed);
     tap(&mut app, "continue-update");
@@ -4916,46 +4926,310 @@ fn mobile_kanban_moodboard_modules_pinch_and_back_navigation(cx: &mut TestAppCon
 
 #[gpui::test]
 #[cfg(target_os = "linux")]
-fn mobile_update_settings_selects_system_apk_installer_without_install_permission(
-    cx: &mut TestAppContext,
-) {
+fn mobile_update_uses_android_default_and_installer_dropdown(cx: &mut TestAppContext) {
+    use crate::config::{AndroidInstaller, android_installer};
+
     cx.update(contwr::init_for_tests);
     let files = tempfile::tempdir().unwrap();
+    let config = files.path().join("config");
     let provider = Arc::new(FakeProvider::default());
     provider.update_available.store(true, Ordering::Relaxed);
     provider.valid_download.store(true, Ordering::Relaxed);
     provider.expect_system_install.store(true, Ordering::Relaxed);
-    // Note: allow_install is intentionally false — System/Shizuku chooser does not require
-    // Stwdiu's own REQUEST_INSTALL_PACKAGES permission.
-    let handle = cx.open_window(size(px(390.), px(844.)), |window, cx| {
+    let handle = cx.open_window(size(px(360.), px(640.)), |window, cx| {
         Workspace::mobile(files.path().to_owned(), provider.clone(), window, cx)
     });
     let mut app = VisualTestContext::from_window(handle.into(), cx);
     app.run_until_parked();
+    tap(&mut app, "review-update");
+    app.run_until_parked();
 
+    assert!(app.debug_bounds("android-installer-picker").is_some());
+    assert!(app.debug_bounds("android-installer-session").is_none());
+    assert!(app.debug_bounds("android-installer-system").is_none());
+    for (selector, expected) in [
+        (None, AndroidInstaller::AndroidDefault),
+        (Some("context-menu/action/Ask every time"), AndroidInstaller::System),
+        (
+            Some("context-menu/action/Example Installer"),
+            AndroidInstaller::App("org.example.installer".into()),
+        ),
+        (Some("context-menu/action/Android default"), AndroidInstaller::AndroidDefault),
+    ] {
+        if let Some(selector) = selector {
+            tap(&mut app, "android-installer-picker");
+            tap(&mut app, selector);
+            app.run_until_parked();
+        }
+        assert_eq!(android_installer(&config), expected);
+        tap(&mut app, "install-update");
+        app.run_until_parked();
+        assert!(!provider.permission_requested.load(Ordering::Relaxed));
+        assert_eq!(provider.install_mode.lock().unwrap().take(), Some(expected));
+    }
+}
+
+#[gpui::test]
+fn linked_card_sheet_writes_through_provider_without_loading(cx: &mut TestAppContext) {
+    cx.update(contwr::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story(files.path(), BOOK);
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(dir.path()).unwrap();
+    let board = vault.create_kanban(Path::new("Kanban"), "Alpha").unwrap();
+    let path = vault
+        .create_kanban_card(
+            &board,
+            "backlog",
+            crate::kanban::KanbanCard::parse("", "ship").unwrap(),
+        )
+        .unwrap();
+    provider.docs.lock().unwrap().extend([
+        (board.clone(), vault.kanbans[&board].1.clone()),
+        (path.clone(), vault.entries[&path].text.clone()),
+    ]);
+    let handle = open_story(cx, files.path(), &provider);
     handle
         .update(cx, |view, window, cx| {
-            view.open_settings_tab(crate::workspace::settings::Tab::Updates, window, cx);
+            assert!(view.linked_mobile());
+            assert!(view.vault.as_ref().unwrap().kanbans.contains_key(&board));
+            view.navigate(0, Page::Kanban(board.clone()), window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, window, cx| {
+            view.open_kanban_card_drawer(0, board.clone(), "ship".into(), window, cx);
+            let d = view.native_kanban[0].drawer.as_mut().unwrap();
+            d.body_input.update(cx, |i, cx| {
+                i.set_text("important draft\n- [ ] Approve", window, cx)
+            });
+            d.dirty = true;
+            assert!(view.flush_kanban_drawer(0, cx));
+            let source = view.vault.as_ref().unwrap().entries[&path]
+                .text
+                .replace("[ ] Approve", "[x] Approve");
+            view.save_rendered_markdown(&path, source, window, cx)
+                .unwrap();
+            let d = view.native_kanban[0].drawer.as_ref().unwrap();
+            assert!(d.body_input.read(cx).text().contains("[x] Approve"));
+            assert!(view.board_save_pending());
+            assert!(!view.phone().loading);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let saved = provider.read("", &path).unwrap();
+    assert!(saved.contains("important draft"));
+    assert!(saved.contains("[x] Approve"));
+}
+
+#[gpui::test]
+fn linked_boards_accept_rapid_edits_retry_and_defer_navigation(cx: &mut TestAppContext) {
+    cx.update(contwr::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    let board = PathBuf::from("Boards/Art/board.toml");
+    let model = crate::moodboard::Moodboard::new("Art");
+    let raw = model.to_toml().unwrap();
+    provider
+        .docs
+        .lock()
+        .unwrap()
+        .insert(board.clone(), raw.clone());
+    let handle = open_story(cx, files.path(), &provider);
+    *provider.fail_write.lock().unwrap() = Some(board.clone());
+    handle
+        .update(cx, |view, window, cx| {
+            view.navigate(0, Page::Moodboard(board.clone()), window, cx);
+            for i in 1..=4 {
+                let mut next = view.vault.as_ref().unwrap().moodboards[&board].0.clone();
+                next.title = format!("Revision {i}");
+                view.apply_board_edit(cx, |v| v.save_moodboard(&board, next))
+                    .unwrap();
+                assert!(!view.phone().loading);
+            }
+            view.mobile_back(window, cx);
+            assert!(matches!(
+                view.phone().library.current,
+                Location::Moodboard { .. }
+            ));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(provider.read("", &board).unwrap(), raw);
+    *provider.fail_write.lock().unwrap() = None;
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.phone().boards.error.is_some());
+            assert_eq!(
+                view.vault.as_ref().unwrap().moodboards[&board].0.title,
+                "Revision 4"
+            );
+            view.write_next_board_patch(cx);
+            view.mobile_back(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(provider.read("", &board).unwrap().contains("Revision 4"));
+    handle
+        .update(cx, |view, _, _| {
+            assert!(!view.board_save_pending());
+            assert!(matches!(
+                view.phone().library.current,
+                Location::Home { .. }
+            ));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn mobile_board_controls_create_edit_move_draw_and_connect_by_touch(cx: &mut TestAppContext) {
+    use crate::moodboard::{BoardItem, BoardItemKind, Moodboard};
+    use gpui::point;
+    cx.update(contwr::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    let board = PathBuf::from("Boards/Art/board.toml");
+    let kanban = PathBuf::from("Kanban/Work/kanban.toml");
+    let mut model = Moodboard::new("Art");
+    model.add_item(BoardItem {
+        kind: BoardItemKind::Note,
+        x: 20.,
+        y: 18.,
+        w: 150.,
+        h: 98.,
+        title: Some("Reference".into()),
+        ..Default::default()
+    });
+    provider.docs.lock().unwrap().extend([
+        (board.clone(), model.to_toml().unwrap()),
+        (
+            kanban.clone(),
+            crate::kanban::KanbanBoard::new("Work").to_toml().unwrap(),
+        ),
+    ]);
+    let handle = open_story(cx, files.path(), &provider);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    let touch = |app: &mut VisualTestContext, cx: &mut TestAppContext, selector: &'static str| {
+        let bounds = app
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        assert!(
+            bounds.left() >= px(0.) && bounds.right() <= px(360.),
+            "{selector} {bounds:?}"
+        );
+        touch_at(cx, handle, bounds.center(), false);
+        app.run_until_parked();
+    };
+    handle
+        .update(cx, |v, w, cx| {
+            v.navigate(0, Page::Kanban(kanban.clone()), w, cx)
         })
         .unwrap();
     app.run_until_parked();
-
-    assert!(app.debug_bounds("android-installer-session").is_some());
-    assert!(app.debug_bounds("android-installer-system").is_some());
-
-    tap(&mut app, "android-installer-system");
+    touch(&mut app, cx, "mobile-kanban-add-card");
+    cx.simulate_input(handle.into(), "Paint");
     app.run_until_parked();
-    assert_eq!(
-        crate::config::android_installer(&files.path().join("config")),
-        crate::config::AndroidInstaller::System
+    touch(&mut app, cx, "mobile-kanban-save-card");
+    assert!(app.debug_bounds("mobile-kanban-card/paint").is_some());
+    touch(&mut app, cx, "mobile-kanban-card-actions/paint");
+    assert!(app.debug_bounds("context-menu/action/Delete card").is_none());
+    touch(&mut app, cx, "context-menu/action/Move to In Progress");
+    assert!(app.debug_bounds("mobile-kanban-card/paint").is_none());
+    touch(&mut app, cx, "mobile-kanban-lane/in-progress");
+    assert!(app.debug_bounds("mobile-kanban-card/paint").is_some());
+    assert!(
+        provider
+            .read("", Path::new("Kanban/Work/cards/paint.md"))
+            .unwrap()
+            .contains("Paint")
     );
-
-    tap(&mut app, "install-update");
+    handle
+        .update(cx, |v, w, cx| {
+            v.navigate(0, Page::Moodboard(board.clone()), w, cx)
+        })
+        .unwrap();
     app.run_until_parked();
-    assert!(!provider.permission_requested.load(Ordering::Relaxed));
-    assert!(provider.prompted.load(Ordering::Relaxed));
-    assert_eq!(
-        *provider.install_mode.lock().unwrap(),
-        Some(crate::config::AndroidInstaller::System)
+    touch(&mut app, cx, "mobile-moodboard-capture");
+    touch(&mut app, cx, "mobile-add-Note");
+    assert!(app.debug_bounds("mobile-moodboard-editor").is_some());
+    cx.simulate_input(handle.into(), "New sketch");
+    app.run_until_parked();
+    touch(&mut app, cx, "mobile-moodboard-save");
+    let read = || Moodboard::parse(&provider.read("", &board).unwrap()).unwrap();
+    let saved = read();
+    let note = saved.items.last().unwrap();
+    assert_eq!(note.text.as_deref(), Some("New sketch"));
+    let origin = app.debug_bounds("moodboard-canvas").unwrap().origin;
+    let center = origin + point(px(note.x + note.w / 2.), px(note.y + note.h / 2.));
+    assert!((center.x - px(180.)).abs() < px(15.));
+    let moved = center + point(px(25.), px(65.));
+    drag_touch(cx, handle, center, moved, false);
+    assert!((read().items.last().unwrap().x - note.x - 25.).abs() < 1.);
+    let grip = moved + point(px(note.w / 2. - 10.), px(note.h / 2. - 10.));
+    drag_touch(cx, handle, grip, grip + point(px(18.), px(20.)), false);
+    let resized = read();
+    let resized = resized.items.last().unwrap();
+    assert!((resized.w - note.w - 18.).abs() < 1.);
+    assert!((resized.h - note.h - 20.).abs() < 1.);
+    touch(&mut app, cx, "mobile-mb-tool-draw");
+    drag_touch(
+        cx,
+        handle,
+        origin + point(px(20.), px(150.)),
+        origin + point(px(120.), px(174.)),
+        false,
     );
+    assert_eq!(read().strokes.len(), 1);
+    touch(&mut app, cx, "mobile-mb-tool-connect");
+    drag_touch(cx, handle, origin + point(px(100.), px(70.)), moved, false);
+    let saved = read();
+    assert_eq!(saved.links.len(), 1);
+    assert!(matches!(
+        saved.links[0].to,
+        crate::moodboard::ConnectorEndpoint::Attached { .. }
+    ));
+}
+
+#[gpui::test]
+fn failed_board_write_can_be_recovered_in_a_private_vault(cx: &mut TestAppContext) {
+    cx.update(contwr::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    let board = PathBuf::from("Boards/Art/board.toml");
+    let mut model = crate::moodboard::Moodboard::new("Art");
+    let original = model.to_toml().unwrap();
+    provider
+        .docs
+        .lock()
+        .unwrap()
+        .insert(board.clone(), original.clone());
+    let handle = open_story(cx, files.path(), &provider);
+    *provider.fail_write.lock().unwrap() = Some(board.clone());
+    handle
+        .update(cx, |view, window, cx| {
+            view.navigate(0, Page::Moodboard(board.clone()), window, cx);
+            model.title = "Local revision".into();
+            view.apply_board_edit(cx, |v| v.save_moodboard(&board, model))
+                .unwrap();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.phone().boards.error.is_some());
+            view.recover_boards(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, _, _| {
+            let id = view.phone().library.current.id().unwrap();
+            assert!(view.is_local_vault(id));
+            let vault = Vault::open(&view.mobile_vault_root(id).unwrap()).unwrap();
+            assert_eq!(vault.moodboards[&board].0.title, "Local revision");
+            assert!(!view.board_save_pending());
+        })
+        .unwrap();
+    assert_eq!(provider.read("", &board).unwrap(), original);
 }

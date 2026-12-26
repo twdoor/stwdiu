@@ -61,6 +61,10 @@ impl Workspace {
         self.settings_picker = None;
         self.shortcuts = Default::default();
         self.form_error = None;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if tab == Tab::Updates && self.mobile.is_some() {
+            self.refresh_apk_installers(cx);
+        }
         if tab == Tab::Plugins {
             self.plugin_browser = Default::default();
             self.ensure_plugin_catalog_loaded(cx);

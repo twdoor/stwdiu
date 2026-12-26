@@ -6680,7 +6680,7 @@ dependencies = [
 
 [[package]]
 name = "stwdiu"
-version = "0.10.0-pre.1"
+version = "0.10.0-pre.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6715,7 +6715,7 @@ dependencies = [
 
 [[package]]
 name = "stwdiu-android"
-version = "0.10.0-pre.1"
+version = "0.10.0-pre.2"
 dependencies = [
  "android-activity",
  "anyhow",

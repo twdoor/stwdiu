@@ -291,7 +291,9 @@ impl Workspace {
     }
 
     pub(super) fn leave_mobile_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panes[0].document().is_some() {
+        if self.panes[0].document().is_some()
+            || matches!(self.panes[0].page, Page::Moodboard(_) | Page::Kanban(_))
+        {
             self.set_page(0, Page::Home, window, cx);
         }
         self.find_bar = None;

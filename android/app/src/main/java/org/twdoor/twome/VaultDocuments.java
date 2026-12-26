@@ -26,9 +26,14 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /** Storage Access Framework operations. Document IDs are opaque, even on local storage. */
 final class VaultDocuments {
+    // Match the native vault scanner without transferring unrelated entries over JNI.
+    private static final Pattern VAULT_FILE = Pattern.compile(
+            ".+\\.(md|png|jpg|jpeg|webp|gif|svg|bmp|ico|avif|tif|tiff|wav|mp3|ogg|flac|m4a|aac|opus|mp4|webm|mov|mkv)",
+            Pattern.CASE_INSENSITIVE);
     private static final int ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION
             | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     private static final int MAX_TEXT_BYTES = 64 * 1024 * 1024;
@@ -99,6 +104,7 @@ final class VaultDocuments {
         boolean twomeMeta = path.equals(".twome/spellcheck.toml")
                 || path.equals(".twome/dictionary.txt")
                 || path.equals(".twome/plugins.toml")
+                || path.equals(".twome/modules.toml")
                 || path.matches("\\.twome/plugin-data/[a-zA-Z0-9][a-zA-Z0-9._-]*\\.json");
         boolean cover = (op.equals("readImage") || op.equals("createImage"))
                 && path.matches("\\.twome/cover-[a-zA-Z0-9]+\\.[a-zA-Z0-9]+");
@@ -444,7 +450,8 @@ final class VaultDocuments {
                         : path.equals(".twome/plugin-data")
                         ? !folder && name.matches("[a-zA-Z0-9][a-zA-Z0-9._-]*\\.json") && !name.contains("..")
                         : folder || name.equals(".twome-category.toml")
-                        || name.toLowerCase(Locale.ROOT).endsWith(".md")) {
+                        || name.equals("board.toml") || name.equals("kanban.toml")
+                        || VAULT_FILE.matcher(name).matches()) {
                     JSONObject item = new JSONObject().put("name", name).put("folder", folder);
                     if (!folder && modified >= 0 && size >= 0 && !cursor.isNull(modified)
                             && !cursor.isNull(size) && cursor.getLong(modified) > 0

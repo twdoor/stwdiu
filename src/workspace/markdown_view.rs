@@ -1117,6 +1117,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        if let Some(slot) = self.panes.iter().enumerate().position(|(slot, pane)| {
+            matches!(pane.page, super::Page::Kanban(_))
+                && self.native_kanban[slot]
+                    .drawer
+                    .as_ref()
+                    .is_some_and(|drawer| drawer.card_path == path)
+        }) {
+            // The rendered task offset is in the complete Markdown file. Keep
+            // the sheet's other fields and its save baseline in sync as well.
+            let card = crate::kanban::KanbanCard::parse(&source, "")?;
+            self.mutate_drawer_card(slot, window, cx, move |current| current.body = card.body);
+            return Ok(());
+        }
         let path = path.to_owned();
         self.mutate_vault(
             window,

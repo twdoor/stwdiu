@@ -170,7 +170,12 @@ impl Workspace {
             .text_size(px(15.));
         self.can_split = self.phone().indexed && self.panes[0].document().is_some();
         let phone = self.phone();
-        if phone.loading && (!self.is_manuscript(0) || phone.cancel_scan.is_some()) {
+        let keep_visible = self.is_manuscript(0)
+            || matches!(
+                phone.library.current,
+                Location::Moodboard { .. } | Location::Kanban { .. }
+            );
+        if phone.loading && (!keep_visible || phone.cancel_scan.is_some()) {
             return root
                 .justify_center()
                 .items_center()
@@ -418,6 +423,30 @@ impl Workspace {
         root.when(phone.loading, |page| {
             page.child(div().absolute().inset_0().occlude())
         })
+        .children(phone.boards.error.as_ref().map(|message| {
+            mobile_dock()
+                .px_3()
+                .py_2()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(colors.danger)
+                        .child(format!("Board changes still unsaved. {message}")),
+                )
+                .child(
+                    row()
+                        .gap_2()
+                        .child(Button::new("retry-board", "Retry").primary().on_click(
+                            cx.listener(|view, _, _, cx| view.write_next_board_patch(cx)),
+                        ))
+                        .child(
+                            Button::new("recover-boards", "Keep a private copy").on_click(
+                                cx.listener(|view, _, window, cx| view.recover_boards(window, cx)),
+                            ),
+                        ),
+                )
+        }))
         .children(phone.sync_error.as_ref().map(|message| {
             mobile_dock()
                 .px_4()
@@ -724,6 +753,13 @@ impl Workspace {
     ) -> Div {
         let colors = &cx.theme().colors;
         let split = self.mobile_split();
+        let subtitle = if self.phone().boards.error.is_some() {
+            "Unsaved changes".into()
+        } else if self.board_save_pending() {
+            "Saving…".into()
+        } else {
+            subtitle.into()
+        };
         row()
             .h(px(54.))
             .flex_shrink_0()
@@ -762,7 +798,7 @@ impl Workspace {
                             .truncate()
                             .text_size(px(12.))
                             .text_color(colors.fg_muted)
-                            .child(subtitle.into()),
+                            .child(subtitle),
                     ),
             )
     }

@@ -65,7 +65,7 @@ pub(super) struct QuickEdit {
 }
 
 pub(super) struct CardDrawerState {
-    card_path: PathBuf,
+    pub(super) card_path: PathBuf,
     pub(super) card_id: String,
     title_input: Entity<TextInput>,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -97,7 +97,7 @@ pub(super) struct KanbanPaneState {
     pub(super) mobile_lane: Option<String>,
     pub(super) collapsed_checklists: std::collections::HashSet<String>,
     pub(super) drawer: Option<CardDrawerState>,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
 }
 
 impl Default for KanbanPaneState {
@@ -330,16 +330,9 @@ impl Workspace {
             .and_then(|v| v.entries.get(&card_path))
             .map(|e| e.text.clone())
         else {
-            return true;
+            self.set_notice("This card was removed. Copy your edits before leaving.", cx);
+            return false;
         };
-        if entry_text != loaded_source {
-            self.set_notice("Card changed on disk; reopened latest version.", cx);
-            if let Some(d) = self.native_kanban[slot].drawer.as_mut() {
-                d.dirty = false;
-                d.loaded_source = entry_text;
-            }
-            return true;
-        }
         let mut card = match KanbanCard::parse(&entry_text, &card_id) {
             Ok(card) => card,
             Err(err) => {
@@ -347,12 +340,8 @@ impl Workspace {
                 return false;
             }
         };
-        if !title.is_empty() {
-            card.meta.title = title;
-        }
-        card.body = body;
-        card.meta.due = (!due_raw.is_empty()).then_some(due_raw);
-        card.meta.estimate = if est_raw.is_empty() {
+        let due = (!due_raw.is_empty()).then_some(due_raw);
+        let estimate = if est_raw.is_empty() {
             None
         } else {
             match est_raw.parse::<u32>() {
@@ -363,14 +352,38 @@ impl Workspace {
                 }
             }
         };
-        let Some(vault) = self.vault.as_mut() else {
-            return true;
-        };
-        if let Err(err) = vault.update_kanban_card(&board_path, &card_path, card) {
+        // Merge metadata changes (including cover updates) made while the sheet
+        // was open. Never mark a conflicting draft as saved.
+        if entry_text != loaded_source
+            && !KanbanCard::parse(&loaded_source, &card_id).is_ok_and(|base| {
+                base.meta.title == card.meta.title
+                    && base.body == card.body
+                    && base.meta.due == card.meta.due
+                    && base.meta.estimate == card.meta.estimate
+            })
+        {
+            self.set_notice(
+                "Card changed elsewhere. Copy your draft before reloading.",
+                cx,
+            );
+            return false;
+        }
+        if !title.is_empty() {
+            card.meta.title = title;
+        }
+        card.body = body;
+        card.meta.due = due;
+        card.meta.estimate = estimate;
+        if let Err(err) = self.apply_board_edit(cx, |vault| {
+            vault.update_kanban_card(&board_path, &card_path, card)
+        }) {
             self.set_status(err, cx);
             return false;
         }
-        let new_source = vault
+        let new_source = self
+            .vault
+            .as_ref()
+            .unwrap()
             .entries
             .get(&card_path)
             .map(|e| e.text.clone())
@@ -394,7 +407,7 @@ impl Workspace {
             self.native_kanban[slot].reset();
             self.native_kanban[slot].board_path = Some(board_path.to_owned());
             let bp = board_path.to_owned();
-            self.mutate_vault(
+            self.mutate_board(
                 window,
                 cx,
                 move |vault| vault.sync_kanban_board_categories(&bp),
@@ -428,12 +441,12 @@ impl Workspace {
         slot: usize,
         target: QuickEditTarget,
         initial: &str,
-        placeholder: &'static str,
+        placeholder: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let input = cx.new(|cx| {
-            let mut field = TextInput::new(window, cx).placeholder(placeholder, window, cx);
+            let mut field = TextInput::new(window, cx).placeholder(placeholder.into(), window, cx);
             if !initial.is_empty() {
                 field.set_text(initial, window, cx);
             }
@@ -522,12 +535,27 @@ impl Workspace {
                     body: String::new(),
                 };
                 let col_id_next = col_id.clone();
-                self.mutate_vault(
+                self.mutate_board(
                     window,
                     cx,
                     move |vault| vault.create_kanban_card(&board_path, &col_id, card),
                     move |view, _, window, cx| {
                         view.status = None;
+                        if view.mobile.is_some() {
+                            let pane = &mut view.native_kanban[slot];
+                            pane.mobile_lane = Some(col_id_next);
+                            if !pane.filter(cx).is_empty() {
+                                pane.clear_filters(window, cx);
+                            }
+                            if pane.view_mode == KanbanViewMode::Board
+                                && pane.sort == CardSort::Manual
+                            {
+                                pane.scroll.scroll_to_bottom();
+                            }
+                            window.focus(&view.focus, cx);
+                            cx.notify();
+                            return;
+                        }
                         view.begin_native_quick_edit(
                             slot,
                             QuickEditTarget::NewCard(col_id_next),
@@ -607,7 +635,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         op: impl FnOnce(&mut KanbanBoard) -> anyhow::Result<()> + 'static,
     ) {
-        self.mutate_vault(
+        self.mutate_board(
             window,
             cx,
             move |vault| {
@@ -634,7 +662,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let _ = self.flush_kanban_drawer(slot, cx);
+        if !self.flush_kanban_drawer(slot, cx) {
+            return;
+        }
         let card_path = Vault::kanban_card_path(&board_path, &card_id);
         let Some(entry) = self
             .vault
@@ -748,7 +778,7 @@ impl Workspace {
         }
     }
 
-    fn mutate_drawer_card(
+    pub(super) fn mutate_drawer_card(
         &mut self,
         slot: usize,
         window: &mut Window,
@@ -767,7 +797,7 @@ impl Workspace {
         let card_path = drawer.card_path.clone();
         let card_id = drawer.card_id.clone();
         let sync_path = card_path.clone();
-        self.mutate_vault(
+        self.mutate_board(
             window,
             cx,
             move |vault| {
@@ -847,7 +877,7 @@ impl Workspace {
         if trash_bounds(view).contains(&position) {
             let bp = drag.board_path.clone();
             let cid = drag.card_id.clone();
-            self.mutate_vault(
+            self.mutate_board(
                 window,
                 cx,
                 move |vault| vault.delete_kanban_card(&bp, &cid),
@@ -874,7 +904,7 @@ impl Workspace {
                 let bp = drag.board_path.clone();
                 let cid = drag.card_id.clone();
                 let dest = to_column.clone();
-                self.mutate_vault(
+                self.mutate_board(
                     window,
                     cx,
                     move |vault| vault.move_kanban_card(&bp, &cid, &dest, index),
@@ -900,7 +930,7 @@ impl Workspace {
             VaultDragKind::WikiFolder => {
                 let folder = drag.path.clone();
                 let title = drag.title.clone();
-                self.mutate_vault(
+                self.mutate_board(
                     window,
                     cx,
                     move |vault| {
@@ -918,7 +948,7 @@ impl Workspace {
                 let target = drag.path.clone();
                 let title = drag.title.clone();
                 let card_title = title.clone();
-                self.mutate_vault(
+                self.mutate_board(
                     window,
                     cx,
                     move |vault| {
@@ -1222,6 +1252,7 @@ impl Workspace {
             .border_color(colors.border)
             .child(
                 row()
+                    .flex_wrap()
                     .gap_1()
                     .items_center()
                     .child(small_label("Priority", colors.fg_muted))
@@ -1243,6 +1274,7 @@ impl Workspace {
             )
             .child(
                 row()
+                    .flex_wrap()
                     .gap_1()
                     .items_center()
                     .child(small_label("Type", colors.fg_muted))
@@ -1265,6 +1297,7 @@ impl Workspace {
             .when(!board.labels.is_empty(), |bar| {
                 bar.child(
                     row()
+                        .flex_wrap()
                         .gap_1()
                         .items_center()
                         .child(small_label("Label", colors.fg_muted))
@@ -1289,6 +1322,7 @@ impl Workspace {
             .when(!board.milestones.is_empty(), |bar| {
                 bar.child(
                     row()
+                        .flex_wrap()
                         .gap_1()
                         .items_center()
                         .child(small_label("Milestone", colors.fg_muted))
@@ -1399,6 +1433,7 @@ impl Workspace {
                     .when_some(edit_label, |r, edit| {
                         r.child(
                             row()
+                                .flex_wrap()
                                 .gap_1()
                                 .items_center()
                                 .child(div().w(px(130.)).child(Field::new(&edit.input).compact()))
@@ -1504,6 +1539,7 @@ impl Workspace {
                     .when_some(edit_ms, |r, edit| {
                         r.child(
                             row()
+                                .flex_wrap()
                                 .gap_1()
                                 .items_center()
                                 .child(div().w(px(140.)).child(Field::new(&edit.input).compact()))
@@ -2064,7 +2100,7 @@ impl Workspace {
                                         let bp = bp.clone();
                                         let id = id.clone();
                                         let dest = dest.clone();
-                                        v.mutate_vault(
+                                        v.mutate_board(
                                             w,
                                             cx,
                                             move |vault| {
@@ -2121,31 +2157,33 @@ impl Workspace {
                         let bp = board_path.to_owned();
                         let cid = col.id.clone();
                         let label = format!("{name} ({count})");
-                        Button::new(
-                            format!("import-cat-{}", portable_path(&folder)),
-                            label,
-                        )
-                        .icon(IconName::Folder)
-                        .size(ControlSize::Sm)
-                        .variant(ButtonVariant::Ghost)
-                        .full_width()
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            let bp = bp.clone();
-                            let cid = cid.clone();
-                            let folder = folder.clone();
-                            let name = name.clone();
-                            view.native_kanban[slot].category_import_column = None;
-                            view.mutate_vault(
-                                window,
-                                cx,
-                                move |vault| {
-                                    vault.create_kanban_card_from_wiki_category(&bp, &cid, &folder)
-                                },
-                                move |view, _, _, cx| {
-                                    view.set_notice(format!("Imported {name} as checklist card"), cx);
-                                },
-                            );
-                        }))
+                        Button::new(format!("import-cat-{}", portable_path(&folder)), label)
+                            .icon(IconName::Folder)
+                            .size(ControlSize::Sm)
+                            .variant(ButtonVariant::Ghost)
+                            .full_width()
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                let bp = bp.clone();
+                                let cid = cid.clone();
+                                let folder = folder.clone();
+                                let name = name.clone();
+                                view.native_kanban[slot].category_import_column = None;
+                                view.mutate_board(
+                                    window,
+                                    cx,
+                                    move |vault| {
+                                        vault.create_kanban_card_from_wiki_category(
+                                            &bp, &cid, &folder,
+                                        )
+                                    },
+                                    move |view, _, _, cx| {
+                                        view.set_notice(
+                                            format!("Imported {name} as checklist card"),
+                                            cx,
+                                        );
+                                    },
+                                );
+                            }))
                     }))
             });
 
@@ -2451,7 +2489,7 @@ impl Workspace {
                                 let bp_m = bp_m.clone();
                                 let id_m = id_m.clone();
                                 let d_id = d_id.clone();
-                                v.mutate_vault(
+                                v.mutate_board(
                                     w,
                                     cx,
                                     move |vault| vault.move_kanban_card(&bp_m, &id_m, &d_id, None),
@@ -2465,26 +2503,30 @@ impl Workspace {
                     }
                     let bp_d = ctx_bp.clone();
                     let id_d = ctx_id.clone();
-                    actions.push(Action::new("Delete card", IconName::Trash, move |v, w, cx| {
-                        let bp_d = bp_d.clone();
-                        let id_d = id_d.clone();
-                        let match_id = id_d.clone();
-                        v.mutate_vault(
-                            w,
-                            cx,
-                            move |vault| vault.delete_kanban_card(&bp_d, &id_d),
-                            move |v, (), _, cx| {
-                                if v.native_kanban[slot]
-                                    .drawer
-                                    .as_ref()
-                                    .is_some_and(|d| d.card_id == match_id)
-                                {
-                                    v.native_kanban[slot].drawer = None;
-                                }
-                                v.set_notice("Card removed", cx);
-                            },
-                        );
-                    }));
+                    actions.push(Action::new(
+                        "Delete card",
+                        IconName::Trash,
+                        move |v, w, cx| {
+                            let bp_d = bp_d.clone();
+                            let id_d = id_d.clone();
+                            let match_id = id_d.clone();
+                            v.mutate_board(
+                                w,
+                                cx,
+                                move |vault| vault.delete_kanban_card(&bp_d, &id_d),
+                                move |v, (), _, cx| {
+                                    if v.native_kanban[slot]
+                                        .drawer
+                                        .as_ref()
+                                        .is_some_and(|d| d.card_id == match_id)
+                                    {
+                                        v.native_kanban[slot].drawer = None;
+                                    }
+                                    v.set_notice("Card removed", cx);
+                                },
+                            );
+                        },
+                    ));
                     view.show_context_actions(event, window, actions, cx);
                 }),
             )
@@ -2621,7 +2663,7 @@ impl Workspace {
                                                     let bp = bp.clone();
                                                     let cp = cp.clone();
                                                     let _ = ws.update(cx, |view, cx| {
-                                                        view.mutate_vault(
+                                                        view.mutate_board(
                                                             window,
                                                             cx,
                                                             move |vault| {
@@ -2881,7 +2923,9 @@ impl Workspace {
         } else {
             raw_entry.rfind(&card.body).unwrap_or(0)
         };
-        let cover = vault.card_cover(card_path);
+        let cover = card
+            .cover_path(card_path)
+            .and_then(|path| self.board_image_path(vault, &path));
         let (done, total) = card.checklist_progress();
 
         let open_md_path = card_path.clone();
@@ -3013,14 +3057,19 @@ impl Workspace {
             }))
             .child(
                 row()
-                    .px_4()
-                    .py_2p5()
+                    .flex_wrap()
+                    .px_3()
+                    .py_2()
                     .gap_1p5()
                     .items_center()
                     .child(
                         Button::new("drawer-col-picker", col_title)
                             .icon(IconName::Columns2)
-                            .size(ControlSize::Sm)
+                            .size(if self.mobile.is_some() {
+                                ControlSize::Md
+                            } else {
+                                ControlSize::Sm
+                            })
                             .variant(ButtonVariant::Subtle)
                             .on_click(cx.listener(move |view, ev: &ClickEvent, window, cx| {
                                 let actions = all_cols
@@ -3065,7 +3114,7 @@ impl Workspace {
                                     let bytes = image.bytes.clone();
                                     let bp = bp.clone();
                                     let cp = cp.clone();
-                                    view.mutate_vault(
+                                    view.mutate_board(
                                         window,
                                         cx,
                                         move |vault| {
@@ -3104,7 +3153,7 @@ impl Workspace {
                         move |view, window, cx| {
                             let bp = del_bp.clone();
                             let id = del_id.clone();
-                            view.mutate_vault(
+                            view.mutate_board(
                                 window,
                                 cx,
                                 move |vault| vault.delete_kanban_card(&bp, &id),
@@ -3116,13 +3165,15 @@ impl Workspace {
                             );
                         },
                     ))
-                    .child(icon_button(
-                        "drawer-close",
-                        "Close",
-                        IconName::X,
-                        cx,
-                        move |view, window, cx| view.close_kanban_drawer(slot, window, cx),
-                    )),
+                    .when(self.mobile.is_none(), |bar| {
+                        bar.child(icon_button(
+                            "drawer-close",
+                            "Close",
+                            IconName::X,
+                            cx,
+                            move |view, window, cx| view.close_kanban_drawer(slot, window, cx),
+                        ))
+                    }),
             )
             .child(divider(cx))
             .child(
@@ -3132,7 +3183,7 @@ impl Workspace {
                     .min_h_0()
                     .child(
                         column()
-                            .p_5()
+                            .when_else(self.mobile.is_some(), |c| c.p_3(), |c| c.p_5())
                             .gap_3()
                             .when_some(cover, |col, image| {
                                 col.child(
@@ -3142,9 +3193,7 @@ impl Workspace {
                                         .h(px(156.))
                                         .rounded(corner_radius(cx))
                                         .overflow_hidden()
-                                        .child(
-                                            img(image).size_full().object_fit(ObjectFit::Cover),
-                                        )
+                                        .child(super::markdown_images::BoardPicture(image))
                                         .child(
                                             div()
                                                 .absolute()
@@ -3160,7 +3209,7 @@ impl Workspace {
                                                     move |view, window, cx| {
                                                         let bp = rm_cover_bp.clone();
                                                         let cp = rm_cover_cp.clone();
-                                                        view.mutate_vault(
+                                                        view.mutate_board(
                                                             window,
                                                             cx,
                                                             move |vault| {
@@ -3201,7 +3250,11 @@ impl Workspace {
                                                     "drawer-prio-menu",
                                                     card.meta.priority.label(),
                                                 )
-                                                .size(ControlSize::Sm)
+                                                .size(if self.mobile.is_some() {
+                                                    ControlSize::Md
+                                                } else {
+                                                    ControlSize::Sm
+                                                })
                                                 .variant(ButtonVariant::Subtle)
                                                 .on_click(cx.listener(
                                                     move |view, ev: &ClickEvent, window, cx| {
@@ -3242,7 +3295,11 @@ impl Workspace {
                                     )
                                     .child(
                                         Button::new("drawer-kind-menu", card.meta.kind.label())
-                                            .size(ControlSize::Sm)
+                                            .size(if self.mobile.is_some() {
+                                                ControlSize::Md
+                                            } else {
+                                                ControlSize::Sm
+                                            })
                                             .variant(ButtonVariant::Subtle)
                                             .on_click(cx.listener(
                                                 move |view, ev: &ClickEvent, window, cx| {
@@ -3292,7 +3349,11 @@ impl Workspace {
                                     .when(!all_labels.is_empty(), |r| {
                                         r.child(
                                             Button::new("drawer-lbl-menu", "+ Label")
-                                                .size(ControlSize::Sm)
+                                                .size(if self.mobile.is_some() {
+                                                    ControlSize::Md
+                                                } else {
+                                                    ControlSize::Sm
+                                                })
                                                 .variant(ButtonVariant::Ghost)
                                                 .on_click(cx.listener(
                                                     move |view, ev: &ClickEvent, window, cx| {
@@ -3352,7 +3413,11 @@ impl Workspace {
                                                 cur_ms_name.unwrap_or_else(|| "Milestone".to_owned()),
                                             )
                                             .icon(IconName::Target)
-                                            .size(ControlSize::Sm)
+                                            .size(if self.mobile.is_some() {
+                                                ControlSize::Md
+                                            } else {
+                                                ControlSize::Sm
+                                            })
                                             .variant(ButtonVariant::Ghost)
                                             .on_click(cx.listener(
                                                 move |view, ev: &ClickEvent, window, cx| {
@@ -3432,24 +3497,32 @@ impl Workspace {
                                             .child(if drawer.editing_body {
                                                 Button::new("drawer-done-notes", "Done")
                                                     .icon(IconName::Check)
-                                                    .size(ControlSize::Sm)
+                                                    .size(if self.mobile.is_some() {
+                                                        ControlSize::Md
+                                                    } else {
+                                                        ControlSize::Sm
+                                                    })
                                                     .variant(ButtonVariant::Primary)
-                                                    .on_click(cx.listener(
-                                                        move |view, _, _, cx| {
-                                                            let _ = view.flush_kanban_drawer(slot, cx);
-                                                            if let Some(d) =
-                                                                view.native_kanban[slot].drawer.as_mut()
-                                                            {
-                                                                d.editing_body = false;
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    ))
+                                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                                        if !view.flush_kanban_drawer(slot, cx) {
+                                                            return;
+                                                        }
+                                                        if let Some(d) =
+                                                            view.native_kanban[slot].drawer.as_mut()
+                                                        {
+                                                            d.editing_body = false;
+                                                        }
+                                                        cx.notify();
+                                                    }))
                                             } else {
                                                 let fresh = edit_sync_body.clone();
                                                 Button::new("drawer-edit-notes", "Edit")
                                                     .icon(IconName::PenLine)
-                                                    .size(ControlSize::Sm)
+                                                    .size(if self.mobile.is_some() {
+                                                        ControlSize::Md
+                                                    } else {
+                                                        ControlSize::Sm
+                                                    })
                                                     .variant(ButtonVariant::Ghost)
                                                     .on_click(cx.listener(
                                                         move |view, _, window, cx| {
@@ -3528,33 +3601,42 @@ impl Workspace {
                                             .items_center()
                                             .child(small_label("Linked items", colors.fg_muted))
                                             .child(
-                                                Button::new("drawer-toggle-link-picker", "Link item")
-                                                    .icon(IconName::Plus)
-                                                    .size(ControlSize::Sm)
-                                                    .variant(ButtonVariant::Ghost)
-                                                    .on_click(cx.listener(
-                                                        move |view, _, _, cx| {
-                                                            if let Some(d) = view.native_kanban
-                                                                [slot]
-                                                                .drawer
-                                                                .as_mut()
-                                                            {
-                                                                d.link_picker_open =
-                                                                    !d.link_picker_open;
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    )),
+                                                Button::new(
+                                                    "drawer-toggle-link-picker",
+                                                    "Link item",
+                                                )
+                                                .icon(IconName::Plus)
+                                                .size(if self.mobile.is_some() {
+                                                    ControlSize::Md
+                                                } else {
+                                                    ControlSize::Sm
+                                                })
+                                                .variant(ButtonVariant::Ghost)
+                                                .on_click(cx.listener(move |view, _, _, cx| {
+                                                    if let Some(d) =
+                                                        view.native_kanban[slot].drawer.as_mut()
+                                                    {
+                                                        d.link_picker_open = !d.link_picker_open;
+                                                    }
+                                                    cx.notify();
+                                                })),
                                             ),
                                     )
-                                    .when(card.meta.links.is_empty() && !drawer.link_picker_open, |c| {
-                                        c.child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(colors.fg_muted)
-                                                .child("Drag any sidebar item here to link it."),
-                                        )
-                                    })
+                                    .when(
+                                        self.mobile.is_none()
+                                            && card.meta.links.is_empty()
+                                            && !drawer.link_picker_open,
+                                        |c| {
+                                            c.child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(colors.fg_muted)
+                                                    .child(
+                                                        "Drag any sidebar item here to link it.",
+                                                    ),
+                                            )
+                                        },
+                                    )
                                     .children(card.meta.links.iter().enumerate().map(
                                         |(i, raw_link)| {
                                             let target = vault.resolve_any(
@@ -3587,7 +3669,11 @@ impl Workspace {
                                                 .child(
                                                     Button::new(format!("drawer-link-{i}"), label)
                                                         .icon(IconName::Link)
-                                                        .size(ControlSize::Sm)
+                                                        .size(if self.mobile.is_some() {
+                                                            ControlSize::Md
+                                                        } else {
+                                                            ControlSize::Sm
+                                                        })
                                                         .variant(ButtonVariant::Ghost)
                                                         .full_width()
                                                         .on_click(cx.listener(
@@ -3628,7 +3714,11 @@ impl Workspace {
                                                         format!("drawer-unlink-{i}"),
                                                         IconName::X,
                                                     )
-                                                    .size(ControlSize::Sm)
+                                                    .size(if self.mobile.is_some() {
+                                                        ControlSize::Md
+                                                    } else {
+                                                        ControlSize::Sm
+                                                    })
                                                     .tooltip("Remove link")
                                                     .on_click(cx.listener(
                                                         move |view, _, window, cx| {
@@ -3669,7 +3759,11 @@ impl Workspace {
                                                             title,
                                                         )
                                                         .icon(glyph)
-                                                        .size(ControlSize::Sm)
+                                                        .size(if self.mobile.is_some() {
+                                                            ControlSize::Md
+                                                        } else {
+                                                            ControlSize::Sm
+                                                        })
                                                         .variant(ButtonVariant::Ghost)
                                                         .full_width()
                                                         .on_click(cx.listener(

@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use contwr::{
-    controls::{Button, ButtonVariant, ColorSwatch, IconButton},
+    controls::{Button, ButtonVariant, ColorSwatch, Field, IconButton},
     icons::IconName,
     layout::{column, icon, row},
     surfaces::Cutout,
     theme::{ActiveTheme, ControlSize, HUE_NAMES, IconSize},
 };
-use gpui::{ClickEvent, Context, Div, MouseButton, div, prelude::*};
+use gpui::{Context, Div, MouseButton, div, prelude::*, px};
 
 use super::{Workspace, view::mobile_sheet};
 use crate::{
@@ -15,7 +15,6 @@ use crate::{
     vault::normalized_join,
     workspace::{
         Page,
-        context_menu::Action,
         moodboard_view::{
             BoardSelection, InlineEditTarget, MoodboardTool, PaletteItemKind, board_display_title,
         },
@@ -53,13 +52,91 @@ impl Workspace {
         let vp = state.viewport;
         let title = board_display_title(board_path, board);
         let zoom_pct = (vp.zoom * 100.0).round() as i32;
-        let subtitle = format!(
-            "{} items · {} cols · {zoom_pct}%",
-            board.items.len(),
-            board.columns.len()
-        );
-
-        let bp_add = board_path.to_owned();
+        let subtitle = match (&state.tool, &state.selected) {
+            (MoodboardTool::Draw, _) => format!("Drag to draw · {zoom_pct}%"),
+            (MoodboardTool::Connect, _) => format!("Connect items · {zoom_pct}%"),
+            (_, Some(BoardSelection::Item(id)))
+                if board.items.iter().any(|i| i.id == *id && i.locked) =>
+            {
+                "Item locked".into()
+            }
+            (_, Some(BoardSelection::Item(_))) => "Drag to move · Corner to resize".into(),
+            (_, Some(_)) => "Drag to move".into(),
+            _ => format!("Tap to select · {zoom_pct}%"),
+        };
+        if let Some(edit) = &state.inline_edit {
+            let heading = match edit.target {
+                InlineEditTarget::Note(_) => "Edit note",
+                InlineEditTarget::Swatch(_) => "Edit swatch",
+                InlineEditTarget::Link(_) => "Edit link",
+                InlineEditTarget::ColumnTitle(_) => "Column title",
+                InlineEditTarget::ChecklistAdd(_) => "Add to-do",
+                InlineEditTarget::ConnectorLabel(_) => "Arrow label",
+                InlineEditTarget::NewSubBoard { .. } => "New sub-board",
+            };
+            let header = self.mobile_header(heading.into(), title, cx).child(
+                div()
+                    .debug_selector(|| "mobile-moodboard-save".into())
+                    .child(
+                        Button::new("mb-save-edit", "Done")
+                            .primary()
+                            .size(ControlSize::Lg)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                if matches!(
+                                    view.moodboard_panes[0]
+                                        .inline_edit
+                                        .as_ref()
+                                        .map(|e| &e.target),
+                                    Some(InlineEditTarget::NewSubBoard { .. })
+                                ) {
+                                    view.commit_moodboard_inline_edit(0, window, cx);
+                                } else if view.flush_moodboard_edit(0, cx) {
+                                    window.focus(&view.focus, cx);
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+            let content =
+                column()
+                    .id("m-board-editor")
+                    .debug_selector(|| "mobile-moodboard-editor".into())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .gap_3()
+                    .child(Field::new(&edit.primary).large())
+                    .when_some(edit.secondary.as_ref(), |body, field| {
+                        body.child(Field::new(field).large())
+                    })
+                    .when_some(
+                        match &edit.target {
+                            InlineEditTarget::ChecklistAdd(id) => {
+                                board.items.iter().find(|i| i.id == *id)
+                            }
+                            _ => None,
+                        },
+                        |body, item| {
+                            body.child(
+                                Button::new("m-add-next", "Add another")
+                                    .size(ControlSize::Lg)
+                                    .icon(IconName::Plus)
+                                    .on_click(cx.listener(|v, _, w, cx| {
+                                        v.commit_moodboard_inline_edit(0, w, cx)
+                                    })),
+                            )
+                            .children(item.checklist.iter().map(|task| {
+                                div().text_color(colors.fg_muted).child(task.text.clone())
+                            }))
+                        },
+                    );
+            return column()
+                .flex_1()
+                .min_h_0()
+                .child(header)
+                .child(mobile_sheet(content, cx));
+        }
         let can_undo = state.history.can_undo();
         let can_redo = state.history.can_redo();
 
@@ -86,137 +163,13 @@ impl Workspace {
                 )
             })
             .child(
-                div()
-                    .debug_selector(|| "mobile-moodboard-capture".into())
-                    .child(
-                        IconButton::new("m-mb-capture", IconName::Plus)
-                            .size(ControlSize::Lg)
-                            .tooltip("Add to moodboard")
-                            .on_click(cx.listener(move |view, ev: &ClickEvent, window, cx| {
-                                let bp1 = bp_add.clone();
-                                let bp2 = bp_add.clone();
-                                let bp3 = bp_add.clone();
-                                let bp4 = bp_add.clone();
-                                let bp5 = bp_add.clone();
-                                let bp6 = bp_add.clone();
-                                let bp7 = bp_add.clone();
-                                let actions = vec![
-                                    Action::new("New note", IconName::StickyNote, move |v, w, cx| {
-                                        let center = v.moodboard_panes[0].viewport_center();
-                                        v.place_palette_item(
-                                            0,
-                                            bp1.clone(),
-                                            PaletteItemKind::Note,
-                                            center,
-                                            w,
-                                            cx,
-                                        );
-                                    }),
-                                    Action::new(
-                                        "New to-do list",
-                                        IconName::ListChecks,
-                                        move |v, w, cx| {
-                                            let center = v.moodboard_panes[0].viewport_center();
-                                            v.place_palette_item(
-                                                0,
-                                                bp2.clone(),
-                                                PaletteItemKind::Checklist,
-                                                center,
-                                                w,
-                                                cx,
-                                            );
-                                        },
-                                    ),
-                                    Action::new("Add photo", IconName::Image, move |v, w, cx| {
-                                        let bp = bp3.clone();
-                                        let (x, y) = v.moodboard_panes[0].viewport_center();
-                                        v.pick_image(
-                                            "Choose image for moodboard",
-                                            w,
-                                            cx,
-                                            move |view, image, window, cx| {
-                                                let ext = image.format.extension().to_owned();
-                                                let bytes = image.bytes.clone();
-                                                let bp = bp.clone();
-                                                view.mutate_vault(
-                                                    window,
-                                                    cx,
-                                                    move |vault| {
-                                                        vault.add_moodboard_asset_item(
-                                                            &bp,
-                                                            Some("Photo"),
-                                                            &ext,
-                                                            &bytes,
-                                                            x - 130.0,
-                                                            y - 100.0,
-                                                        )
-                                                    },
-                                                    move |view, id, _, cx| {
-                                                        view.moodboard_panes[0].selected =
-                                                            Some(BoardSelection::Item(id));
-                                                        cx.notify();
-                                                    },
-                                                );
-                                                Ok(())
-                                            },
-                                        );
-                                    }),
-                                    Action::new(
-                                        "Add column",
-                                        IconName::Columns2,
-                                        move |v, w, cx| {
-                                            let center = v.moodboard_panes[0].viewport_center();
-                                            v.place_palette_item(
-                                                0,
-                                                bp4.clone(),
-                                                PaletteItemKind::Column,
-                                                center,
-                                                w,
-                                                cx,
-                                            );
-                                        },
-                                    ),
-                                    Action::new(
-                                        "Add color swatch",
-                                        IconName::Palette,
-                                        move |v, w, cx| {
-                                            let center = v.moodboard_panes[0].viewport_center();
-                                            v.place_palette_item(
-                                                0,
-                                                bp5.clone(),
-                                                PaletteItemKind::Swatch,
-                                                center,
-                                                w,
-                                                cx,
-                                            );
-                                        },
-                                    ),
-                                    Action::new(
-                                        "New sub-board",
-                                        IconName::LayoutGrid,
-                                        move |v, w, cx| {
-                                            let center = v.moodboard_panes[0].viewport_center();
-                                            v.place_palette_item(
-                                                0,
-                                                bp6.clone(),
-                                                PaletteItemKind::SubBoard,
-                                                center,
-                                                w,
-                                                cx,
-                                            );
-                                        },
-                                    ),
-                                    Action::new(
-                                        "Fit to content",
-                                        IconName::Maximize2,
-                                        move |v, _, cx| {
-                                            v.moodboard_fit_content(0, &bp7, cx);
-                                        },
-                                    ),
-                                ];
-                                view.open_actions_at(ev.position(), window, actions, cx);
-                            })),
-                    ),
+                IconButton::new("m-mb-fit", IconName::Maximize2)
+                    .size(ControlSize::Lg)
+                    .tooltip("Fit to content")
+                    .on_click(cx.listener({
+                        let path = board_path.to_owned();
+                        move |v, _, _, cx| v.moodboard_fit_content(0, &path, cx)
+                    })),
             );
 
         let breadcrumbs = (state.trail.len() > 1).then(|| {
@@ -244,7 +197,9 @@ impl Workspace {
                         .gap_1()
                         .items_center()
                         .when(i > 0, |r| {
-                            r.child(icon(IconName::ChevronRight, colors.fg_muted).size(IconSize::Sm))
+                            r.child(
+                                icon(IconName::ChevronRight, colors.fg_muted).size(IconSize::Sm),
+                            )
                         })
                         .child(
                             Button::new(format!("m-mb-crumb-{i}"), label)
@@ -262,15 +217,7 @@ impl Workspace {
                 }))
         });
 
-        let subboard_prompt = state
-            .inline_edit
-            .as_ref()
-            .filter(|e| matches!(e.target, InlineEditTarget::NewSubBoard { .. }));
-
-        let selection_bar = (state.inline_edit.is_none())
-            .then(|| self.mobile_moodboard_selection_bar(board_path, board, cx))
-            .flatten();
-
+        let selection_bar = self.mobile_moodboard_selection_bar(board_path, board, cx);
         let canvas_surface = div()
             .relative()
             .flex_1()
@@ -278,10 +225,32 @@ impl Workspace {
             .min_h_0()
             .overflow_hidden()
             .child(self.moodboard_canvas(0, board_path, board, vp, vault, cx))
-            .when_some(subboard_prompt, |root, edit| {
-                root.child(self.moodboard_subboard_prompt(0, edit, cx))
-            })
-            .child(self.mobile_moodboard_bottom_dock(board_path, selection_bar, cx));
+            .when(
+                board.items.is_empty()
+                    && board.columns.is_empty()
+                    && board.strokes.is_empty()
+                    && board.links.is_empty()
+                    && state.tool == MoodboardTool::Pointer
+                    && !state.adding,
+                |surface| {
+                    surface.child(
+                        column()
+                            .absolute()
+                            .inset_0()
+                            .justify_center()
+                            .items_center()
+                            .gap_2()
+                            .text_color(colors.fg_muted)
+                            .child(icon(IconName::LayoutGrid, colors.fg_muted).size(IconSize::Lg))
+                            .child("Tap Add to start your board")
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .child("Drag to pan · Pinch to zoom"),
+                            ),
+                    )
+                },
+            );
 
         column()
             .debug_selector(|| "mobile-moodboard-page".into())
@@ -293,7 +262,8 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .children(breadcrumbs)
-                    .child(canvas_surface),
+                    .child(canvas_surface)
+                    .child(self.mobile_moodboard_bottom_dock(board_path, board, selection_bar, cx)),
                 cx,
             ))
     }
@@ -335,8 +305,10 @@ impl Workspace {
                     );
                 }
                 if let Some(rel) = item.path.as_deref()
-                    && let Some(resolved) =
-                        normalized_join(board_path.parent().unwrap_or(Path::new("")), Path::new(rel))
+                    && let Some(resolved) = normalized_join(
+                        board_path.parent().unwrap_or(Path::new("")),
+                        Path::new(rel),
+                    )
                 {
                     if item.kind == BoardItemKind::Board {
                         let parent = board_path.to_owned();
@@ -384,7 +356,7 @@ impl Workspace {
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 let bp = bp.clone();
                                 let note_id = note_id.clone();
-                                view.mutate_vault(
+                                view.mutate_board(
                                     window,
                                     cx,
                                     move |vault| vault.promote_moodboard_note_to_doc(&bp, &note_id),
@@ -449,51 +421,126 @@ impl Workspace {
                 ),
         );
 
-        Some(
-            stop_mouse_down(div().occlude())
-                .child(Cutout::floating("m-mb-sel-cutout", bar)),
-        )
+        Some(stop_mouse_down(div().occlude()).child(Cutout::floating("m-mb-sel-cutout", bar)))
     }
 
     fn mobile_moodboard_bottom_dock(
         &self,
         board_path: &Path,
+        board: &Moodboard,
         selection_bar: Option<Div>,
         cx: &Context<Self>,
     ) -> Div {
         let colors = &cx.theme().colors;
         let state = &self.moodboard_panes[0];
-        let bp_fit = board_path.to_owned();
-
-        let mode_btn = |tool: MoodboardTool, glyph: IconName, tip: &'static str, sel: &'static str| {
-            let active = state.tool == tool;
-            div()
-                .debug_selector(move || sel.into())
+        let adding = state.adding;
+        let palette = adding.then(|| {
+            let center = state.mobile_placement(board);
+            // Keep the full label on narrow screens and in split view.
+            let show_icons = self.phone().viewport.width >= px(352.);
+            let choice = |kind: PaletteItemKind| {
+                let bp = board_path.to_owned();
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(move || format!("mobile-add-{}", kind.label()))
+                    .child(
+                        Button::new(format!("mb-add-{}", kind.label()), kind.label())
+                            .when(show_icons, |button| button.icon(kind.glyph()))
+                            .size(ControlSize::Lg)
+                            .full_width()
+                            .variant(ButtonVariant::Subtle)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.moodboard_panes[0].adding = false;
+                                view.place_palette_item(0, bp.clone(), kind, center, window, cx);
+                            })),
+                    )
+            };
+            let bp = board_path.to_owned();
+            let photo = div().flex_1().min_w_0().child(
+                Button::new("mb-add-photo", "Photo")
+                    .when(show_icons, |button| button.icon(IconName::Image))
+                    .size(ControlSize::Lg)
+                    .full_width()
+                    .variant(ButtonVariant::Subtle)
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.moodboard_panes[0].adding = false;
+                        let bp = bp.clone();
+                        let (x, y) = center;
+                        v.pick_image("Add photo", w, cx, move |v, image, w, cx| {
+                            v.mutate_board(
+                                w,
+                                cx,
+                                |vault| {
+                                    vault.add_moodboard_asset_item(
+                                        &bp,
+                                        Some("Photo"),
+                                        image.format.extension(),
+                                        &image.bytes,
+                                        x - 130.,
+                                        y - 100.,
+                                    )
+                                },
+                                |v, id, _, cx| {
+                                    v.moodboard_panes[0].selected = Some(BoardSelection::Item(id));
+                                    cx.notify();
+                                },
+                            );
+                            Ok(())
+                        });
+                    })),
+            );
+            column()
+                .w_full()
+                .px_2()
+                .pt_2()
+                .gap_2()
                 .child(
-                    IconButton::new(sel, glyph)
-                        .size(ControlSize::Lg)
-                        .tooltip(tip)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            let _ = view.flush_moodboard_edit(0, cx);
-                            view.moodboard_panes[0].tool =
-                                if tool == MoodboardTool::Pointer
-                                    || view.moodboard_panes[0].tool == tool
-                                {
-                                    MoodboardTool::Pointer
-                                } else {
-                                    tool
-                                };
-                            cx.notify();
-                        })),
+                    row()
+                        .gap_2()
+                        .child(choice(PaletteItemKind::Note))
+                        .child(choice(PaletteItemKind::Checklist))
+                        .child(photo),
                 )
-                .when(active, |d| {
-                    d.rounded(contwr::theme::corner_radius(cx))
-                        .bg(colors.active)
-                })
-        };
+                .child(
+                    row()
+                        .gap_2()
+                        .child(choice(PaletteItemKind::Column))
+                        .child(choice(PaletteItemKind::Swatch))
+                        .child(choice(PaletteItemKind::SubBoard)),
+                )
+        });
+
+        let mode_btn =
+            |tool: MoodboardTool, glyph: IconName, label: &'static str, sel: &'static str| {
+                let active = state.tool == tool && !adding;
+                column()
+                    .id(sel)
+                    .debug_selector(move || sel.into())
+                    .flex_1()
+                    .h(px(52.))
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .rounded(contwr::theme::corner_radius(cx))
+                    .text_size(px(12.))
+                    .when(active, |d| d.bg(colors.active).text_color(colors.accent))
+                    .child(icon(glyph, if active { colors.accent } else { colors.fg }))
+                    .child(label)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        let pane = &mut view.moodboard_panes[0];
+                        pane.adding = false;
+                        pane.selected = None;
+                        pane.tool = if active { MoodboardTool::Pointer } else { tool };
+                        cx.notify();
+                    }))
+            };
 
         let draw_strip = (state.tool == MoodboardTool::Draw).then(|| {
             let content = row()
+                .id("board-ink")
+                .overflow_x_scroll()
+                .w_full()
                 .px_2()
                 .py_1p5()
                 .gap_1p5()
@@ -527,50 +574,81 @@ impl Workspace {
                             cx.notify();
                         }))
                 }));
-            stop_mouse_down(div().occlude()).child(Cutout::floating("m-mb-draw-cutout", content))
+            div().w_full().child(content)
         });
 
         let dock_bar = row()
             .debug_selector(|| "mobile-moodboard-dock".into())
             .p_1()
             .gap_1()
+            .w_full()
             .items_center()
+            .child(
+                column()
+                    .id("m-add")
+                    .debug_selector(|| "mobile-moodboard-capture".into())
+                    .flex_1()
+                    .h(px(52.))
+                    .gap_1()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .rounded(contwr::theme::corner_radius(cx))
+                    .bg(colors.accent)
+                    .text_color(colors.bg)
+                    .child(icon(
+                        if adding { IconName::X } else { IconName::Plus },
+                        colors.bg,
+                    ))
+                    .child(if adding { "Close" } else { "Add" })
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        let pane = &mut view.moodboard_panes[0];
+                        pane.selected = None;
+                        pane.tool = MoodboardTool::Pointer;
+                        pane.adding = !adding;
+                        cx.notify();
+                    })),
+            )
             .child(mode_btn(
                 MoodboardTool::Pointer,
                 IconName::MousePointer2,
-                "Select / Pan",
+                "Select",
                 "mobile-mb-tool-pointer",
             ))
             .child(mode_btn(
                 MoodboardTool::Connect,
                 IconName::MoveUpRight,
-                "Connect arrow",
+                "Connect",
                 "mobile-mb-tool-connect",
             ))
             .child(mode_btn(
                 MoodboardTool::Draw,
                 IconName::PenLine,
-                "Freehand draw",
+                "Draw",
                 "mobile-mb-tool-draw",
-            ))
-            .child(
-                IconButton::new("m-mb-fit", IconName::Maximize2)
-                    .size(ControlSize::Lg)
-                    .tooltip("Fit to content")
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.moodboard_fit_content(0, &bp_fit, cx);
-                    })),
-            );
+            ));
 
         column()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_3()
-            .gap_2()
+            .w_full()
+            .flex_none()
             .items_center()
-            .children(selection_bar)
+            .bg(colors.surface)
+            .border_t_1()
+            .border_color(colors.border)
+            .children(palette)
+            .when(!adding && state.tool == MoodboardTool::Pointer, |c| {
+                c.children(selection_bar)
+            })
+            .when(state.tool == MoodboardTool::Connect, |c| {
+                c.child(
+                    div()
+                        .py_2()
+                        .text_size(px(13.))
+                        .text_color(colors.fg_muted)
+                        .child("Drag between two items to connect them"),
+                )
+            })
             .children(draw_strip)
-            .child(stop_mouse_down(div().occlude()).child(Cutout::floating("m-mb-dock-cutout", dock_bar)))
+            .child(dock_bar)
     }
 }

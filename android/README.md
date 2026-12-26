@@ -6,7 +6,9 @@ Stwdiu starts with a private draft inside its on-device vault. Tap the **library
 
 The ARM64 phone build checks GitHub Releases when Stwdiu starts. Tap **Review** on the in-app notice or open **Settings → Updates** (the download icon) to check manually. **Later** hides the notice for this session. Prereleases are optional.
 
-Tap **Update** to download the APK. If Android asks, allow installs from Stwdiu, return to Stwdiu and tap **Continue**. Stwdiu checks the APK against the release’s `SHA256SUMS`, package name and version before opening Android’s installer. Confirm the installation there. If verification fails, you can retry or open **View release**.
+The **APK installer** dropdown starts on **Android default**, which uses your preferred APK handler. You can also choose **Ask every time**, select a compatible installer app on your device, or opt into **Built-in**. Stwdiu remembers your choice.
+
+Tap **Update** to download the APK. Stwdiu checks the APK against the release’s `SHA256SUMS`, package name and version before opening the installer. Confirm the installation there. If you use **Built-in** and Android asks for permission, allow installs from Stwdiu, return and tap **Continue**. If verification fails, you can retry or open **View release**.
 
 Updates require a compatible signing key. A local debug build usually cannot install the official release over itself. Uninstalling clears private drafts, so back them up first.
 
@@ -35,6 +37,14 @@ Updates require a compatible signing key. A local debug build usually cannot ins
 - Standalone plugin page views open directly inside the mobile navigation stack with Back/Forward/Refresh. Template-backed interactive views run natively by touch: **Kanban** supports long-press drag-and-drop and tap-to-edit cards, **Whiteboard** supports touch drawing, panning, selection, and inline text editing, and **Mind Map** includes a floating bottom touch toolbar (**Add child**, **Add sibling**, **Edit**, **Delete**, **Fit**).
 - Multilingual spellcheck downloads install Hunspell dictionaries directly as raw binary files (preserving non-UTF-8 encodings such as ISO-8859-1) under device storage.
 - Open **Toggle sidebar** from the Command panel for project navigation. Use **Split view** inside a document to choose a second document. Wide screens show both panes. Tap a pane to edit it. On narrow screens, use the switch button to move between the two histories. Choose **Switch to single pane** to close the other document.
+
+## Kanban and moodboards
+
+In Kanban, tap a column at the top and use **Add card** at the bottom. Tap a card to edit it, check off tasks directly on the board, or tap **Move** to pick another column. Use **List** to see all columns together.
+
+On a moodboard, use **Add** to place a note, to-do list, photo, column, swatch or sub-board. Tap an item to select it, then drag to move it or pull the corner to resize it. Drag the background to pan and pinch to zoom. **Connect** draws an arrow between items. **Draw** lets you sketch. Tap **Select** to return to moving items.
+
+Edits appear immediately while the app saves in the background. Wait for **Saving…** to clear before closing the app. If a save fails, use **Retry** or **Keep a private copy**. The private vault includes board files, cards and pending attachments. Previously saved attachments stay in the original vault.
 
 ## Find a file or run a command
 

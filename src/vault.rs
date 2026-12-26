@@ -423,6 +423,7 @@ pub struct Vault {
     wiki_mentions: RefCell<HashMap<PathBuf, HashSet<PathBuf>>>,
     editor_references: RefCell<HashMap<PathBuf, EditorReferences>>,
     incoming_refs: RefCell<Option<HashMap<PathBuf, Vec<RefSource>>>>,
+    card_cache: RefCell<HashMap<PathBuf, Rc<BTreeMap<String, crate::kanban::KanbanCard>>>>,
     pub(crate) reference_revision: Rc<()>,
     pub(crate) content_revision: Rc<()>,
 }
@@ -452,6 +453,7 @@ impl Vault {
             wiki_mentions: Default::default(),
             editor_references: Default::default(),
             incoming_refs: Default::default(),
+            card_cache: Default::default(),
             reference_revision: Default::default(),
             content_revision: Default::default(),
         })
@@ -750,6 +752,20 @@ impl Vault {
     fn index_entry(&mut self, path: PathBuf, text: String) {
         let entry = if self.is_export(&path) {
             Entry::parse(&path, text, Kind::Manuscript)
+        } else if path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == crate::kanban::KANBAN_CARDS_DIR)
+            && path.parent().and_then(Path::parent).is_some_and(|folder| {
+                self.kanbans
+                    .contains_key(&folder.join(crate::kanban::KANBAN_FILE))
+            })
+        {
+            let mut entry = Entry::parse(&path, text, Kind::Card);
+            if let Ok(card) = crate::kanban::KanbanCard::parse(&entry.text, &file_title(&path)) {
+                entry.title = card.meta.title;
+            }
+            entry
         } else {
             Entry::read(&path, text)
         };
@@ -768,6 +784,7 @@ impl Vault {
     }
 
     pub(crate) fn bump_content_revision(&mut self) {
+        self.card_cache.get_mut().clear();
         self.content_revision = Rc::new(());
     }
 
@@ -2012,7 +2029,6 @@ impl Vault {
             let raw = board.to_toml()?;
             this.record_folder(folder, true);
             this.record_moodboard(manifest.clone(), board, raw);
-            this.reindex_boards_recorded();
             Ok(manifest)
         })
     }
@@ -2241,7 +2257,6 @@ impl Vault {
             this.record_folder(folder, true);
             this.record_folder(cards_dir, false);
             this.record_kanban(manifest.clone(), board, raw);
-            this.reindex_boards_recorded();
             Ok(manifest)
         })
     }
@@ -2254,7 +2269,6 @@ impl Vault {
             );
             let raw = board.to_toml()?;
             this.record_kanban(path.to_owned(), board, raw);
-            this.reindex_boards_recorded();
             Ok(())
         })
     }
@@ -2305,7 +2319,6 @@ impl Vault {
             let raw = board.to_toml()?;
             this.record_entry(card_path.clone(), markdown);
             this.record_kanban(board_path.to_owned(), board, raw);
-            this.reindex_boards_recorded();
             Ok(card_path)
         })
     }
@@ -2587,7 +2600,6 @@ impl Vault {
             });
             let raw = board.to_toml()?;
             this.record_moodboard(board_path.to_owned(), board, raw);
-            this.reindex_boards_recorded();
             Ok(item_id)
         })
     }
@@ -2600,9 +2612,15 @@ impl Vault {
             .join(format!("{card_id}.md"))
     }
 
-    pub fn kanban_cards(&self, board_path: &Path) -> BTreeMap<String, crate::kanban::KanbanCard> {
+    pub fn kanban_cards(
+        &self,
+        board_path: &Path,
+    ) -> Rc<BTreeMap<String, crate::kanban::KanbanCard>> {
+        if let Some(cards) = self.card_cache.borrow().get(board_path) {
+            return cards.clone();
+        }
         let Some(board_dir) = board_path.parent() else {
-            return BTreeMap::new();
+            return Rc::default();
         };
         let cards_dir = board_dir.join(crate::kanban::KANBAN_CARDS_DIR);
         let mut cards = BTreeMap::new();
@@ -2629,6 +2647,10 @@ impl Vault {
             });
             cards.insert(stem.to_owned(), card);
         }
+        let cards = Rc::new(cards);
+        self.card_cache
+            .borrow_mut()
+            .insert(board_path.to_owned(), cards.clone());
         cards
     }
 
@@ -2675,7 +2697,6 @@ impl Vault {
                 let raw = board.to_toml()?;
                 this.record_kanban(board_path.to_owned(), board, raw);
             }
-            this.reindex_boards_recorded();
             Ok(())
         })
     }
@@ -2705,7 +2726,6 @@ impl Vault {
                 let md = card.to_markdown()?;
                 this.record_entry(card_path, md);
             }
-            this.reindex_boards_recorded();
             Ok(())
         })
     }
@@ -2726,7 +2746,6 @@ impl Vault {
             if this.entries.contains_key(&card_path) {
                 this.record_remove_entry(&card_path);
             }
-            this.reindex_boards_recorded();
             Ok(())
         })
     }
@@ -2759,7 +2778,6 @@ impl Vault {
             }
             let raw = board.to_toml()?;
             this.record_kanban(board_path.to_owned(), board, raw);
-            this.reindex_boards_recorded();
             Ok(())
         })
     }

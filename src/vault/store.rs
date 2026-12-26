@@ -93,7 +93,8 @@ impl VaultPatch {
         }
         let mut wiki_changed = false;
         let mut exports_changed = false;
-        let mut boards_changed = false;
+        let mut card_folders_changed = false;
+        let mut media_changed = false;
         for folder in &self.folders {
             for ancestor in folder.path.ancestors() {
                 vault.folders.insert(ancestor.to_owned());
@@ -115,7 +116,7 @@ impl VaultPatch {
                         size: asset.bytes.len() as u64,
                     },
                 );
-                boards_changed = true;
+                media_changed = true;
             }
         }
         for (from, to) in &self.asset_moves {
@@ -124,12 +125,12 @@ impl VaultPatch {
             }
             if let Some(entry) = vault.assets.remove(from) {
                 vault.assets.insert(to.clone(), entry);
-                boards_changed = true;
+                media_changed = true;
             } else if let Some(kind) = classify_asset(to) {
                 vault
                     .assets
                     .insert(to.clone(), AssetEntry { kind, size: 0 });
-                boards_changed = true;
+                media_changed = true;
             }
         }
         for change in &self.files {
@@ -150,7 +151,7 @@ impl VaultPatch {
                 } else {
                     vault.moodboards.remove(&change.path);
                 }
-                boards_changed = true;
+                media_changed = true;
                 continue;
             }
             if change
@@ -170,7 +171,8 @@ impl VaultPatch {
                 } else {
                     vault.kanbans.remove(&change.path);
                 }
-                boards_changed = true;
+                card_folders_changed |= change.before.is_none() || change.after.is_none();
+                media_changed = true;
                 continue;
             }
             if change
@@ -235,8 +237,10 @@ impl VaultPatch {
                 vault.invalidate_references();
             }
         }
-        if boards_changed {
+        if card_folders_changed {
             vault.index_boards();
+        } else if media_changed {
+            vault.invalidate_references();
         }
         if wiki_changed {
             vault.index_wiki();
@@ -591,6 +595,23 @@ impl Vault {
         &mut self,
         op: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<(VaultPatch, T)> {
+        self.record_patch(op, false)
+    }
+
+    /// Keep a successful edit visible while a mobile board save is queued.
+    /// This avoids undoing the edit and parsing the same manifest again.
+    pub(crate) fn stage_board_edit<T>(
+        &mut self,
+        op: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<(VaultPatch, T)> {
+        self.record_patch(op, true)
+    }
+
+    fn record_patch<T>(
+        &mut self,
+        op: impl FnOnce(&mut Self) -> Result<T>,
+        keep_changes: bool,
+    ) -> Result<(VaultPatch, T)> {
         debug_assert!(self.recorder.0.is_none(), "nested Vault::plan call");
         let saved_revision = self.reference_revision.clone();
         self.recorder.0 = Some(PatchRecorder::default());
@@ -602,7 +623,9 @@ impl Vault {
         } else {
             None
         };
-        self.rollback_recorder(recorder, saved_revision);
+        if !keep_changes || result.is_err() {
+            self.rollback_recorder(recorder, saved_revision);
+        }
         let value = result?;
         Ok((patch.unwrap(), value))
     }
