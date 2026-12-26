@@ -128,7 +128,9 @@ mod tests {
         let third = unique_named_asset_path(folder, Some("Hero Sketch"), "png", &existing);
         assert_eq!(third, PathBuf::from("Assets/hero-sketch-3.png"));
         let fallback = unique_named_asset_path(folder, Some("!!!"), "webp", &existing);
-        assert!(fallback.to_string_lossy().starts_with("Assets/asset-"));
-        assert!(fallback.to_string_lossy().ends_with(".webp"));
+        assert_eq!(fallback.parent(), Some(folder));
+        let name = fallback.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("asset-"));
+        assert!(name.ends_with(".webp"));
     }
 }
