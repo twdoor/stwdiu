@@ -4,6 +4,7 @@ type MobileExportTarget = (
     PathBuf,
 );
 
+mod board_picker;
 mod boards;
 pub(super) mod drag;
 mod kanban;
@@ -127,6 +128,7 @@ pub(super) struct Mobile {
     pub(super) forgetting: Option<u64>,
     working: Option<WorkingFile>,
     boards: boards::BoardWrites,
+    board_picker: Option<board_picker::BoardPicker>,
     saving: bool,
     save_again: bool,
     after_save: Option<Destination>,
@@ -190,6 +192,7 @@ impl Workspace {
             forgetting: None,
             working: None,
             boards: Default::default(),
+            board_picker: None,
             saving: false,
             save_again: false,
             after_save: None,
@@ -415,6 +418,7 @@ impl Workspace {
         if self.phone().library.current.id() != location.id() {
             self.phone_mut().forward.clear();
         }
+        self.phone_mut().board_picker = None;
         self.phone_mut().library.current = location;
         self.set_mobile_media(cx);
         if let Err(error) = self.phone().library.save(&self.config_dir) {
@@ -1351,6 +1355,11 @@ impl Workspace {
 
     fn mobile_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.phone_mut().wiki_preview.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.phone_mut().board_picker.take().is_some() {
+            window.focus(&self.focus, cx);
             cx.notify();
             return;
         }

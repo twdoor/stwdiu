@@ -9200,7 +9200,10 @@ fn native_moodboard_canvas_items_columns_connectors_subboards_and_undo(cx: &mut 
                 width: 3.0,
                 points: vec![(10.0, 300.0), (120.0, 320.0)],
             });
-            view.moodboard_panes[0].history.push(before);
+            view.moodboard_panes[0]
+                .history
+                .borrow_mut()
+                .push(before, &next);
             vault.save_moodboard(&board_path, next).unwrap();
 
             // Verify undo/redo restores cleanly.

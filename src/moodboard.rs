@@ -1,3 +1,4 @@
+use contwr::canvas::dist_to_segment;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -513,7 +514,7 @@ impl Moodboard {
             let Some((a, b)) = self.connector_points(link) else {
                 continue;
             };
-            let d = point_segment_dist(pt, a, b);
+            let d = dist_to_segment(pt, a, b);
             if d <= tol && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
                 best = Some((d, link.id.clone()));
             }
@@ -534,7 +535,7 @@ impl Moodboard {
                 continue;
             }
             for seg in stroke.points.windows(2) {
-                let d = point_segment_dist(pt, seg[0], seg[1]);
+                let d = dist_to_segment(pt, seg[0], seg[1]);
                 if d <= reach && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
                     best = Some((d, stroke.id.clone()));
                 }
@@ -663,27 +664,20 @@ pub fn snap_endpoint(
     }
 }
 
-fn point_segment_dist(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
-    let dx = b.0 - a.0;
-    let dy = b.1 - a.1;
-    let len_sq = dx * dx + dy * dy;
-    if len_sq <= f32::EPSILON {
-        return ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt();
-    }
-    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len_sq).clamp(0.0, 1.0);
-    let proj_x = a.0 + t * dx;
-    let proj_y = a.1 + t * dy;
-    ((p.0 - proj_x).powi(2) + (p.1 - proj_y).powi(2)).sqrt()
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct BoardHistory {
+    head: Option<Moodboard>,
     undo: Vec<Moodboard>,
     redo: Vec<Moodboard>,
 }
 
 impl BoardHistory {
-    pub fn push(&mut self, previous: Moodboard) {
+    pub fn push(&mut self, previous: Moodboard, current: &Moodboard) {
+        // A pin, link rewrite or other edit outside this history starts a new sequence.
+        if self.head.as_ref() != Some(&previous) {
+            self.undo.clear();
+        }
+        self.head = Some(current.clone());
         if self.undo.len() >= MAX_HISTORY {
             self.undo.remove(0);
         }
@@ -692,13 +686,23 @@ impl BoardHistory {
     }
 
     pub fn undo(&mut self, current: &Moodboard) -> Option<Moodboard> {
+        if self.head.as_ref() != Some(current) {
+            self.clear();
+            return None;
+        }
         let prev = self.undo.pop()?;
+        self.head = Some(prev.clone());
         self.redo.push(current.clone());
         Some(prev)
     }
 
     pub fn redo(&mut self, current: &Moodboard) -> Option<Moodboard> {
+        if self.head.as_ref() != Some(current) {
+            self.clear();
+            return None;
+        }
         let next = self.redo.pop()?;
+        self.head = Some(next.clone());
         self.undo.push(current.clone());
         Some(next)
     }
@@ -711,8 +715,8 @@ impl BoardHistory {
         !self.redo.is_empty()
     }
 
-    #[allow(dead_code)]
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
+        self.head = None;
         self.undo.clear();
         self.redo.clear();
     }
@@ -918,8 +922,9 @@ mod tests {
         assert_eq!(board.hit_test_stroke((50.0, 250.0), 4.0), None);
 
         let mut history = BoardHistory::default();
-        history.push(board.clone());
+        let previous = board.clone();
         assert!(board.delete_item(&a));
+        history.push(previous, &board);
         assert!(board.links.is_empty());
         let restored = history.undo(&board).unwrap();
         assert_eq!(restored.items.len(), 2);
@@ -927,5 +932,9 @@ mod tests {
         let redone = history.redo(&restored).unwrap();
         assert_eq!(redone.items.len(), 1);
         assert!(redone.links.is_empty());
+        let mut external = redone;
+        external.title.push_str(" changed elsewhere");
+        assert!(history.undo(&external).is_none());
+        assert!(!history.can_undo());
     }
 }

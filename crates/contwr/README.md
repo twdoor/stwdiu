@@ -10,6 +10,16 @@
 - **Declarative & Lua/Luau UI:** Optional `lua` feature (`lua54` / `luau`) provides VM-agnostic UI builders with fluent chainable modifiers and custom host node hooks via `ViewNode<Ext>` and `ViewHost<Ext>`.
 - **Rich Markdown & Canvas:** Bundled parser, AST, RaTeX math, Mermaid diagrams, `MarkdownRenderer`, and `InfiniteCanvas`.
 
+## Board and editor components
+
+- `canvas::Viewport` maps canvas coordinates to screen coordinates. `canvas::Pinch` tracks a moving touch midpoint and applies zoom within the host's limits. Keep one gesture state per canvas. `InfiniteCanvas` handles mouse, wheel and pinch input for arbitrary layers.
+- `canvas::Frame`, `ResizeHandle`, snapping guides, connector routing and stroke geometry operate on coordinates. The host chooses which objects participate in selection, snapping and undo.
+- `kanban::Layout<T>` collects lane and card bounds during layout. Use `destination` for both the insertion marker and the final drop. The index excludes the dragged card. `CardStack` scrolls a lane independently and `DragMotion` distinguishes a click from a drag.
+- `controls::Picker` manages a search field and a virtualized result list. The host supplies ranked results and handles the selection. `display::gallery_tile` and `display::labeled_swatch` accept resolved content and support host click handlers.
+- `markdown::list_edit` computes list continuation for physical and software keyboards, iterates task items and toggles checkboxes without changing surrounding text.
+
+Document identifiers, persistence, platform storage, navigation and edit history belong to the embedding application.
+
 ## Quick start
 
 ```rust,ignore

@@ -6,7 +6,7 @@ use gpui::{
     ScrollDelta, ScrollEvent, Styled, Window, canvas, div,
 };
 
-use super::Viewport;
+use super::{Pinch, Viewport};
 
 type OnViewport = Rc<dyn Fn(Viewport, &mut Window, &mut App)>;
 
@@ -14,7 +14,7 @@ type OnViewport = Rc<dyn Fn(Viewport, &mut Window, &mut App)>;
 struct DragState {
     dragging: bool,
     last: Point<Pixels>,
-    origin: Point<Pixels>,
+    pinch: Pinch,
 }
 
 /// An interactive pan-and-zoom canvas plane hosting arbitrary positioned layers.
@@ -52,16 +52,11 @@ impl InfiniteCanvas {
 
 impl RenderOnce for InfiniteCanvas {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let drag = window.use_keyed_state(
-            (self.id.clone(), "drag"),
-            cx,
-            |_, _| DragState::default(),
-        );
-        let origin_state = window.use_keyed_state(
-            (self.id.clone(), "origin"),
-            cx,
-            |_, _| Bounds::<Pixels>::default(),
-        );
+        let drag =
+            window.use_keyed_state((self.id.clone(), "drag"), cx, |_, _| DragState::default());
+        let origin_state = window.use_keyed_state((self.id.clone(), "origin"), cx, |_, _| {
+            Bounds::<Pixels>::default()
+        });
         let viewport = self.viewport;
         let on_viewport = self.on_viewport;
 
@@ -70,6 +65,10 @@ impl RenderOnce for InfiniteCanvas {
         let move_drag = drag.clone();
         let up_drag = drag.clone();
         let move_cb = on_viewport.clone();
+        let pinch_drag = drag.clone();
+        let pinch_cb = on_viewport.clone();
+        let pinch_origin = origin_state.clone();
+        let middle_drag = drag.clone();
         let wheel_cb = on_viewport.clone();
         let wheel_origin = origin_state.clone();
 
@@ -87,7 +86,6 @@ impl RenderOnce for InfiniteCanvas {
                 down_drag.update(cx, |state, cx| {
                     state.dragging = true;
                     state.last = event.position;
-                    state.origin = event.position;
                     cx.notify();
                 });
             })
@@ -95,7 +93,6 @@ impl RenderOnce for InfiniteCanvas {
                 drag.update(cx, |state, cx| {
                     state.dragging = true;
                     state.last = event.position;
-                    state.origin = event.position;
                     cx.notify();
                 });
             })
@@ -125,6 +122,24 @@ impl RenderOnce for InfiniteCanvas {
                         cx.notify();
                     }
                 });
+            })
+            .on_mouse_up(MouseButton::Middle, move |_: &MouseUpEvent, _, cx| {
+                middle_drag.update(cx, |state, cx| {
+                    state.dragging = false;
+                    cx.notify();
+                });
+            })
+            .on_pinch(move |event, window, cx| {
+                let Some(cb) = &pinch_cb else { return };
+                let origin = pinch_origin.read(cx).origin;
+                let next = pinch_drag.update(cx, |state, _| {
+                    state.dragging = false;
+                    state
+                        .pinch
+                        .apply(viewport, event, origin, Viewport::ZOOMS, window)
+                });
+                cb(next, window, cx);
+                cx.stop_propagation();
             })
             .on_scroll(move |event: &ScrollEvent, window, cx| {
                 let Some(cb) = &wheel_cb else {

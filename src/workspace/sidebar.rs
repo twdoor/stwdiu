@@ -24,6 +24,7 @@ use contwr::theme::{Elevation, corner_radius};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum VaultDragKind {
     Document,
+    Image,
     WikiFolder,
     Moodboard,
     Kanban,

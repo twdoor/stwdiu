@@ -1,3 +1,4 @@
+use contwr::kanban::{Card, CardStack, Drag, DragMotion, trash_bounds};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -19,8 +20,7 @@ use contwr::{
 use gpui::{
     AnyElement, App, Axis, Bounds, ClickEvent, Context, DispatchPhase, Div, Entity, FontWeight,
     Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
-    ScrollHandle, SharedString, Subscription, Window, canvas, div, img, point, prelude::*, px,
-    relative, size,
+    ScrollHandle, SharedString, Subscription, Window, canvas, div, img, prelude::*, px, relative,
 };
 
 use super::{
@@ -173,111 +173,18 @@ pub(super) struct NativeCardDrag {
     from_index: usize,
     title: String,
     bounds: Bounds<Pixels>,
-    start: Point<Pixels>,
-    position: Point<Pixels>,
-    moving: bool,
+    motion: DragMotion,
 }
 
-struct LayoutCard {
-    id: String,
-    column: String,
-    index: usize,
-    bounds: Bounds<Pixels>,
-}
+type NativeLayout = contwr::kanban::Layout<String>;
 
-#[derive(Default)]
-struct NativeLayout {
-    lanes: Vec<(String, Bounds<Pixels>)>,
-    cards: Vec<LayoutCard>,
-    stacks: Vec<ScrollHandle>,
-}
-
-struct DropSpot<'a> {
-    column: &'a str,
-    index: usize,
-    marker: Bounds<Pixels>,
-}
-
-fn trash_bounds(view: Bounds<Pixels>) -> Bounds<Pixels> {
-    Bounds::new(
-        point(view.right() - px(68.), view.bottom() - px(68.)),
-        size(px(56.), px(56.)),
-    )
-}
-
-impl NativeLayout {
-    fn destination(&self, drag: &NativeCardDrag, view: Bounds<Pixels>) -> Option<DropSpot<'_>> {
-        let pos = drag.position;
-        if !view.contains(&pos) || trash_bounds(view).contains(&pos) {
-            return None;
+impl NativeCardDrag {
+    fn placement(&self) -> Drag<'_> {
+        Drag {
+            lane: &self.from_column,
+            index: self.from_index,
+            position: self.motion.position,
         }
-        let (column, bounds) = self
-            .lanes
-            .iter()
-            .find(|(_, b)| pos.x >= b.left() && pos.x < b.right())?;
-        let mut y = bounds.top() + px(48.);
-        let mut index = 0usize;
-        for card in self
-            .cards
-            .iter()
-            .filter(|c| &c.column == column && c.id != drag.card_id)
-        {
-            let removed = usize::from(drag.from_column == *column && drag.from_index < card.index);
-            if pos.y < card.bounds.center().y {
-                index = card.index - removed;
-                y = card.bounds.top() - px(4.);
-                break;
-            }
-            index = card.index + 1 - removed;
-            y = card.bounds.bottom() + px(4.);
-        }
-        if let Some(stack) = self
-            .stacks
-            .iter()
-            .map(|s| s.bounds())
-            .find(|b| b.left() >= bounds.left() && b.right() <= bounds.right())
-        {
-            y = y.clamp(stack.top(), stack.bottom());
-        }
-        let marker = Bounds::new(
-            point(bounds.left() + px(10.), y - px(1.5)),
-            size(bounds.size.width - px(20.), px(3.)),
-        );
-        Some(DropSpot {
-            column,
-            index,
-            marker,
-        })
-    }
-
-    fn edge_scroll(
-        &self,
-        board: &ScrollHandle,
-        pos: Point<Pixels>,
-    ) -> Option<(ScrollHandle, Point<Pixels>)> {
-        fn edge(position: Pixels, start: Pixels, end: Pixels) -> Pixels {
-            if position < start + px(32.) {
-                px(8.)
-            } else if position > end - px(32.) {
-                -px(8.)
-            } else {
-                px(0.)
-            }
-        }
-        let view = board.bounds();
-        if !view.contains(&pos) || trash_bounds(view).contains(&pos) {
-            return None;
-        }
-        let dx = edge(pos.x, view.left(), view.right());
-        if dx != px(0.) {
-            return Some((board.clone(), point(dx, px(0.))));
-        }
-        let stack = self
-            .stacks
-            .iter()
-            .find(|s| pos.x >= s.bounds().left() && pos.x < s.bounds().right())?;
-        let dy = edge(pos.y, stack.bounds().top(), stack.bounds().bottom());
-        (dy != px(0.)).then(|| (stack.clone(), point(px(0.), dy)))
     }
 }
 
@@ -403,7 +310,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.native_kanban[slot].board_path.as_deref() != Some(board_path) {
-            let _ = self.flush_kanban_drawer(slot, cx);
             self.native_kanban[slot].reset();
             self.native_kanban[slot].board_path = Some(board_path.to_owned());
             let bp = board_path.to_owned();
@@ -853,14 +759,9 @@ impl Workspace {
         else {
             return false;
         };
-        let moved = (position.x - drag.start.x)
-            .abs()
-            .max((position.y - drag.start.y).abs())
-            >= px(5.);
-        drag.moving |= moved;
-        drag.position = position;
+        drag.motion.update(position);
         if phase == DragPhase::Moved {
-            if drag.moving {
+            if drag.motion.moving {
                 cx.notify();
             }
             return true;
@@ -870,7 +771,7 @@ impl Workspace {
         if phase != DragPhase::Ended {
             return true;
         }
-        if !drag.moving {
+        if !drag.motion.moving {
             return false;
         }
         let view = self.native_kanban[slot].scroll.bounds();
@@ -895,10 +796,10 @@ impl Workspace {
             );
             return true;
         }
-        if let Some(spot) = layout.destination(&drag, view) {
+        if let Some(spot) = layout.destination(drag.placement(), view) {
             let unfiltered_manual = self.native_kanban[slot].sort == CardSort::Manual
                 && self.native_kanban[slot].filter(cx).is_empty();
-            let to_column = spot.column.to_owned();
+            let to_column = spot.lane.to_owned();
             let index = unfiltered_manual.then_some(spot.index);
             if drag.from_column != to_column || index.is_some_and(|i| i != drag.from_index) {
                 let bp = drag.board_path.clone();
@@ -918,7 +819,7 @@ impl Workspace {
         true
     }
 
-    fn drop_vault_item_on_kanban_column(
+    pub(super) fn drop_vault_item_on_kanban_column(
         &mut self,
         board_path: PathBuf,
         column_id: String,
@@ -941,7 +842,10 @@ impl Workspace {
                     },
                 );
             }
-            VaultDragKind::Document | VaultDragKind::Moodboard | VaultDragKind::Kanban => {
+            VaultDragKind::Document
+            | VaultDragKind::Image
+            | VaultDragKind::Moodboard
+            | VaultDragKind::Kanban => {
                 if drag.kind == VaultDragKind::Kanban && drag.path == board_path {
                     return;
                 }
@@ -1591,7 +1495,7 @@ impl Workspace {
         let colors = &cx.theme().colors;
         let state = &self.native_kanban[slot];
         let scroll = &state.scroll;
-        let layout = Rc::new(RefCell::new(NativeLayout::default()));
+        let layout = Rc::new(RefCell::new(NativeLayout::new(px(48.), px(8.))));
 
         let col_count = board.columns.len();
         let columns: Vec<AnyElement> = board
@@ -1655,7 +1559,7 @@ impl Workspace {
         let dragging = self
             .native_kanban_drag
             .as_ref()
-            .filter(|d| d.slot == slot && d.board_path == board_path && d.moving);
+            .filter(|d| d.slot == slot && d.board_path == board_path && d.motion.moving);
 
         let event_layer = {
             let ws = cx.weak_entity();
@@ -1745,10 +1649,10 @@ impl Workspace {
             .when_some(dragging, |panel, drag| {
                 let view = scroll.bounds();
                 let rect = drag.bounds;
-                let origin = rect.origin + (drag.position - drag.start) - view.origin;
+                let origin = rect.origin + drag.motion.delta() - view.origin;
                 let trash = trash_bounds(view);
-                let hot = trash.contains(&drag.position);
-                let pos = drag.position;
+                let hot = trash.contains(&drag.motion.position);
+                let pos = drag.motion.position;
                 let accent = colors.accent;
                 let scroll_handle = scroll.clone();
                 let ws = cx.weak_entity();
@@ -1760,29 +1664,20 @@ impl Workspace {
                             |_, _, _| {},
                             move |_, _, window, _| {
                                 let frame = layout.borrow();
-                                if let Some(spot) = frame.destination(&marker_drag, view) {
+                                if let Some(spot) = frame.destination(marker_drag.placement(), view)
+                                {
                                     window.paint_quad(gpui::fill(spot.marker, accent));
                                 }
-                                let Some((target_scroll, delta)) =
-                                    frame.edge_scroll(&scroll_handle, pos)
-                                else {
+                                let Some(scroll) = frame.edge_scroll(&scroll_handle, pos) else {
                                     return;
                                 };
                                 window.on_next_frame(move |_, cx| {
                                     let _ = ws.update(cx, |view, cx| {
-                                        if view
-                                            .native_kanban_drag
-                                            .as_ref()
-                                            .is_some_and(|d| d.moving && d.position == pos)
+                                        if view.native_kanban_drag.as_ref().is_some_and(|d| {
+                                            d.motion.moving && d.motion.position == pos
+                                        }) && scroll.apply()
                                         {
-                                            let mut offset = target_scroll.offset();
-                                            let max = target_scroll.max_offset();
-                                            offset.x = (offset.x + delta.x).clamp(-max.x, px(0.));
-                                            offset.y = (offset.y + delta.y).clamp(-max.y, px(0.));
-                                            if offset != target_scroll.offset() {
-                                                target_scroll.set_offset(offset);
-                                                cx.notify();
-                                            }
+                                            cx.notify();
                                         }
                                     });
                                 });
@@ -2318,7 +2213,8 @@ impl Workspace {
             })
             .when_some(import_picker, |c, picker| c.child(picker))
             .when(!lane_cards.is_empty(), |c| {
-                c.child(NativeCardStack {
+                c.child(CardStack {
+                    editing: None,
                     layout: layout.clone(),
                     id: format!("native-stack-{slot}-{}", col.id).into(),
                     cards: lane_cards,
@@ -2378,7 +2274,10 @@ impl Workspace {
             || card.meta.estimate.is_some();
 
         let dragging_this = self.native_kanban_drag.as_ref().is_some_and(|d| {
-            d.slot == slot && d.board_path == board_path && d.card_id == card.meta.id && d.moving
+            d.slot == slot
+                && d.board_path == board_path
+                && d.card_id == card.meta.id
+                && d.motion.moving
         });
 
         let drag_bp = board_path.to_owned();
@@ -2422,14 +2321,15 @@ impl Workspace {
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |bounds, _, _, _| {
+                    move |bounds, _, window, _| {
                         *bounds_cell.borrow_mut() = bounds;
-                        track_layout.borrow_mut().cards.push(LayoutCard {
-                            id: track_id,
-                            column: track_col,
+                        track_layout.borrow_mut().cards.push(Rc::new(Card {
+                            data: track_id,
+                            lane: track_col,
                             index,
                             bounds,
-                        });
+                            visible: bounds.intersect(&window.content_mask().bounds),
+                        }));
                     },
                 )
                 .absolute()
@@ -2444,7 +2344,7 @@ impl Workspace {
                             .borrow()
                             .cards
                             .iter()
-                            .any(|c| c.id == drag_id)
+                            .any(|c| c.data == drag_id)
                     {
                         view.native_kanban_drag = Some(NativeCardDrag {
                             slot,
@@ -2454,9 +2354,7 @@ impl Workspace {
                             from_index: index,
                             title: drag_title.clone(),
                             bounds,
-                            start: event.position,
-                            position: event.position,
-                            moving: false,
+                            motion: DragMotion::pressed(event.position),
                         });
                     }
                 }),
@@ -3141,7 +3039,9 @@ impl Workspace {
                         IconName::ExternalLink,
                         cx,
                         move |view, window, cx| {
-                            let _ = view.flush_kanban_drawer(slot, cx);
+                            if !view.flush_kanban_drawer(slot, cx) {
+                                return;
+                            }
                             view.open_link(slot, open_md_path.clone(), false, window, cx);
                         },
                     ))
@@ -3690,8 +3590,11 @@ impl Workspace {
                                                                             v, &target,
                                                                         )
                                                                     });
-                                                                let _ = view
-                                                                    .flush_kanban_drawer(slot, cx);
+                                                                if !view
+                                                                    .flush_kanban_drawer(slot, cx)
+                                                                {
+                                                                    return;
+                                                                }
                                                                 match page {
                                                                     Some(Page::Document(doc)) => {
                                                                         view.open_link(
@@ -3812,32 +3715,60 @@ enum DragPhase {
     Cancelled,
 }
 
-#[derive(IntoElement)]
-struct NativeCardStack {
-    layout: Rc<RefCell<NativeLayout>>,
-    id: SharedString,
-    cards: Vec<AnyElement>,
-}
+#[cfg(test)]
+mod board_regressions {
+    use super::*;
+    use gpui::{TestAppContext, size};
 
-impl RenderOnce for NativeCardStack {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(self.id, cx, |_, _| ScrollHandle::new());
-        let scroll = state.read(cx).clone();
-        self.layout.borrow_mut().stacks.push(scroll.clone());
-        column()
-            .relative()
-            .min_h_0()
-            .child(
-                column()
-                    .id("native-cards")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .restrict_scroll_to_axis()
-                    .track_scroll(&scroll)
-                    .gap_2()
-                    .children(self.cards.into_iter().map(|card| div().flex_none().child(card))),
+    #[gpui::test]
+    fn invalid_estimate_preserves_draft_on_navigation(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(dir.path()).unwrap();
+        let board = vault.create_kanban(Path::new("Kanban"), "Alpha").unwrap();
+        let b2 = vault.create_kanban(Path::new("Kanban"), "Beta").unwrap();
+        let p = vault
+            .create_kanban_card(
+                &board,
+                "backlog",
+                crate::kanban::KanbanCard::parse("", "ship").unwrap(),
             )
-            .child(scroll_edges(&scroll, cx.theme().colors.sunken))
-            .child(Scrollbar::new("native-card-scrollbar", &scroll, Axis::Vertical).auto())
+            .unwrap();
+        cx.update(contwr::init_for_tests);
+        let handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            Workspace::with_config_dir(
+                Some(dir.path().to_owned()),
+                config.path().to_owned(),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        handle
+            .update(cx, |view, window, cx| {
+                view.navigate(0, Page::Kanban(board.clone()), window, cx);
+                view.open_kanban_card_drawer(0, board.clone(), "ship".into(), window, cx);
+                let d = view.native_kanban[0].drawer.as_mut().unwrap();
+                d.body_input
+                    .update(cx, |i, cx| i.set_text("important draft", window, cx));
+                d.estimate_input
+                    .update(cx, |i, cx| i.set_text("1.5", window, cx));
+                d.dirty = true;
+                view.navigate(0, Page::Kanban(b2.clone()), window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        handle
+            .update(cx, |view, _, cx| {
+                let saved = Vault::open(dir.path()).unwrap().entries[&p]
+                    .text
+                    .contains("important draft");
+                let retained = view.native_kanban[0]
+                    .drawer
+                    .as_ref()
+                    .is_some_and(|d| d.body_input.read(cx).text().contains("important draft"));
+                assert!(saved || retained, "draft lost");
+            })
+            .unwrap();
     }
 }

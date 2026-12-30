@@ -2066,6 +2066,9 @@ impl contwr::declarative::ViewHost<StwdiuNode> for StwdiuViewHost<'_, '_> {
                     SharedString::from(format!("{id_prefix}-wb-{id}")),
                     board.clone(),
                     super::plugin_links::PluginLinks::new(slot, self.cx),
+                    self.workspace.mobile.is_some()
+                        && slot == 0
+                        && self.workspace.panes[slot].document().is_some(),
                 );
                 if let Some(action) = on_change.clone() {
                     let ws = self.cx.weak_entity();

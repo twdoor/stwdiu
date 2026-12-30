@@ -2,6 +2,7 @@ use std::path::Path;
 
 use contwr::{
     controls::{Button, ButtonVariant, Checkbox},
+    display::{gallery, gallery_tile, labeled_swatch},
     icons::IconName,
     layout::{column, icon, row, small_label},
     theme::{ActiveTheme, ControlSize, IconSize, corner_radius},
@@ -642,16 +643,8 @@ impl Workspace {
                 .child("Gallery embed: add relative image paths")
                 .into_any_element();
         }
-        row()
+        gallery(cx)
             .debug_selector(move || format!("embed-gallery-{block_index}"))
-            .w_full()
-            .flex_wrap()
-            .gap_2()
-            .p_2()
-            .rounded(corner_radius(cx))
-            .bg(colors.surface)
-            .border_1()
-            .border_color(colors.border)
             .children(spec.items.into_iter().enumerate().map(|(idx, item)| {
                 let resolved = vault
                     .resolve_embed_target(path, &item.path, None)
@@ -663,75 +656,26 @@ impl Workspace {
                         .unwrap_or(&item.path)
                         .to_owned()
                 });
-                let has_file = resolved.is_some();
-                stop_mouse_down(
-                    column()
-                        .id(SharedString::from(format!(
-                            "embed-gallery-item-{block_index}-{idx}"
-                        )))
-                        .w(tile_w)
-                        .gap_1()
-                        .p_1()
-                        .rounded(corner_radius(cx))
-                        .bg(colors.sunken)
-                        .border_1()
-                        .border_color(colors.border)
-                        .when_else(
-                            has_file,
-                            |tile| {
-                                let file = resolved.unwrap();
-                                let alt = caption.clone();
-                                tile.cursor_pointer()
-                                    .child(
-                                        img(file.clone())
-                                            .w_full()
-                                            .h(px(112.))
-                                            .object_fit(ObjectFit::Cover)
-                                            .rounded(corner_radius(cx)),
-                                    )
-                                    .on_click(cx.listener(move |view, _, window, cx| {
-                                        cx.stop_propagation();
-                                        view.open_vault_image_preview(
-                                            slot,
-                                            alt.clone(),
-                                            file.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                            },
-                            |tile| {
-                                tile.child(
-                                    column()
-                                        .w_full()
-                                        .h(px(112.))
-                                        .justify_center()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(icon(IconName::Image, colors.fg_muted))
-                                        .child(
-                                            div()
-                                                .px_2()
-                                                .truncate()
-                                                .w_full()
-                                                .text_size(px(11.))
-                                                .text_color(colors.fg_muted)
-                                                .child(item.path.clone()),
-                                        ),
-                                )
-                            },
-                        )
-                        .when_some(item.caption, |tile, cap| {
-                            tile.child(
-                                div()
-                                    .px_1()
-                                    .truncate()
-                                    .text_size(px(11.))
-                                    .text_color(colors.fg_muted)
-                                    .child(cap),
-                            )
-                        }),
-                )
+                let tile = gallery_tile(
+                    SharedString::from(format!("embed-gallery-item-{block_index}-{idx}")),
+                    tile_w,
+                    resolved.clone().ok_or_else(|| item.path.into()),
+                    item.caption,
+                    cx,
+                );
+                stop_mouse_down(tile.when_some(resolved, |tile, file| {
+                    tile.cursor_pointer()
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            cx.stop_propagation();
+                            view.open_vault_image_preview(
+                                slot,
+                                caption.clone(),
+                                file.clone(),
+                                window,
+                                cx,
+                            );
+                        }))
+                }))
             }))
             .into_any_element()
     }
@@ -768,37 +712,34 @@ impl Workspace {
             .border_1()
             .border_color(colors.border)
             .child(small_label("Palette", colors.fg_muted))
-            .child(row().flex_wrap().gap_2().children(spec.entries.into_iter().enumerate().map(|(idx, entry)| {
-                let swatch = parse_board_color(&entry.color, colors);
-                let value = entry.color.clone();
-                let copy_value = value.clone();
-                stop_mouse_down(
-                    column()
-                        .id(SharedString::from(format!("embed-swatch-{block_index}-{idx}")))
-                        .w(px(84.))
-                        .overflow_hidden()
-                        .rounded(corner_radius(cx))
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.sunken)
-                        .cursor_pointer()
-                        .child(div().w_full().h(px(38.)).bg(swatch))
-                        .child(
-                            column()
-                                .px_1p5()
-                                .py_1()
-                                .child(div().truncate().text_size(px(11.)).font_weight(FontWeight::MEDIUM).child(value))
-                                .when_some(entry.label, |c, label| {
-                                    c.child(div().truncate().text_size(px(10.)).text_color(colors.fg_muted).child(label))
-                                }),
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(spec.entries.into_iter().enumerate().map(|(idx, entry)| {
+                        let swatch = parse_board_color(&entry.color, colors);
+                        let copy_value = entry.color;
+                        stop_mouse_down(
+                            labeled_swatch(
+                                SharedString::from(format!("embed-swatch-{block_index}-{idx}")),
+                                swatch,
+                                copy_value.clone(),
+                                entry.label,
+                                cx,
+                            )
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_value.clone(),
+                                    ));
+                                    view.set_notice(format!("Copied {copy_value}"), cx);
+                                },
+                            )),
                         )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy_value.clone()));
-                            view.set_notice(format!("Copied {copy_value}"), cx);
-                        })),
-                )
-            })))
+                    })),
+            )
             .into_any_element()
     }
 }

@@ -31,7 +31,31 @@
                  },
 --- a/src/android/window.rs
 +++ b/src/android/window.rs
-@@ -1794,7 +1794,10 @@
+@@ -1744,7 +1744,22 @@
+                     cb(gpui::PlatformInput::Touch(event));
+                 });
+                 if let Some(input) = pinch_step {
+-                    cb(input);
++                    // A canvas claiming the pinch owns both fingers. Cancel GPUI's
++                    // one-finger recognizer before another move can pan or fling.
++                    // Keep the Android IDs alive for PinchTracker until lift.
++                    if cb(input).default_prevented && phase == gpui::TouchPhase::Started {
++                        for &id in active_touches.values() {
++                            let cancel = gpui::TouchEvent {
++                                id,
++                                phase: gpui::TouchPhase::Cancelled,
++                                position: gpui::point(gpui::px(touch.x / scale), gpui::px(touch.y / scale)),
++                                ..Default::default()
++                            };
++                            fling_guard.relay(cancel, &mut next_touch_id, |event| {
++                                cb(gpui::PlatformInput::Touch(event));
++                            });
++                        }
++                    }
+                 }
+                 if ending {
+                     active_touches.remove(&touch.id);
+@@ -1794,7 +1809,10 @@
                      gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
                          keystroke,
                          is_held: false,

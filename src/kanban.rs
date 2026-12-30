@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use contwr::markdown::list_edit::{checkboxes, toggle_checkbox};
 use serde::{Deserialize, Serialize};
 
 use crate::vault::{normalized_join, portable_path, relative_path};
@@ -664,58 +665,24 @@ impl KanbanCard {
     }
 
     pub fn checklist_items(&self) -> Vec<CardChecklistItem> {
-        let mut items = Vec::new();
-        let mut fence: Option<(u8, usize)> = None;
-        for line in self.body.split('\n') {
-            let trimmed = line.trim_end_matches('\r');
-            if update_code_fence(trimmed, &mut fence) || fence.is_some() {
-                continue;
-            }
-            if let Some((check_offset, checked, text_start)) = parse_checkbox_line(trimmed) {
-                let _ = check_offset;
-                items.push(CardChecklistItem {
-                    index: items.len(),
-                    checked,
-                    text: trimmed[text_start..].to_owned(),
-                });
-            }
-        }
-        items
+        checkboxes(&self.body)
+            .enumerate()
+            .map(|(index, item)| CardChecklistItem {
+                index,
+                checked: item.checked,
+                text: item.text.to_owned(),
+            })
+            .collect()
     }
 
     pub fn checklist_progress(&self) -> (usize, usize) {
-        let items = self.checklist_items();
-        let done = items.iter().filter(|item| item.checked).count();
-        (done, items.len())
+        checkboxes(&self.body).fold((0, 0), |(done, count), item| {
+            (done + usize::from(item.checked), count + 1)
+        })
     }
 
     pub fn toggle_checklist_item(&mut self, item_index: usize) -> bool {
-        let mut seen = 0usize;
-        let mut fence: Option<(u8, usize)> = None;
-        let mut offset = 0usize;
-        let mut target_byte: Option<(usize, u8)> = None;
-        for chunk in self.body.split_inclusive('\n') {
-            let trimmed = chunk.trim_end_matches(['\r', '\n']);
-            if !update_code_fence(trimmed, &mut fence)
-                && fence.is_none()
-                && let Some((check_offset, checked, _)) = parse_checkbox_line(trimmed)
-            {
-                if seen == item_index {
-                    target_byte = Some((offset + check_offset, if checked { b' ' } else { b'x' }));
-                    break;
-                }
-                seen += 1;
-            }
-            offset += chunk.len();
-        }
-        let Some((pos, byte)) = target_byte else {
-            return false;
-        };
-        // SAFETY: replacing an ASCII byte (' ' / 'x' / 'X') with an ASCII byte preserves UTF-8.
-        unsafe {
-            self.body.as_bytes_mut()[pos] = byte;
-        }
-        true
+        toggle_checkbox(&mut self.body, item_index)
     }
 
     pub fn referenced_paths(&self, card_path: &Path) -> Vec<PathBuf> {
@@ -829,47 +796,34 @@ impl KanbanCard {
         }
 
         let mut seen_targets: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-        let mut out_lines: Vec<String> = Vec::new();
-        let mut fence: Option<(u8, usize)> = None;
-        let had_trailing_newline = self.body.ends_with('\n');
-        let had_body = !self.body.is_empty();
-
-        for raw_line in self.body.split('\n') {
-            let line = raw_line.trim_end_matches('\r');
-            if update_code_fence(line, &mut fence) || fence.is_some() {
-                out_lines.push(line.to_owned());
-                continue;
-            }
-            if let Some((_, _, text_start)) = parse_checkbox_line(line)
-                && let Some((target_raw, span)) = first_wikilink(&line[text_start..])
+        let mut replacements = Vec::new();
+        for item in checkboxes(&self.body) {
+            if let Some((target_raw, span)) = first_wikilink(item.text)
                 && let Some(resolved) = normalized_join(card_dir, Path::new(target_raw))
             {
                 seen_targets.insert(resolved.clone());
                 if let Some((title, rel)) = entry_by_path.get(&resolved) {
-                    // Only the generated link belongs to the category. Keep task text,
-                    // whitespace, checkbox style and any other links on the same line.
-                    let mut expected = line.to_owned();
-                    expected.replace_range(
-                        text_start + span.start..text_start + span.end,
-                        &format!("[[{rel}|{title}]]"),
-                    );
-                    if line != expected {
-                        changed = true;
+                    // Only the generated link belongs to the category.
+                    let link = format!("[[{rel}|{title}]]");
+                    if item.text[span.clone()] != link {
+                        replacements.push((
+                            item.text_start + span.start..item.text_start + span.end,
+                            link,
+                        ));
                     }
-                    out_lines.push(expected);
-                    continue;
                 }
             }
-            out_lines.push(line.to_owned());
+        }
+        for (span, link) in replacements.into_iter().rev() {
+            self.body.replace_range(span, &link);
+            changed = true;
         }
 
-        if had_body && had_trailing_newline && out_lines.last().is_some_and(|l| l.is_empty()) {
-            out_lines.pop();
-        }
-        if !had_body {
-            out_lines.clear();
-        }
-
+        let newline = if self.body.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
         for (entry_path, entry_title) in entries {
             let rel = portable_path(&relative_path(card_path, entry_path)).into_owned();
             if !self.meta.links.iter().any(|existing| {
@@ -879,19 +833,16 @@ impl KanbanCard {
                 changed = true;
             }
             if !seen_targets.contains(entry_path) {
-                out_lines.push(format!("- [ ] [[{rel}|{entry_title}]]"));
+                if !self.body.is_empty() && !self.body.ends_with('\n') {
+                    self.body.push_str(newline);
+                }
+                self.body
+                    .push_str(&format!("- [ ] [[{rel}|{entry_title}]]{newline}"));
                 seen_targets.insert(entry_path.clone());
                 changed = true;
             }
         }
 
-        if changed {
-            self.body = if out_lines.is_empty() {
-                String::new()
-            } else {
-                format!("{}\n", out_lines.join("\n"))
-            };
-        }
         changed
     }
 }
@@ -928,49 +879,6 @@ fn split_toml_frontmatter(source: &str) -> Option<(&str, &str)> {
         offset += line.len();
     }
     None
-}
-
-fn update_code_fence(trimmed: &str, fence: &mut Option<(u8, usize)>) -> bool {
-    let leading_spaces = trimmed.bytes().take_while(|&b| b == b' ').count();
-    if leading_spaces > 3 {
-        return false;
-    }
-    let content = &trimmed[leading_spaces..];
-    if let Some(&(ch, len)) = fence.as_ref() {
-        let run = content.bytes().take_while(|&b| b == ch).count();
-        if run >= len && content[run..].trim().is_empty() {
-            *fence = None;
-            return true;
-        }
-    } else if let Some(&ch) = content.as_bytes().first().filter(|&&b| b == b'`' || b == b'~') {
-        let run = content.bytes().take_while(|&b| b == ch).count();
-        if run >= 3 && (ch == b'~' || !content[run..].contains('`')) {
-            *fence = Some((ch, run));
-            return true;
-        }
-    }
-    false
-}
-
-fn parse_checkbox_line(line: &str) -> Option<(usize, bool, usize)> {
-    let bytes = line.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
-        i += 1;
-    }
-    if bytes.len() < i + 6 {
-        return None;
-    }
-    if !matches!(bytes[i], b'-' | b'*' | b'+')
-        || bytes[i + 1] != b' '
-        || bytes[i + 2] != b'['
-        || !matches!(bytes[i + 3], b' ' | b'x' | b'X')
-        || bytes[i + 4] != b']'
-        || bytes[i + 5] != b' '
-    {
-        return None;
-    }
-    Some((i + 3, matches!(bytes[i + 3], b'x' | b'X'), i + 6))
 }
 
 pub fn build_category_checklist_card(

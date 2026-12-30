@@ -3,6 +3,13 @@ use super::*;
 impl Vault {
     pub fn trash_item(&mut self, path: &Path, folder: bool) -> Result<()> {
         self.run(|this| {
+            ensure!(
+                !this.is_kanban_cards_dir(path)
+                    && !path
+                        .parent()
+                        .is_some_and(|dir| this.is_kanban_cards_dir(dir)),
+                "Remove cards from the Kanban board"
+            );
             let expected = if folder {
                 ensure!(
                     !path.as_os_str().is_empty() && this.folders.contains(path),
@@ -147,6 +154,10 @@ impl Vault {
                 this.folders.contains(folder),
                 "Choose an existing vault folder"
             );
+            ensure!(
+                !this.is_kanban_cards_dir(folder),
+                "Add cards from the Kanban board"
+            );
             let mut moves = BTreeMap::new();
             let mut destinations = HashSet::new();
             for path in paths {
@@ -240,6 +251,40 @@ impl Vault {
                     after.index_entry(destination.clone(), updated);
                 }
             }
+            // Archiving a card through Files must detach its ID in the same patch.
+            // Group by board so a multi-selection produces one manifest revision.
+            let mut detached = BTreeMap::<PathBuf, HashSet<&str>>::new();
+            for path in moves
+                .keys()
+                .filter(|path| before.entries[*path].kind == Kind::Card)
+            {
+                let folder = path
+                    .parent()
+                    .and_then(Path::parent)
+                    .context("Missing card folder")?;
+                let id = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .context("Invalid card ID")?;
+                detached
+                    .entry(folder.join(crate::kanban::KANBAN_FILE))
+                    .or_default()
+                    .insert(id);
+            }
+            for (manifest, ids) in detached {
+                let mut board = before
+                    .kanbans
+                    .get(&manifest)
+                    .context("Missing Kanban board")?
+                    .0
+                    .clone();
+                for column in &mut board.columns {
+                    column.cards.retain(|id| !ids.contains(id.as_str()));
+                }
+                let raw = board.to_toml()?;
+                this.record_kanban(manifest, board, raw);
+            }
+
             let mut board_updates = Vec::new();
             for (board_path, (board, _)) in &before.moodboards {
                 let mut next = board.clone();
@@ -373,8 +418,41 @@ impl Vault {
         let entry = &self.entries[from];
         let mut text = entry.text.clone();
         let mut edits = Vec::new();
+        let mut gallery = false;
         for (event, span) in markdown(&entry.text) {
             let (tag, image) = match event {
+                Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(info))) => {
+                    gallery = info
+                        .split_whitespace()
+                        .next()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("gallery"));
+                    continue;
+                }
+                Event::End(pulldown_cmark::TagEnd::CodeBlock) => {
+                    gallery = false;
+                    continue;
+                }
+                Event::Text(_) if gallery => {
+                    let source = &entry.text[span.clone()];
+                    for range in crate::gdd::gallery_path_ranges(source) {
+                        let raw = &source[range.clone()];
+                        let Some(old) = self.resolve_embed_target(from, raw, None) else {
+                            continue;
+                        };
+                        let target = paths.get(&old).unwrap_or(&old);
+                        if after.resolve_embed_target(destination, raw, None).as_ref()
+                            != Some(target)
+                        {
+                            let fragment = raw.find('#').map_or("", |start| &raw[start..]);
+                            let url = explicit_relative_url(destination, target);
+                            edits.push((
+                                span.start + range.start..span.start + range.end,
+                                format!("{url}{fragment}"),
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 Event::Start(Tag::Link {
                     link_type,
                     dest_url,
@@ -1033,6 +1111,108 @@ mod tests {
             reopened
                 .incoming_refs(&doc_path)
                 .contains(&RefSource::Moodboard(root_board))
+        );
+    }
+}
+
+#[cfg(test)]
+mod board_regressions {
+    use super::*;
+
+    #[test]
+    fn moving_a_managed_card_cannot_duplicate_lane_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        let b = v.create_kanban(Path::new("Kanban"), "Work").unwrap();
+        let card = crate::kanban::KanbanCard::parse("Text", "ship").unwrap();
+        let p = v.create_kanban_card(&b, "backlog", card.clone()).unwrap();
+        let dest = v.create_folder("Archive").unwrap();
+        let moved = v.move_files(&BTreeSet::from([p.clone()]), &dest).unwrap();
+        assert!(v.entries[&moved[&p]].text.contains("Text"));
+        assert_eq!(v.kanbans[&b].0.total_cards(), 0);
+        assert_eq!(
+            Vault::open(dir.path()).unwrap().kanbans[&b].0.total_cards(),
+            0
+        );
+        v.create_kanban_card(&b, "done", card).unwrap();
+        let reopened = Vault::open(dir.path()).unwrap();
+        let membership: Vec<_> = reopened.kanbans[&b]
+            .0
+            .columns
+            .iter()
+            .filter(|c| c.cards.iter().any(|id| id == "ship"))
+            .map(|c| c.id.clone())
+            .collect();
+        assert_eq!(membership, vec!["done".to_string()]);
+    }
+
+    #[test]
+    fn gallery_links_survive_moving_the_asset() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        let asset = v
+            .store_asset(None, Some("Hero"), "png", b"picture")
+            .unwrap();
+        v.create_folder("Art").unwrap();
+        let note = v.create(Kind::Text, "Overview").unwrap();
+        v.save(
+            &note,
+            "# Overview\n\n```gallery\nAssets/hero.png\n```\n".into(),
+        )
+        .unwrap();
+        assert!(!v.incoming_refs(&asset).is_empty());
+        let moved = v.move_asset(&asset, Path::new("Art")).unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        assert!(
+            !v.incoming_refs(&moved).is_empty(),
+            "broken gallery: {:?}",
+            v.entries[&note].text
+        );
+    }
+
+    #[test]
+    fn gallery_rewrites_only_paths_and_preserves_captions_and_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        let asset = v
+            .store_asset(None, Some("Hero"), "png", b"picture")
+            .unwrap();
+        v.create_folder("Art").unwrap();
+        let note = v.create(Kind::Text, "Examples").unwrap();
+        let text = "# Examples\r\n\r\n~~~gallery\r\ncolumns = 2\r\n  Assets/hero.png  | Hero 🐈\r\n![Assets/hero.png](Assets/hero.png)\r\n~~~\r\n\r\n~~~text\r\nAssets/hero.png\r\n~~~\r\n";
+        v.save(&note, text.into()).unwrap();
+        let moved = v.move_asset(&asset, Path::new("Art")).unwrap();
+        let url = explicit_relative_url(&note, &moved);
+        let expected = text
+            .replace("  Assets/hero.png  |", &format!("  {url}  |"))
+            .replace("](Assets/hero.png)", &format!("]({url})"));
+        assert_eq!(v.entries[&note].text, expected);
+    }
+
+    #[test]
+    fn gallery_links_survive_moving_the_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        let asset = v
+            .store_asset(None, Some("Hero"), "png", b"picture")
+            .unwrap();
+        let target = v.create_folder("Archive/Design").unwrap();
+        let note = v.create(Kind::Text, "Overview").unwrap();
+        v.save(
+            &note,
+            "# Overview\n\n```gallery\n../Assets/hero.png\n```\n".into(),
+        )
+        .unwrap();
+        assert!(!v.incoming_refs(&asset).is_empty());
+        let moves = v
+            .move_files(&BTreeSet::from([note.clone()]), &target)
+            .unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        let moved = &moves[&note];
+        assert!(
+            !v.incoming_refs(&asset).is_empty(),
+            "broken gallery: {:?}",
+            v.entries[moved].text
         );
     }
 }

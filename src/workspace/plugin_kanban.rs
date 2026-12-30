@@ -1,3 +1,4 @@
+use contwr::kanban::{CardStack, Drag, DragMotion, DropTarget, trash_bounds};
 use contwr::layout::column;
 use contwr::layout::icon;
 use contwr::layout::row;
@@ -7,9 +8,9 @@ use contwr::controls::{InputEvent, Scrollbar, TextInput};
 use contwr::icons::IconName;
 use contwr::theme::{ActiveTheme, Elevation};
 use gpui::{
-    AnyElement, App, Axis, Bounds, Context, DispatchPhase, Div, Entity, FontWeight, LongPressEvent,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString,
-    Subscription, TouchPhase, Window, canvas, div, point, prelude::*, px, size,
+    AnyElement, Axis, Context, DispatchPhase, Div, Entity, FontWeight, LongPressEvent, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, Subscription,
+    TouchPhase, Window, canvas, div, prelude::*, px,
 };
 use serde_json::json;
 
@@ -59,179 +60,24 @@ pub(super) struct Edit {
     _subscriptions: Vec<Subscription>,
 }
 
-type Rect = Bounds<Pixels>;
-
-struct Card {
-    data: KanbanCardSpec,
-    lane: String,
-    index: usize,
-    bounds: Rect,
-    visible: Rect,
-}
-
-#[derive(Default)]
-struct Layout {
-    lanes: Vec<(String, Rect)>,
-    cards: Vec<Rc<Card>>,
-    stacks: Vec<ScrollHandle>,
-}
+type Layout = contwr::kanban::Layout<KanbanCardSpec>;
+type Card = contwr::kanban::Card<KanbanCardSpec>;
 
 #[derive(Clone)]
 pub(super) struct CardDrag {
     board: Rc<Board>,
     card: Rc<Card>,
-    start: Point<Pixels>,
-    position: Point<Pixels>,
+    motion: DragMotion,
     touch: bool,
-    moving: bool,
 }
 
-fn trash_bounds(view: Rect) -> Rect {
-    Bounds::new(
-        point(view.right() - px(68.), view.bottom() - px(68.)),
-        size(px(56.), px(56.)),
-    )
-}
-
-struct DropTarget<'a> {
-    lane: &'a str,
-    index: usize,
-    marker: Rect,
-}
-
-impl Layout {
-    // The marker and the action always use the same insertion point. Indices
-    // are relative to the list after removing the moving card.
-    fn destination(&self, drag: &CardDrag, view: Rect) -> Option<DropTarget<'_>> {
-        let pos = drag.position;
-        if !view.contains(&pos) || trash_bounds(view).contains(&pos) {
-            return None;
+impl CardDrag {
+    fn placement(&self) -> Drag<'_> {
+        Drag {
+            lane: &self.card.lane,
+            index: self.card.index,
+            position: self.motion.position,
         }
-        let (lane, bounds) = self
-            .lanes
-            .iter()
-            .find(|(_, b)| pos.x >= b.left() && pos.x < b.right())?;
-        let mut y = bounds.top() + px(46.);
-        let mut index = 0;
-        for card in self
-            .cards
-            .iter()
-            .filter(|c| &c.lane == lane && c.data.id != drag.card.data.id)
-        {
-            let removed = usize::from(drag.card.lane == *lane && drag.card.index < card.index);
-            if pos.y < card.bounds.center().y {
-                index = card.index - removed;
-                y = card.bounds.top() - px(4.);
-                break;
-            }
-            index = card.index + 1 - removed;
-            y = card.bounds.bottom() + px(4.);
-        }
-        if let Some(stack) = self
-            .stacks
-            .iter()
-            .map(|s| s.bounds())
-            .find(|b| b.left() >= bounds.left() && b.right() <= bounds.right())
-        {
-            y = y.clamp(stack.top(), stack.bottom());
-        }
-        let marker = Bounds::new(
-            point(bounds.left() + px(10.), y - px(1.5)),
-            size(bounds.size.width - px(20.), px(3.)),
-        );
-        Some(DropTarget {
-            lane,
-            index,
-            marker,
-        })
-    }
-
-    fn edge_scroll(
-        &self,
-        board: &ScrollHandle,
-        pos: Point<Pixels>,
-    ) -> Option<(ScrollHandle, Point<Pixels>)> {
-        fn edge(position: Pixels, start: Pixels, end: Pixels) -> Pixels {
-            if position < start + px(32.) {
-                px(6.)
-            } else if position > end - px(32.) {
-                -px(6.)
-            } else {
-                px(0.)
-            }
-        }
-        let view = board.bounds();
-        if !view.contains(&pos) || trash_bounds(view).contains(&pos) {
-            return None;
-        }
-        let dx = edge(pos.x, view.left(), view.right());
-        if dx != px(0.) {
-            return Some((board.clone(), point(dx, px(0.))));
-        }
-        let stack = self
-            .stacks
-            .iter()
-            .find(|s| pos.x >= s.bounds().left() && pos.x < s.bounds().right())?;
-        let dy = edge(pos.y, stack.bounds().top(), stack.bounds().bottom());
-        (dy != px(0.)).then(|| (stack.clone(), point(px(0.), dy)))
-    }
-}
-
-// Keep the heading and add button in place while the cards scroll. A new
-// card is appended at the bottom, which can be outside the visible stack.
-#[derive(IntoElement)]
-struct CardStack {
-    layout: Rc<RefCell<Layout>>,
-    id: SharedString,
-    cards: Vec<AnyElement>,
-    editing: Option<usize>,
-}
-
-impl RenderOnce for CardStack {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let count = self.cards.len();
-        let state = window.use_keyed_state(self.id, cx, |_, _| (ScrollHandle::new(), count, None));
-        let scroll = state.update(cx, |(scroll, previous, editing), _| {
-            if let Some(index) = self.editing
-                && *editing != self.editing
-            {
-                scroll.scroll_to_item(index);
-            } else if count > *previous {
-                scroll.scroll_to_bottom();
-            }
-            *previous = count;
-            *editing = self.editing;
-            scroll.clone()
-        });
-        self.layout.borrow_mut().stacks.push(scroll.clone());
-        column()
-            .relative()
-            .min_h_0()
-            .child(
-                column()
-                    .id("cards")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .restrict_scroll_to_axis()
-                    .track_scroll(&scroll)
-                    .on_scroll({
-                        let scroll = scroll.clone();
-                        move |event, window, cx| {
-                            let delta = event.delta.pixel_delta(window.line_height());
-                            if delta.y.abs() > delta.x.abs() && scroll.max_offset().y > Pixels::ZERO
-                            {
-                                cx.stop_propagation();
-                            }
-                        }
-                    })
-                    .gap_2()
-                    .children(
-                        self.cards
-                            .into_iter()
-                            .map(|card| div().flex_none().child(card)),
-                    ),
-            )
-            .child(Scrollbar::new("card-scrollbar", &scroll, Axis::Vertical).auto())
     }
 }
 
@@ -278,14 +124,9 @@ impl Workspace {
         else {
             return false;
         };
-        let moved = (position.x - drag.start.x)
-            .abs()
-            .max((position.y - drag.start.y).abs())
-            >= px(5.);
-        drag.moving |= moved;
-        drag.position = position;
+        let moved = drag.motion.update(position);
         if phase == TouchPhase::Moved {
-            if drag.moving {
+            if drag.motion.moving {
                 cx.notify();
             }
             return true;
@@ -297,7 +138,7 @@ impl Workspace {
         }
         let card = &drag.card.data;
         let view = board.scroll.bounds();
-        if !drag.moving {
+        if !drag.motion.moving {
             // Let the link (or the rest of the card) receive the click.
             return false;
         }
@@ -309,7 +150,7 @@ impl Workspace {
                 cx,
             );
         } else if moved
-            && let Some(DropTarget { lane, index, .. }) = layout.destination(&drag, view)
+            && let Some(DropTarget { lane, index, .. }) = layout.destination(drag.placement(), view)
             && (drag.card.lane != lane || drag.card.index != index)
         {
             board.send(
@@ -398,10 +239,8 @@ impl Workspace {
                             ws.kanban_drag = Some(CardDrag {
                                 board: board.clone(),
                                 card: card.clone(),
-                                start: ev.start_position,
-                                position: ev.position,
+                                motion: DragMotion::dragging(ev.start_position, ev.position),
                                 touch: true,
-                                moving: true,
                             });
                             cx.notify();
                         } else if !ws.track_card(
@@ -759,7 +598,7 @@ impl Workspace {
         let dragging = self
             .kanban_drag
             .as_ref()
-            .is_some_and(|d| &d.board == board && d.card.data.id == id && d.moving);
+            .is_some_and(|d| &d.board == board && d.card.data.id == id && d.motion.moving);
         Self::card_face(board, card, false, cx)
             .relative()
             .when(dragging, |r| r.opacity(0.28))
@@ -791,10 +630,8 @@ impl Workspace {
                         ws.kanban_drag = Some(CardDrag {
                             board: b.clone(),
                             card: card.clone(),
-                            start: ev.position,
-                            position: ev.position,
+                            motion: DragMotion::pressed(ev.position),
                             touch: false,
-                            moving: false,
                         });
                     }
                 }),
@@ -874,10 +711,45 @@ impl Workspace {
             if let Some(edit) = edit.filter(|e| e.target == Target::NewCard(lane.id.clone())) {
                 self.kanban_editor(edit, false, cx)
             } else {
+                let from_file =
+                    (self.mobile.is_some()
+                        && board.slot == 0
+                        && self.panes[0].document().is_some()
+                        && !board.action.is_empty()
+                        && self.kanban_edit[0].is_none())
+                    .then(|| {
+                        let board = board.clone();
+                        let lane_id = lane.id.clone();
+                        let selector = lane.id.clone();
+                        let heading = format!("Add card to {}", lane.title);
+                        row()
+                            .id("from-file")
+                            .debug_selector(move || format!("kanban-from-file/{selector}"))
+                            .p_2()
+                            .gap_1()
+                            .text_color(colors.accent)
+                            .child(icon(IconName::FilePlus, colors.accent))
+                            .child("From file")
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                let board = board.clone();
+                                let lane_id = lane_id.clone();
+                                view.pick_template_file(
+                                    heading.clone(),
+                                    window,
+                                    cx,
+                                    move |view, link, window, cx| {
+                                        board.send(
+                                        json!({"kind":"add_card", "column":lane_id, "title":link}),
+                                        view, window, cx,
+                                    );
+                                    },
+                                );
+                            }))
+                    });
                 let board = board.clone();
                 let id = lane.id.clone();
                 let selector = id.clone();
-                row()
+                let add = row()
                     .id("add")
                     .gap_2()
                     .p_2()
@@ -897,8 +769,16 @@ impl Workspace {
                         )
                     }))
                     .child(icon(IconName::Plus, colors.fg_muted))
-                    .child("Add a card")
-                    .into_any_element()
+                    .child("Add a card");
+                if let Some(from_file) = from_file {
+                    row()
+                        .w_full()
+                        .child(add.flex_1())
+                        .child(from_file)
+                        .into_any_element()
+                } else {
+                    add.into_any_element()
+                }
             };
         let selector = lane.id.clone();
         let lane_key = lane.id.clone();
@@ -1017,11 +897,11 @@ impl Workspace {
         };
         let selector = id.clone();
         let scroll = &board.scroll;
-        let layout = Rc::new(RefCell::new(Layout::default()));
+        let layout = Rc::new(RefCell::new(Layout::new(px(46.), px(6.))));
         let dragging = self
             .kanban_drag
             .as_ref()
-            .filter(|d| d.board == board && d.moving);
+            .filter(|d| d.board == board && d.motion.moving);
         column()
             .relative()
             .min_h_0()
@@ -1065,11 +945,11 @@ impl Workspace {
             .when_some(dragging, |panel, drag| {
                 let view = scroll.bounds();
                 let rect = drag.card.bounds;
-                let origin = rect.origin + (drag.position - drag.start) - view.origin;
+                let origin = rect.origin + drag.motion.delta() - view.origin;
                 let trash = trash_bounds(view);
-                let hot = trash.contains(&drag.position);
+                let hot = trash.contains(&drag.motion.position);
                 let scroll = scroll.clone();
-                let pos = drag.position;
+                let pos = drag.motion.position;
                 let workspace = cx.weak_entity();
                 let marker_drag = drag.clone();
                 let accent = colors.accent;
@@ -1080,27 +960,21 @@ impl Workspace {
                             |_, _, _| {},
                             move |_, _, window, _| {
                                 let frame = layout.borrow();
-                                if let Some(target) = frame.destination(&marker_drag, view) {
+                                if let Some(target) =
+                                    frame.destination(marker_drag.placement(), view)
+                                {
                                     window.paint_quad(gpui::fill(target.marker, accent));
                                 }
-                                let Some((scroll, delta)) = frame.edge_scroll(&scroll, pos) else {
+                                let Some(scroll) = frame.edge_scroll(&scroll, pos) else {
                                     return;
                                 };
                                 window.on_next_frame(move |_, cx| {
                                     let _ = workspace.update(cx, |ws, cx| {
-                                        if ws
-                                            .kanban_drag
-                                            .as_ref()
-                                            .is_some_and(|d| d.moving && d.position == pos)
+                                        if ws.kanban_drag.as_ref().is_some_and(|d| {
+                                            d.motion.moving && d.motion.position == pos
+                                        }) && scroll.apply()
                                         {
-                                            let mut offset = scroll.offset();
-                                            let max = scroll.max_offset();
-                                            offset.x = (offset.x + delta.x).clamp(-max.x, px(0.));
-                                            offset.y = (offset.y + delta.y).clamp(-max.y, px(0.));
-                                            if offset != scroll.offset() {
-                                                scroll.set_offset(offset);
-                                                cx.notify();
-                                            }
+                                            cx.notify();
                                         }
                                     });
                                 });

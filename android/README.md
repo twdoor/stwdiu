@@ -38,7 +38,16 @@ Updates require a compatible signing key. A local debug build usually cannot ins
 - Multilingual spellcheck downloads install Hunspell dictionaries directly as raw binary files (preserving non-UTF-8 encodings such as ISO-8859-1) under device storage.
 - Open **Toggle sidebar** from the Command panel for project navigation. Use **Split view** inside a document to choose a second document. Wide screens show both panes. Tap a pane to edit it. On narrow screens, use the switch button to move between the two histories. Choose **Switch to single pane** to close the other document.
 
-## Kanban and moodboards
+## Whiteboards, Kanban and moodboards
+
+To find an existing file, search by title or vault path. The board links to the original document.
+
+- On a **Whiteboard** template, tap the file-plus icon beside **Redo** to add a linked note in the middle of the view.
+- In **Kanban**, select a column and tap **From file** to create a linked card. Tap the diagonal arrow on a card with one linked file to open it. On a Kanban template, **From file** appears at the bottom of each column.
+- On a **moodboard**, tap **Add → From file** to place a document, another board or an existing vault image. Drag the selected item to reposition it.
+- Choosing a wiki category on a built-in board imports its entries as a moodboard column or a Kanban checklist.
+
+On a whiteboard or moodboard, move both fingers together to pan while pinching to zoom. Lift both fingers to finish. Tap **Fit** to bring the whole board back into view.
 
 In Kanban, tap a column at the top and use **Add card** at the bottom. Tap a card to edit it, check off tasks directly on the board, or tap **Move** to pick another column. Use **List** to see all columns together.
 
@@ -142,7 +151,7 @@ Desktop and Android share one Rust workspace and one lockfile. The default membe
 
 The build script verifies and unpacks [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile) under `target/android`. The pinned revision includes the [first-tap keyboard fix](https://github.com/itsbalamurali/gpui-mobile/pull/111). The [Android platform manifest](gpui-mobile/Cargo.toml) selects the Android dependencies, clipboard and file picker and uses Stwdiu's GPUI version. When updating the upstream revision, check its Android dependencies and features against this manifest. Gradle packages its Android input host, clipboard, file picker and fallback emoji font. Stwdiu uses [Android's Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files) with a persisted grant for each selected folder. It requests no broad storage permissions.
 
-The build applies [a small Android input patch](gpui-mobile-input.patch) to the unpacked source. Outside an active composition, it sends single Backspace, Delete and Return events through Stwdiu's normal key handling. This keeps deletion within a selection and lets Return continue lists and quotes. Composing text and longer replacement ranges still go through gpui-mobile's input method handler.
+The build applies [an Android input patch](gpui-mobile-input.patch) to the unpacked source. When a canvas claims a pinch, the patch cancels the single-finger gesture so it cannot launch a fling on release. Outside an active composition, it sends single Backspace, Delete and Return events through Stwdiu's normal key handling. This keeps deletion within a selection and lets Return continue lists and quotes. Composing text and longer replacement ranges still go through gpui-mobile's input method handler.
 
 ## Check editing and persistence
 

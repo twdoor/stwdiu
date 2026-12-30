@@ -749,17 +749,21 @@ impl Vault {
         }
     }
 
+    fn is_kanban_cards_dir(&self, dir: &Path) -> bool {
+        dir.file_name()
+            .is_some_and(|name| name == crate::kanban::KANBAN_CARDS_DIR)
+            && dir.parent().is_some_and(|folder| {
+                self.kanbans
+                    .contains_key(&folder.join(crate::kanban::KANBAN_FILE))
+            })
+    }
+
     fn index_entry(&mut self, path: PathBuf, text: String) {
         let entry = if self.is_export(&path) {
             Entry::parse(&path, text, Kind::Manuscript)
         } else if path
             .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == crate::kanban::KANBAN_CARDS_DIR)
-            && path.parent().and_then(Path::parent).is_some_and(|folder| {
-                self.kanbans
-                    .contains_key(&folder.join(crate::kanban::KANBAN_FILE))
-            })
+            .is_some_and(|dir| self.is_kanban_cards_dir(dir))
         {
             let mut entry = Entry::parse(&path, text, Kind::Card);
             if let Ok(card) = crate::kanban::KanbanCard::parse(&entry.text, &file_title(&path)) {
@@ -1467,6 +1471,12 @@ impl Vault {
         if !is_markdown(&path) {
             path = append_md(&path);
         }
+        ensure!(
+            !path
+                .parent()
+                .is_some_and(|dir| self.is_kanban_cards_dir(dir)),
+            "Create cards from the Kanban board"
+        );
         ensure!(
             path.parent().and_then(wiki_root).is_none() || kind == Kind::Wiki,
             "Only wiki entries can be created inside wiki folders"
@@ -2315,6 +2325,10 @@ impl Vault {
             }
             let card_path = cards_dir.join(format!("{slug}.md"));
             let markdown = card.to_markdown()?;
+            // Older vaults can have dangling lane entries after an external file move.
+            for column in &mut board.columns {
+                column.cards.retain(|id| id != &slug);
+            }
             board.columns[col_index].cards.push(slug);
             let raw = board.to_toml()?;
             this.record_entry(card_path.clone(), markdown);

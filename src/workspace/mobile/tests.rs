@@ -241,6 +241,11 @@ impl VaultProvider for FakeProvider {
     }
 
     fn create_image(&self, _: &str, path: &Path, source: &Path) -> Result<()> {
+        // Match VaultDocuments.createImage when a previous attempt left this asset behind.
+        anyhow::ensure!(
+            !self.images.lock().unwrap().contains_key(path),
+            "That name is already in use."
+        );
         self.images
             .lock()
             .unwrap()
@@ -2941,6 +2946,39 @@ fn dispatch_touch(
     .unwrap();
 }
 
+fn pinch_board(
+    cx: &mut TestAppContext,
+    handle: gpui::WindowHandle<Workspace>,
+    finger: gpui::Point<gpui::Pixels>,
+    center: gpui::Point<gpui::Pixels>,
+) {
+    let pinch = |cx: &mut TestAppContext, phase, position, delta| {
+        use gpui::AppContext as _;
+        cx.update_window(handle.into(), |_, window, cx| {
+            window
+                .dispatch_event(
+                    gpui::PlatformInput::Pinch(gpui::PinchEvent {
+                        position,
+                        delta,
+                        phase,
+                        ..Default::default()
+                    }),
+                    cx,
+                )
+                .default_prevented
+        })
+        .unwrap()
+    };
+    assert!(pinch(cx, gpui::TouchPhase::Started, center, 0.));
+    dispatch_touch(cx, handle, gpui::TouchPhase::Cancelled, finger);
+    let moved = center + gpui::point(px(24.), px(-35.));
+    dispatch_touch(cx, handle, gpui::TouchPhase::Moved, moved);
+    pinch(cx, gpui::TouchPhase::Moved, moved, 0.35);
+    pinch(cx, gpui::TouchPhase::Ended, moved, 0.);
+    dispatch_touch(cx, handle, gpui::TouchPhase::Ended, moved);
+    cx.run_until_parked();
+}
+
 fn touch_at(
     cx: &mut TestAppContext,
     handle: gpui::WindowHandle<Workspace>,
@@ -4879,22 +4917,33 @@ fn mobile_kanban_moodboard_modules_pinch_and_back_navigation(cx: &mut TestAppCon
     assert!(app.debug_bounds("mobile-moodboard-dock").is_some());
     assert!(app.debug_bounds("mobile-moodboard-capture").is_some());
 
-    // Pinch-zoom the canvas and verify zoom updates.
-    let canvas_center = app.debug_bounds("moodboard-canvas").unwrap().center();
-    app.simulate_event(gpui::PinchEvent {
-        position: canvas_center,
-        delta: 0.35,
-        modifiers: gpui::Modifiers::default(),
-        phase: gpui::TouchPhase::Moved,
-    });
-    app.run_until_parked();
-    let zoom_after = handle
-        .update(cx, |view, _, _| view.moodboard_panes[0].viewport.zoom)
-        .unwrap();
-    assert!(
-        zoom_after > 1.2,
-        "pinch gesture must zoom mobile moodboard canvas: {zoom_after}"
+    // Android starts with a raw contact, then reports a pinch. A claimed
+    // pinch cancels the contact even if it has already begun panning.
+    let canvas = app.debug_bounds("moodboard-canvas").unwrap();
+    let center = canvas.center();
+    let finger = center + gpui::point(px(50.), px(0.));
+    dispatch_touch(cx, handle, gpui::TouchPhase::Started, finger);
+    dispatch_touch(
+        cx,
+        handle,
+        gpui::TouchPhase::Moved,
+        finger + gpui::point(px(20.), px(0.)),
     );
+    let viewport = |cx: &mut TestAppContext| {
+        handle
+            .update(cx, |view, _, _| view.moodboard_panes[0].viewport)
+            .unwrap()
+    };
+    let before = viewport(cx);
+    let local = center - canvas.origin;
+    let anchor = before.to_canvas((local.x.into(), local.y.into()));
+    pinch_board(cx, handle, finger, center);
+    app.run_until_parked();
+    let after = viewport(cx);
+    let (x, y) = after.to_view(anchor);
+    assert!((after.zoom - before.zoom * 1.35).abs() < 0.001);
+    assert!((x - f32::from(local.x) - 24.).abs() < 0.01);
+    assert!((y - f32::from(local.y) + 35.).abs() < 0.01);
 
     // Select a card and verify mobile contextual selection bar appears, then drill into sub-board.
     handle
@@ -5021,6 +5070,86 @@ fn linked_card_sheet_writes_through_provider_without_loading(cx: &mut TestAppCon
     let saved = provider.read("", &path).unwrap();
     assert!(saved.contains("important draft"));
     assert!(saved.contains("[x] Approve"));
+}
+
+#[gpui::test]
+fn retry_photo_after_failed_manifest_write(cx: &mut TestAppContext) {
+    cx.update(contwr::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    let board = PathBuf::from("Boards/Art/board.toml");
+    let model = crate::moodboard::Moodboard::new("Art");
+    let raw = model.to_toml().unwrap();
+    provider
+        .docs
+        .lock()
+        .unwrap()
+        .insert(board.clone(), raw.clone());
+    let handle = open_story(cx, files.path(), &provider);
+    *provider.fail_write.lock().unwrap() = Some(board.clone());
+    handle
+        .update(cx, |view, window, cx| {
+            view.navigate(0, Page::Moodboard(board.clone()), window, cx);
+            view.insert_moodboard_asset(
+                0,
+                &board,
+                Some("Photo"),
+                "png",
+                b"picture",
+                (130., 100.),
+                cx,
+            )
+            .unwrap();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(provider.images.lock().unwrap().len(), 1);
+    assert_eq!(provider.read("", &board).unwrap(), raw);
+    *provider.fail_write.lock().unwrap() = None;
+    // A different file at that name must never be accepted or overwritten.
+    let asset = provider
+        .images
+        .lock()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    provider
+        .images
+        .lock()
+        .unwrap()
+        .insert(asset.clone(), b"other".to_vec());
+    handle
+        .update(cx, |view, _, cx| view.write_next_board_patch(cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(provider.images.lock().unwrap()[&asset], b"other");
+    assert_eq!(provider.read("", &board).unwrap(), raw);
+    handle
+        .update(cx, |view, _, _| {
+            assert!(view.phone().boards.error.is_some())
+        })
+        .unwrap();
+    provider
+        .images
+        .lock()
+        .unwrap()
+        .insert(asset, b"picture".to_vec());
+    handle
+        .update(cx, |view, _, cx| view.write_next_board_patch(cx))
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, _, _| {
+            assert!(
+                view.phone().boards.error.is_none(),
+                "retry failed {:?}",
+                view.phone().boards.error
+            )
+        })
+        .unwrap();
+    assert_ne!(provider.read("", &board).unwrap(), raw);
 }
 
 #[gpui::test]
@@ -5232,4 +5361,156 @@ fn failed_board_write_can_be_recovered_in_a_private_vault(cx: &mut TestAppContex
         })
         .unwrap();
     assert_eq!(provider.read("", &board).unwrap(), original);
+}
+
+#[gpui::test]
+fn mobile_board_picker_links_existing_vault_files(cx: &mut TestAppContext) {
+    use crate::{
+        kanban::{KanbanBoard, KanbanCard},
+        moodboard::{BoardItemKind, Moodboard},
+    };
+    cx.update(contwr::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    let board = PathBuf::from("Boards/Art/board.toml");
+    let kanban = PathBuf::from("Kanban/Work/kanban.toml");
+    provider.docs.lock().unwrap().extend([
+        (board.clone(), Moodboard::new("Art").to_toml().unwrap()),
+        (kanban.clone(), KanbanBoard::new("Work").to_toml().unwrap()),
+    ]);
+    let handle = open_story(cx, files.path(), &provider);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    let touch = |app: &mut VisualTestContext, cx: &mut TestAppContext, selector: &'static str| {
+        let bounds = app
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        assert!(
+            bounds.left() >= px(0.) && bounds.right() <= px(360.),
+            "{selector} {bounds:?}"
+        );
+        touch_at(cx, handle, bounds.center(), false);
+        app.run_until_parked();
+    };
+    handle
+        .update(cx, |v, w, cx| {
+            v.navigate(0, Page::Kanban(kanban.clone()), w, cx)
+        })
+        .unwrap();
+    app.run_until_parked();
+    touch(&mut app, cx, "mobile-kanban-lane/in-progress");
+    touch(&mut app, cx, "mobile-kanban-mode-toggle");
+    touch(&mut app, cx, "mobile-kanban-from-file");
+    assert!(app.debug_bounds("mobile-board-picker").is_some());
+    cx.simulate_input(handle.into(), "texts/sec");
+    app.run_until_parked();
+    assert!(app.debug_bounds("board-file/Texts/First.md").is_none());
+    touch(&mut app, cx, "board-file/Texts/Second.md");
+    assert!(app.debug_bounds("mobile-kanban-list").is_some());
+    let raw = provider
+        .read("", Path::new("Kanban/Work/cards/second.md"))
+        .unwrap();
+    let card = KanbanCard::parse(&raw, "second").unwrap();
+    assert_eq!(card.meta.column, "in-progress");
+    assert_eq!(card.meta.links, ["../../../Texts/Second.md"]);
+    touch(&mut app, cx, "mobile-kanban-open-link/second");
+    handle
+        .update(cx, |v, _, _| {
+            assert_eq!(v.panes[0].document(), Some(Path::new(TWO)))
+        })
+        .unwrap();
+
+    handle
+        .update(cx, |v, w, cx| {
+            v.navigate(0, Page::Moodboard(board.clone()), w, cx)
+        })
+        .unwrap();
+    app.run_until_parked();
+    touch(&mut app, cx, "mobile-moodboard-capture");
+    touch(&mut app, cx, "mobile-moodboard-from-file");
+    cx.simulate_input(handle.into(), "Art/board");
+    app.run_until_parked();
+    assert!(
+        app.debug_bounds("board-file/Boards/Art/board.toml")
+            .is_none()
+    );
+    handle.update(cx, |v, w, cx| v.mobile_back(w, cx)).unwrap();
+    app.run_until_parked();
+    touch(&mut app, cx, "mobile-moodboard-from-file");
+    cx.simulate_input(handle.into(), "Mira");
+    app.run_until_parked();
+    touch(&mut app, cx, "board-file/Wiki/People/Mira.md");
+    assert!(app.debug_bounds("mobile-moodboard-selection").is_some());
+    let saved = Moodboard::parse(&provider.read("", &board).unwrap()).unwrap();
+    assert_eq!(saved.items.len(), 1);
+    let item = &saved.items[0];
+    assert_eq!(item.kind, BoardItemKind::Doc);
+    assert_eq!(item.path.as_deref(), Some("../../Wiki/People/Mira.md"));
+    assert_eq!(item.title.as_deref(), Some("Mira"));
+    assert!(!provider.read("", Path::new(PERSON)).unwrap().is_empty());
+}
+
+#[gpui::test]
+fn mobile_template_board_picker_adds_linked_notes_and_cards(cx: &mut TestAppContext) {
+    cx.update(contwr::init_for_tests);
+    let files = tempfile::tempdir().unwrap();
+    let provider = story_home(files.path());
+    crate::plugins::test_fixtures::install_canvas_fixture(&files.path().join("config"));
+    crate::plugins::test_fixtures::install_kanban_fixture(&files.path().join("config"));
+    let handle = open_story(cx, files.path(), &provider);
+    let mut app = VisualTestContext::from_window(handle.into(), cx);
+    for (template, title, button) in [
+        ("official.canvas.whiteboard", "Sketch", "wb-from-file"),
+        ("official.kanban.board", "Sprint", "kanban-from-file/1"),
+    ] {
+        let key = handle
+            .update(cx, |v, _, _| v.templates.find_local(template).unwrap().0)
+            .unwrap();
+        submit_field(cx, handle, Form::New(key), title);
+        app.run_until_parked();
+        let at = app.debug_bounds(button).unwrap().center();
+        touch_at(cx, handle, at, false);
+        app.run_until_parked();
+        assert!(
+            app.debug_bounds("mobile-board-picker").is_some(),
+            "{button}"
+        );
+        cx.simulate_input(handle.into(), "Plan");
+        app.run_until_parked();
+        let at = app
+            .debug_bounds("board-file/Outlines/Plan.md")
+            .unwrap()
+            .center();
+        touch_at(cx, handle, at, false);
+        cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
+        app.run_until_parked();
+        assert!(app.debug_bounds("mobile-board-picker").is_none());
+        let path = PathBuf::from(format!("Boards/{title}.md"));
+        let saved = provider.read("", &path).unwrap();
+        assert!(saved.contains("Plan]]"), "{saved}");
+        if title == "Sketch" {
+            // The linked note should track the moving zoom anchor even after
+            // the first finger releases. The next one-finger pan still works.
+            let note = "plugin-links/shape/s-1";
+            let anchor = app.debug_bounds(note).unwrap().origin;
+            let finger = gpui::point(px(310.), px(200.));
+            dispatch_touch(cx, handle, gpui::TouchPhase::Started, finger);
+            pinch_board(cx, handle, finger, anchor);
+            app.run_until_parked();
+            let moved = app.debug_bounds(note).unwrap().origin;
+            assert!((moved.x - anchor.x - px(24.)).abs() < px(2.));
+            assert!((moved.y - anchor.y + px(35.)).abs() < px(2.));
+            dispatch_touch(cx, handle, gpui::TouchPhase::Started, finger);
+            let down = finger + gpui::point(px(0.), px(20.));
+            dispatch_touch(cx, handle, gpui::TouchPhase::Moved, down);
+            dispatch_touch(cx, handle, gpui::TouchPhase::Cancelled, down);
+            app.run_until_parked();
+            assert!((app.debug_bounds(note).unwrap().origin.y - moved.y - px(20.)).abs() < px(2.));
+            tap(&mut app, "wb-undo");
+            cx.dispatcher.advance_clock(crate::workspace::AUTOSAVE);
+            app.run_until_parked();
+            assert!(!provider.read("", &path).unwrap().contains("Plan]]"));
+        }
+        handle.update(cx, |v, w, cx| v.mobile_back(w, cx)).unwrap();
+        app.run_until_parked();
+    }
 }

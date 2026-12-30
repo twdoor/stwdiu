@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ListAction {
+pub enum ListAction {
     /// Insert the continuation prefix at the current cursor (or replace empty selection).
     Continue(String),
     /// Delete the given byte range (e.g. an empty list marker line) to exit the list.
@@ -10,7 +10,7 @@ pub(super) enum ListAction {
 
 /// Computes the list auto-continuation or list-exit action when pressing Enter at `cursor`
 /// (with an empty selection) inside `source`.
-pub(super) fn list_enter_action(source: &str, cursor: usize) -> Option<ListAction> {
+pub fn list_enter_action(source: &str, cursor: usize) -> Option<ListAction> {
     if cursor > source.len() || !source.is_char_boundary(cursor) {
         return None;
     }
@@ -19,7 +19,11 @@ pub(super) fn list_enter_action(source: &str, cursor: usize) -> Option<ListActio
     if inside_frontmatter(source, line_start) || inside_fenced_code(source, line_start) {
         return None;
     }
-    let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
+    let newline = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let line = &source[line_start..line_end];
     let after_cursor = &source[cursor..line_end];
     let before_cursor_len = cursor - line_start;
@@ -34,11 +38,7 @@ pub(super) fn list_enter_action(source: &str, cursor: usize) -> Option<ListActio
 
 /// Handles soft-keyboard / IME Enter commits where `\n` or `\r\n` has already been inserted
 /// into `source` across `prev_start..cursor`.
-pub(super) fn list_after_newline(
-    source: &str,
-    prev_start: usize,
-    cursor: usize,
-) -> Option<ListAction> {
+pub fn list_after_newline(source: &str, prev_start: usize, cursor: usize) -> Option<ListAction> {
     if prev_start > cursor || cursor > source.len() {
         return None;
     }
@@ -200,7 +200,9 @@ fn inside_frontmatter(source: &str, line_start: usize) -> bool {
     let Some(first) = lines.next() else {
         return false;
     };
-    let first_trimmed = first.trim_end_matches(['\r', '\n']).trim_end_matches([' ', '\t']);
+    let first_trimmed = first
+        .trim_end_matches(['\r', '\n'])
+        .trim_end_matches([' ', '\t']);
     let fence = match first_trimmed {
         "---" => "---",
         "+++" => "+++",
@@ -212,7 +214,9 @@ fn inside_frontmatter(source: &str, line_start: usize) -> bool {
     }
     for line in lines {
         let end = offset + line.len();
-        let trimmed = line.trim_end_matches(['\r', '\n']).trim_end_matches([' ', '\t']);
+        let trimmed = line
+            .trim_end_matches(['\r', '\n'])
+            .trim_end_matches([' ', '\t']);
         if trimmed == fence {
             return line_start < end;
         }
@@ -230,29 +234,91 @@ fn inside_fenced_code(source: &str, target_line_start: usize) -> bool {
             break;
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
-        let leading_spaces = trimmed.bytes().take_while(|&b| b == b' ').count();
-        if leading_spaces <= 3 {
-            let content = &trimmed[leading_spaces..];
-            if let Some(&(ch, len)) = fence.as_ref() {
-                let run = content.bytes().take_while(|&b| b == ch).count();
-                if run >= len && content[run..].trim().is_empty() {
-                    fence = None;
-                }
-            } else if let Some(&ch) = content.as_bytes().first().filter(|&&b| b == b'`' || b == b'~') {
-                let run = content.bytes().take_while(|&b| b == ch).count();
-                if run >= 3 && (ch == b'~' || !content[run..].contains('`')) {
-                    fence = Some((ch, run));
-                }
-            }
-        }
+        update_code_fence(trimmed, &mut fence);
         offset += line.len();
     }
     fence.is_some()
 }
 
+fn update_code_fence(trimmed: &str, fence: &mut Option<(u8, usize)>) -> bool {
+    let leading_spaces = trimmed.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 {
+        return false;
+    }
+    let content = &trimmed[leading_spaces..];
+    if let Some(&(ch, len)) = fence.as_ref() {
+        let run = content.bytes().take_while(|&b| b == ch).count();
+        if run >= len && content[run..].trim().is_empty() {
+            *fence = None;
+            return true;
+        }
+    } else if let Some(&ch) = content
+        .as_bytes()
+        .first()
+        .filter(|&&b| b == b'`' || b == b'~')
+    {
+        let run = content.bytes().take_while(|&b| b == ch).count();
+        if run >= 3 && (ch == b'~' || !content[run..].contains('`')) {
+            *fence = Some((ch, run));
+            return true;
+        }
+    }
+    false
+}
+
+/// A task list item with byte positions in the original UTF-8 source.
+pub struct CheckboxItem<'a> {
+    pub checked: bool,
+    pub text: &'a str,
+    pub text_start: usize,
+    marker: usize,
+}
+
+/// Read bulleted task items outside fenced code, preserving source positions.
+pub fn checkboxes(source: &str) -> impl Iterator<Item = CheckboxItem<'_>> {
+    let mut fence = None;
+    let mut offset = 0;
+    source.split_inclusive('\n').filter_map(move |chunk| {
+        let start = offset;
+        offset += chunk.len();
+        let line = chunk.trim_end_matches(['\r', '\n']);
+        if update_code_fence(line, &mut fence) || fence.is_some() {
+            return None;
+        }
+        let rest = line.trim_start_matches([' ', '\t']);
+        let (_, prefix) = parse_checkbox_marker(rest)?;
+        let bullet = start + line.len() - rest.len();
+        Some(CheckboxItem {
+            checked: rest.as_bytes()[3] != b' ',
+            marker: bullet + 3,
+            text_start: bullet + prefix,
+            text: &rest[prefix..],
+        })
+    })
+}
+
+pub fn toggle_checkbox(source: &mut String, index: usize) -> bool {
+    let Some(item) = checkboxes(source).nth(index) else {
+        return false;
+    };
+    source.replace_range(
+        item.marker..item.marker + 1,
+        if item.checked { " " } else { "x" },
+    );
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toggle_skips_code_and_preserves_utf8_and_crlf() {
+        let mut text = "é\r\n~~~\r\n- [ ] skip\r\n~~~\r\n  * [X] 東京\r\n".to_owned();
+        assert!(toggle_checkbox(&mut text, 0));
+        assert!(text.ends_with("  * [ ] 東京\r\n"));
+        assert!(!toggle_checkbox(&mut text, 1));
+    }
 
     #[test]
     fn ordered_lists_increment_and_preserve_indent() {
@@ -320,7 +386,10 @@ mod tests {
 
     #[test]
     fn empty_markers_clear_line_to_exit_list() {
-        assert_eq!(list_enter_action("- ", 2), Some(ListAction::ClearLine(0..2)));
+        assert_eq!(
+            list_enter_action("- ", 2),
+            Some(ListAction::ClearLine(0..2))
+        );
         assert_eq!(
             list_enter_action("  1. ", 5),
             Some(ListAction::ClearLine(0..5))

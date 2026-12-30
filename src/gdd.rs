@@ -343,55 +343,60 @@ impl Default for GalleryEmbedSpec {
     }
 }
 
-fn parse_markdown_image_line(line: &str) -> Option<GalleryItemSpec> {
-    let rest = line.strip_prefix("![")?;
-    let (alt, tail) = rest.split_once("](")?;
-    let path = tail.strip_suffix(')')?.trim();
-    if path.is_empty() {
+/// Keep the original path slice so moves can rewrite just the target, preserving
+/// captions, whitespace, image syntax and line endings.
+fn gallery_item(line: &str) -> Option<(&str, Option<&str>)> {
+    if line.is_empty() || line.starts_with('#') {
         return None;
     }
-    let caption = alt.trim();
-    Some(GalleryItemSpec {
-        path: path.to_owned(),
-        caption: (!caption.is_empty()).then(|| caption.to_owned()),
-    })
+    let (path, caption) = if let Some((alt, tail)) =
+        line.strip_prefix("![").and_then(|s| s.split_once("]("))
+        && let Some(path) = tail.strip_suffix(')')
+    {
+        (path.trim(), alt.trim())
+    } else if let Some((path, caption)) = line.split_once('|') {
+        (path.trim(), caption.trim())
+    } else {
+        (line, "")
+    };
+    (!path.is_empty()).then_some((path, (!caption.is_empty()).then_some(caption)))
+}
+
+fn gallery_columns(line: &str) -> Option<usize> {
+    let (key, value) = split_kv_line(line)?;
+    if !key.eq_ignore_ascii_case("columns") {
+        return None;
+    }
+    value.parse::<usize>().ok().map(|n| n.clamp(2, 4))
 }
 
 impl GalleryEmbedSpec {
     pub fn parse(source: &str) -> Self {
         let mut spec = Self::default();
-        for raw in source.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((key, value)) = split_kv_line(line)
-                && key.eq_ignore_ascii_case("columns")
-                && let Ok(n) = value.parse::<usize>()
-            {
-                spec.columns = n.clamp(2, 4);
-                continue;
-            }
-            if let Some(item) = parse_markdown_image_line(line) {
-                spec.items.push(item);
-            } else if let Some((path, caption)) = line.split_once('|') {
-                let path = path.trim();
-                let caption = caption.trim();
-                if !path.is_empty() {
-                    spec.items.push(GalleryItemSpec {
-                        path: path.to_owned(),
-                        caption: (!caption.is_empty()).then(|| caption.to_owned()),
-                    });
-                }
-            } else {
+        for line in source.lines().map(str::trim) {
+            if let Some(columns) = gallery_columns(line) {
+                spec.columns = columns;
+            } else if let Some((path, caption)) = gallery_item(line) {
                 spec.items.push(GalleryItemSpec {
-                    path: line.to_owned(),
-                    caption: None,
+                    path: path.to_owned(),
+                    caption: caption.map(str::to_owned),
                 });
             }
         }
         spec
     }
+}
+
+pub(crate) fn gallery_path_ranges(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    text.lines().filter_map(|line| {
+        let line = line.trim();
+        if gallery_columns(line).is_some() {
+            return None;
+        }
+        let (target, _) = gallery_item(line)?;
+        let start = target.as_ptr() as usize - text.as_ptr() as usize;
+        Some(start..start + target.len())
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

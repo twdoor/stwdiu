@@ -17,7 +17,6 @@ mod image_actions;
 mod kanban_view;
 mod library;
 mod link_completion;
-mod list_edit;
 mod live;
 mod manuscript_panel;
 mod markdown_images;
@@ -1710,7 +1709,11 @@ impl Workspace {
     }
 
     fn swap_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.show_split() || !self.flush_inline(cx) {
+        if !self.show_split()
+            || !self.flush_inline(cx)
+            || !self.flush_board_edits(0, cx)
+            || !self.flush_board_edits(1, cx)
+        {
             return;
         }
         for slot in 0..2 {
@@ -1723,18 +1726,26 @@ impl Workspace {
         self.kanban_edit = [None, None];
         self.native_kanban = std::array::from_fn(|_| kanban_view::KanbanPaneState::default());
         self.native_kanban_drag = None;
-        self.moodboard_panes = std::array::from_fn(|_| moodboard_view::MoodboardPaneState::default());
+        self.moodboard_panes.swap(0, 1);
         self.plugin_link_input = None;
         self.clear_plugin_inputs();
         self.panes.swap(0, 1);
         self.wiki_search.swap(0, 1);
         self.active = 1 - self.active;
+        for slot in 0..2 {
+            if let Page::Kanban(path) = self.panes[slot].page.clone() {
+                self.sync_kanban_board_state(slot, &path, window, cx);
+            }
+        }
         self.prepare_all_plugin_view_inputs(window, cx);
         self.close_form(window, cx);
     }
 
     fn close_pane(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.flush_inline(cx) {
+        if !self.flush_inline(cx)
+            || !self.flush_board_edits(0, cx)
+            || !self.flush_board_edits(1, cx)
+        {
             return;
         }
         if !self.save_pane(slot, cx) {
@@ -1749,7 +1760,10 @@ impl Workspace {
         self.kanban_edit = [None, None];
         self.native_kanban = std::array::from_fn(|_| kanban_view::KanbanPaneState::default());
         self.native_kanban_drag = None;
-        self.moodboard_panes = std::array::from_fn(|_| moodboard_view::MoodboardPaneState::default());
+        self.moodboard_panes[slot] = Default::default();
+        if slot == 0 {
+            self.moodboard_panes.swap(0, 1);
+        }
         self.plugin_link_input = None;
         self.clear_plugin_inputs();
         if slot == 0 {
@@ -1759,6 +1773,9 @@ impl Workspace {
         }
         self.panes[0].picker = None;
         self.panes[1] = Pane::default();
+        if let Page::Kanban(path) = self.panes[0].page.clone() {
+            self.sync_kanban_board_state(0, &path, window, cx);
+        }
         self.wiki_search[1].update(cx, |input, cx| input.set_text("", window, cx));
         self.split = false;
         self.split_resize = None;
@@ -1860,7 +1877,7 @@ impl Workspace {
             self.focus_pane(1 - slot, window, cx);
             return;
         }
-        if !self.save_pane(slot, cx) {
+        if !self.save_pane(slot, cx) || !self.flush_board_edits(slot, cx) {
             return;
         }
 
@@ -1871,7 +1888,8 @@ impl Workspace {
     }
 
     fn travel(&mut self, slot: usize, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.flush_inline(cx) || !self.save_pane(slot, cx) {
+        if !self.flush_inline(cx) || !self.save_pane(slot, cx) || !self.flush_board_edits(slot, cx)
+        {
             return;
         }
         let pane = &self.panes[slot];
@@ -1919,6 +1937,9 @@ impl Workspace {
         let Some(root) = self.vault.as_ref().map(|v| v.root.clone()) else {
             return;
         };
+        if !enabled && (!self.flush_board_edits(0, cx) || !self.flush_board_edits(1, cx)) {
+            return;
+        }
         let mut next = self.vault_modules.clone();
         next.set(module, enabled);
         if let Err(error) = crate::vault::save_vault_modules(&root, &next) {
@@ -1976,6 +1997,10 @@ impl Workspace {
         }
     }
 
+    fn flush_board_edits(&mut self, slot: usize, cx: &mut Context<Self>) -> bool {
+        self.flush_kanban_drawer(slot, cx) && self.flush_moodboard_edit(slot, cx)
+    }
+
     fn set_page(
         &mut self,
         slot: usize,
@@ -1984,8 +2009,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let cursor_changed = self.remember_cursor(slot, cx);
-        let _ = self.flush_kanban_drawer(slot, cx);
-        let _ = self.flush_moodboard_edit(slot, cx);
+        if !self.flush_board_edits(slot, cx) {
+            return;
+        }
         let Some(vault) = &self.vault else { return };
         let (document, export_target) = match &page {
             Page::Document(path) if vault.entries.contains_key(path) => (Some(path.clone()), None),

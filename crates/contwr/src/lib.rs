@@ -3,6 +3,7 @@ pub mod controls;
 pub mod declarative;
 pub mod display;
 pub mod icons;
+pub mod kanban;
 pub mod layout;
 #[cfg(feature = "lua")]
 pub mod lua;

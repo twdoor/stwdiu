@@ -6,7 +6,7 @@ use std::{
 };
 
 use contwr::{
-    canvas::{Frame, Viewport, at},
+    canvas::{Frame, Pinch, Viewport, at},
     controls::{
         Button, ButtonVariant, Checkbox, ColorSwatch, Field, IconButton, InputEvent, TextInput,
     },
@@ -50,6 +50,7 @@ const MIN_ITEM_W: f32 = 128.0;
 const MIN_ITEM_H: f32 = 76.0;
 const MIN_BOARD_ZOOM: f32 = 0.2;
 const MAX_BOARD_ZOOM: f32 = 3.0;
+const ZOOM_LIMITS: (f32, f32) = (MIN_BOARD_ZOOM, MAX_BOARD_ZOOM);
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(380);
 const DRAW_WIDTHS: [f32; 3] = [2.0, 4.0, 8.0];
 
@@ -65,9 +66,7 @@ fn touch_endpoint(pt: (f32, f32), items: &[BoardItem], zoom: f32) -> ConnectorEn
 }
 
 fn clamp_zoom(vp: Viewport, factor: f32, about: (f32, f32)) -> Viewport {
-    let target = (vp.zoom * factor).clamp(MIN_BOARD_ZOOM, MAX_BOARD_ZOOM);
-    let safe_factor = target / vp.zoom.max(0.05);
-    vp.zoomed(safe_factor, about)
+    vp.zoomed_with_limits(factor, about, ZOOM_LIMITS)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -240,6 +239,7 @@ pub(super) struct MoodboardPaneState {
     pub(super) tool: MoodboardTool,
     pub(super) adding: bool,
     touch_active: bool,
+    pinch: Pinch,
     pub(super) draw_hue: usize,
     pub(super) draw_width: f32,
     pub(super) selected: Option<BoardSelection>,
@@ -248,7 +248,7 @@ pub(super) struct MoodboardPaneState {
     canvas_bounds: Rc<RefCell<Bounds<Pixels>>>,
     pub(super) inline_edit: Option<InlineMoodboardEdit>,
     last_empty_click: Option<(Instant, Point<Pixels>)>,
-    pub(super) history: BoardHistory,
+    pub(super) history: Rc<RefCell<BoardHistory>>,
 }
 
 impl Default for MoodboardPaneState {
@@ -261,6 +261,7 @@ impl Default for MoodboardPaneState {
             tool: MoodboardTool::Pointer,
             adding: false,
             touch_active: false,
+            pinch: Default::default(),
             draw_hue: 0,
             draw_width: 3.0,
             selected: None,
@@ -269,7 +270,7 @@ impl Default for MoodboardPaneState {
             canvas_bounds: Rc::new(RefCell::new(Bounds::default())),
             inline_edit: None,
             last_empty_click: None,
-            history: BoardHistory::default(),
+            history: Default::default(),
         }
     }
 }
@@ -280,12 +281,13 @@ impl MoodboardPaneState {
         self.tool = MoodboardTool::Pointer;
         self.adding = false;
         self.touch_active = false;
+        self.pinch = Default::default();
         self.selected = None;
         self.gesture = None;
         self.working_board = None;
         self.inline_edit = None;
         self.last_empty_click = None;
-        self.history.clear();
+        self.history = Default::default();
     }
 
     fn screen_to_canvas(&self, pos: Point<Pixels>) -> (f32, f32) {
@@ -557,7 +559,6 @@ impl Workspace {
         }
         let same_board = self.moodboard_panes[slot].board_path.as_deref() == Some(board_path);
         if !same_board {
-            let _ = self.flush_moodboard_edit(slot, cx);
             let keep_trail = self.moodboard_panes[slot]
                 .trail
                 .last()
@@ -568,6 +569,10 @@ impl Workspace {
                 Vec::new()
             };
             self.moodboard_panes[slot].reset();
+            // The camera belongs to the pane. Undo belongs to the board.
+            if self.moodboard_panes[1 - slot].board_path.as_deref() == Some(board_path) {
+                self.moodboard_panes[slot].history = self.moodboard_panes[1 - slot].history.clone();
+            }
             self.moodboard_panes[slot].board_path = Some(board_path.to_owned());
             if let Some(vault) = &self.vault {
                 if let Some((board, _)) = vault.moodboards.get(board_path) {
@@ -583,6 +588,15 @@ impl Workspace {
                     vault.moodboard_parent_chain(board_path)
                 };
             }
+        }
+    }
+
+    fn record_moodboard_change(&self, slot: usize, previous: Moodboard) {
+        let pane = &self.moodboard_panes[slot];
+        if let Some(path) = &pane.board_path
+            && let Some((current, _)) = self.vault.as_ref().and_then(|v| v.moodboards.get(path))
+        {
+            pane.history.borrow_mut().push(previous, current);
         }
     }
 
@@ -687,7 +701,7 @@ impl Workspace {
                 self.set_status(err, cx);
                 return false;
             }
-            self.moodboard_panes[slot].history.push(before);
+            self.record_moodboard_change(slot, before);
         }
         true
     }
@@ -706,78 +720,68 @@ impl Workspace {
         next.camera.y = vp.y;
         next.camera.zoom = vp.zoom;
         self.moodboard_panes[slot].working_board = None;
+        if self
+            .vault
+            .as_ref()
+            .and_then(|v| v.moodboards.get(&board_path))
+            .map(|(b, _)| b)
+            != Some(&previous)
+        {
+            self.set_notice("Board changed during the gesture. Try again.", cx);
+            return;
+        }
         self.mutate_board(
             window,
             cx,
             move |vault| vault.save_moodboard(&board_path, next),
             move |view, (), _, cx| {
-                view.moodboard_panes[slot].history.push(previous);
+                view.record_moodboard_change(slot, previous);
                 view.status = None;
                 cx.notify();
             },
         );
     }
 
-    pub(super) fn moodboard_undo(
-        &mut self,
-        slot: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(board_path) = self.moodboard_panes[slot].board_path.clone() else {
-            return;
-        };
-        let Some((current, _)) = self
-            .vault
-            .as_ref()
-            .and_then(|v| v.moodboards.get(&board_path))
-            .cloned()
-        else {
-            return;
-        };
-        let Some(prev) = self.moodboard_panes[slot].history.undo(&current) else {
-            return;
-        };
-        self.mutate_board(
-            window,
-            cx,
-            move |vault| vault.save_moodboard(&board_path, prev),
-            |view, (), _, cx| {
-                view.status = None;
-                cx.notify();
-            },
-        );
+    pub(super) fn moodboard_undo(&mut self, slot: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_moodboard_history(slot, false, cx);
     }
 
-    pub(super) fn moodboard_redo(
-        &mut self,
-        slot: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(board_path) = self.moodboard_panes[slot].board_path.clone() else {
+    pub(super) fn moodboard_redo(&mut self, slot: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_moodboard_history(slot, true, cx);
+    }
+
+    fn step_moodboard_history(&mut self, slot: usize, redo: bool, cx: &mut Context<Self>) {
+        if !self.flush_moodboard_edit(slot, cx) {
+            return;
+        }
+        let Some(path) = self.moodboard_panes[slot].board_path.clone() else {
             return;
         };
-        let Some((current, _)) = self
-            .vault
-            .as_ref()
-            .and_then(|v| v.moodboards.get(&board_path))
-            .cloned()
-        else {
+        let Some((current, _)) = self.vault.as_ref().and_then(|v| v.moodboards.get(&path)) else {
             return;
         };
-        let Some(next) = self.moodboard_panes[slot].history.redo(&current) else {
-            return;
+        let history = self.moodboard_panes[slot].history.clone();
+        let mut history = history.borrow_mut();
+        let next = if redo {
+            history.redo(current)
+        } else {
+            history.undo(current)
         };
-        self.mutate_board(
-            window,
-            cx,
-            move |vault| vault.save_moodboard(&board_path, next),
-            |view, (), _, cx| {
-                view.status = None;
-                cx.notify();
-            },
-        );
+        let Some(next) = next else { return };
+        if let Err(error) =
+            self.apply_board_edit(cx, |vault| vault.save_moodboard(&path, next.clone()))
+        {
+            // Restore the stack position when the store rejects the change.
+            if redo {
+                history.undo(&next);
+            } else {
+                history.redo(&next);
+            }
+            self.set_status(error, cx);
+            return;
+        }
+        self.status = None;
+        cx.notify();
     }
 
     pub(super) fn moodboard_fit_content(&mut self, slot: usize, board_path: &Path, cx: &mut Context<Self>) {
@@ -794,7 +798,9 @@ impl Workspace {
             f32::from(bounds.size.height).max(240.0),
         );
         self.moodboard_panes[slot].viewport = match board.content_bounds() {
-            Some((x, y, w, h)) => Viewport::fitting(Frame::new(x, y, w, h), view_size, 56.0),
+            Some((x, y, w, h)) => {
+                Viewport::fit(Frame::new(x, y, w, h), view_size, 56.0, ZOOM_LIMITS)
+            }
             None => Viewport::new(0.0, 0.0, 1.0),
         };
         cx.notify();
@@ -807,7 +813,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let _ = self.flush_moodboard_edit(slot, cx);
+        if !self.flush_moodboard_edit(slot, cx) {
+            return;
+        }
         let Some(board_path) = self.moodboard_panes[slot].board_path.clone() else {
             return;
         };
@@ -957,7 +965,7 @@ impl Workspace {
                 move |vault| vault.create_sub_moodboard(&board_path, &name, x, y),
                 move |view, (_, item_id), window, cx| {
                     if let Some(prev) = before {
-                        view.moodboard_panes[slot].history.push(prev);
+                        view.record_moodboard_change(slot, prev);
                     }
                     view.moodboard_panes[slot].selected = Some(BoardSelection::Item(item_id));
                     window.focus(&view.focus, cx);
@@ -996,7 +1004,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let _ = self.flush_moodboard_edit(slot, cx);
+        if !self.flush_moodboard_edit(slot, cx) {
+            return;
+        }
         self.moodboard_panes[slot].tool = MoodboardTool::Pointer;
         match kind {
             PaletteItemKind::SubBoard => {
@@ -1021,13 +1031,13 @@ impl Workspace {
                 };
                 let mut next = before.clone();
                 let col_id = next.add_column("Column", canvas_pt.0 - 148.0, canvas_pt.1 - 32.0);
-                self.moodboard_panes[slot].history.push(before);
                 let col_edit = col_id.clone();
                 self.mutate_board(
                     window,
                     cx,
                     move |vault| vault.save_moodboard(&board_path, next),
                     move |view, (), window, cx| {
+                        view.record_moodboard_change(slot, before);
                         view.moodboard_panes[slot].selected =
                             Some(BoardSelection::Column(col_id.clone()));
                         view.begin_moodboard_inline_edit(
@@ -1099,7 +1109,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let _ = self.flush_moodboard_edit(slot, cx);
+        if !self.flush_moodboard_edit(slot, cx) {
+            return;
+        }
         let Some((before, _)) = self
             .vault
             .as_ref()
@@ -1118,12 +1130,12 @@ impl Workspace {
         }
         let select_id = id.clone();
         let bp = board_path.clone();
-        self.moodboard_panes[slot].history.push(before);
         self.mutate_board(
             window,
             cx,
             move |vault| vault.save_moodboard(&bp, next),
             move |view, (), window, cx| {
+                view.record_moodboard_change(slot, before);
                 view.moodboard_panes[slot].selected = Some(BoardSelection::Item(select_id.clone()));
                 if open_editor {
                     let target = match kind {
@@ -1142,7 +1154,7 @@ impl Workspace {
         );
     }
 
-    fn drop_vault_item_on_moodboard(
+    pub(super) fn drop_vault_item_on_moodboard(
         &mut self,
         slot: usize,
         board_path: PathBuf,
@@ -1151,7 +1163,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let _ = self.flush_moodboard_edit(slot, cx);
+        if !self.flush_moodboard_edit(slot, cx) {
+            return;
+        }
         let Some((before, _)) = self
             .vault
             .as_ref()
@@ -1218,16 +1232,21 @@ impl Workspace {
                 }
                 self.moodboard_panes[slot].selected = Some(BoardSelection::Item(item_id));
             }
-            VaultDragKind::Document | VaultDragKind::Kanban => {
+            VaultDragKind::Document | VaultDragKind::Kanban | VaultDragKind::Image => {
                 let rel = portable_path(&relative_path(&board_path, &drag.path)).into_owned();
+                let (kind, w, h) = if drag.kind == VaultDragKind::Image {
+                    (BoardItemKind::Asset, 260., 200.)
+                } else {
+                    (BoardItemKind::Doc, 240., 108.)
+                };
                 let item_id = next.add_item(BoardItem {
-                    kind: BoardItemKind::Doc,
+                    kind,
                     title: Some(drag.title.clone()),
                     path: Some(rel),
-                    x: canvas_pt.0 - 120.0,
-                    y: canvas_pt.1 - 54.0,
-                    w: 240.0,
-                    h: 108.0,
+                    x: canvas_pt.0 - w / 2.,
+                    y: canvas_pt.1 - h / 2.,
+                    w,
+                    h,
                     ..Default::default()
                 });
                 if let Some((col_id, idx)) = next.column_drop_target(&item_id, canvas_pt) {
@@ -1239,12 +1258,42 @@ impl Workspace {
         self.commit_moodboard_change(slot, board_path, before, next, window, cx);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn insert_moodboard_asset(
+        &mut self,
+        slot: usize,
+        board_path: &Path,
+        stem: Option<&str>,
+        extension: &str,
+        bytes: &[u8],
+        (x, y): (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.moodboard_panes[slot].board_path.as_deref() == Some(board_path),
+            "The active board changed"
+        );
+        let before = self
+            .vault
+            .as_ref()
+            .and_then(|v| v.moodboards.get(board_path))
+            .map(|(board, _)| board.clone())
+            .ok_or_else(|| anyhow::anyhow!("The moodboard is missing"))?;
+        let id = self.apply_board_edit(cx, |vault| {
+            vault.add_moodboard_asset_item(board_path, stem, extension, bytes, x - 130., y - 100.)
+        })?;
+        self.record_moodboard_change(slot, before);
+        self.moodboard_panes[slot].selected = Some(BoardSelection::Item(id));
+        cx.notify();
+        Ok(())
+    }
+
     fn paste_moodboard_image(
         &mut self,
         slot: usize,
         board_path: PathBuf,
         at_canvas: Option<(f32, f32)>,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(item) = cx.read_from_clipboard() else {
@@ -1271,26 +1320,18 @@ impl Workspace {
         match image {
             Ok((image, label)) => {
                 let (x, y) = at_canvas.unwrap_or_else(|| self.moodboard_panes[slot].viewport_center());
-                let ext = image.format.extension().to_owned();
-                let bytes = image.bytes.clone();
-                self.mutate_board(
-                    window,
+                match self.insert_moodboard_asset(
+                    slot,
+                    &board_path,
+                    Some(&label),
+                    image.format.extension(),
+                    &image.bytes,
+                    (x, y),
                     cx,
-                    move |vault| {
-                        vault.add_moodboard_asset_item(
-                            &board_path,
-                            Some(&label),
-                            &ext,
-                            &bytes,
-                            x - 130.0,
-                            y - 100.0,
-                        )
-                    },
-                    move |view, id, _, cx| {
-                        view.moodboard_panes[slot].selected = Some(BoardSelection::Item(id));
-                        view.set_notice("Image pasted onto board", cx);
-                    },
-                );
+                ) {
+                    Ok(()) => self.set_notice("Image pasted onto board", cx),
+                    Err(err) => self.set_status(err, cx),
+                }
             }
             Err(err) => self.set_status(err, cx),
         }
@@ -1356,7 +1397,9 @@ impl Workspace {
     ) {
         if self.moodboard_panes[slot].inline_edit.is_some() {
             if event.keystroke.key == "escape" {
-                let _ = self.flush_moodboard_edit(slot, cx);
+                if !self.flush_moodboard_edit(slot, cx) {
+                    return;
+                }
                 window.focus(&self.focus, cx);
                 cx.stop_propagation();
                 cx.notify();
@@ -2131,24 +2174,26 @@ impl Workspace {
                 .child(icon(kind.glyph(), colors.fg))
         };
 
-        let mode_tile = |tool: MoodboardTool, glyph: IconName, tip: &'static str, sel: &'static str| {
-            let active = state.tool == tool;
-            div()
-                .id(SharedString::from(sel))
-                .debug_selector(move || sel.into())
-                .size(px(34.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(corner_radius(cx))
-                .cursor_pointer()
-                .tooltip(Tooltip::text(tip))
-                .when(active, |d| d.bg(colors.active))
-                .hover(|s| s.bg(if active { colors.active } else { colors.hover }))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    let _ = view.flush_moodboard_edit(slot, cx);
-                    view.moodboard_panes[slot].tool =
-                        if tool == MoodboardTool::Pointer
+        let mode_tile =
+            |tool: MoodboardTool, glyph: IconName, tip: &'static str, sel: &'static str| {
+                let active = state.tool == tool;
+                div()
+                    .id(SharedString::from(sel))
+                    .debug_selector(move || sel.into())
+                    .size(px(34.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(corner_radius(cx))
+                    .cursor_pointer()
+                    .tooltip(Tooltip::text(tip))
+                    .when(active, |d| d.bg(colors.active))
+                    .hover(|s| s.bg(if active { colors.active } else { colors.hover }))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if !view.flush_moodboard_edit(slot, cx) {
+                            return;
+                        }
+                        view.moodboard_panes[slot].tool = if tool == MoodboardTool::Pointer
                             || view.moodboard_panes[slot].tool == tool
                         {
                             MoodboardTool::Pointer
@@ -2204,30 +2249,16 @@ impl Workspace {
                             "Choose image for moodboard",
                             window,
                             cx,
-                            move |view, image, window, cx| {
-                                let ext = image.format.extension().to_owned();
-                                let bytes = image.bytes.clone();
-                                let bp = bp.clone();
-                                view.mutate_board(
-                                    window,
+                            move |view, image, _, cx| {
+                                view.insert_moodboard_asset(
+                                    slot,
+                                    &bp,
+                                    Some("reference"),
+                                    image.format.extension(),
+                                    &image.bytes,
+                                    (x, y),
                                     cx,
-                                    move |vault| {
-                                        vault.add_moodboard_asset_item(
-                                            &bp,
-                                            Some("reference"),
-                                            &ext,
-                                            &bytes,
-                                            x - 130.0,
-                                            y - 100.0,
-                                        )
-                                    },
-                                    move |view, id, _, cx| {
-                                        view.moodboard_panes[slot].selected =
-                                            Some(BoardSelection::Item(id));
-                                        cx.notify();
-                                    },
-                                );
-                                Ok(())
+                                )
                             },
                         );
                     }))
@@ -2724,21 +2755,17 @@ impl Workspace {
             .on_key_down(cx.listener(move |view, ev: &KeyDownEvent, window, cx| {
                 view.handle_moodboard_key(slot, bp_key.clone(), ev, window, cx);
             }))
-            .on_pinch(cx.listener(move |view, ev: &PinchEvent, _, cx| {
-                let b = *view.moodboard_panes[slot].canvas_bounds.borrow();
-                if view.moodboard_panes[slot].touch_active {
-                    let pane = &mut view.moodboard_panes[slot];
+            .on_pinch(cx.listener(move |view, ev: &PinchEvent, window, cx| {
+                let pane = &mut view.moodboard_panes[slot];
+                let b = *pane.canvas_bounds.borrow();
+                if pane.touch_active {
                     pane.touch_active = false;
                     pane.gesture = None;
                     pane.working_board = None;
                 }
-                let about = ev.position - b.origin;
-                let factor = (1.0 + ev.delta).clamp(0.5, 2.0);
-                view.moodboard_panes[slot].viewport = clamp_zoom(
-                    view.moodboard_panes[slot].viewport,
-                    factor,
-                    (f32::from(about.x), f32::from(about.y)),
-                );
+                pane.viewport = pane
+                    .pinch
+                    .apply(pane.viewport, ev, b.origin, ZOOM_LIMITS, window);
                 cx.stop_propagation();
                 cx.notify();
             }))
@@ -2781,37 +2808,29 @@ impl Workspace {
                     let Ok(bytes) = std::fs::read(abs) else {
                         continue;
                     };
-                    let stem = abs.file_stem().and_then(|s| s.to_str()).map(ToOwned::to_owned);
-                    let ext = abs
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("bin")
-                        .to_owned();
-                    let bp = bp_ext.clone();
+                    let stem = abs.file_stem().and_then(|s| s.to_str());
+                    let ext = abs.extension().and_then(|s| s.to_str()).unwrap_or("bin");
                     let offset = i as f32 * 28.0;
-                    view.mutate_board(
-                        window,
+                    match view.insert_moodboard_asset(
+                        slot,
+                        &bp_ext,
+                        stem,
+                        ext,
+                        &bytes,
+                        (x + offset, y + offset),
                         cx,
-                        move |vault| {
-                            vault.add_moodboard_asset_item(
-                                &bp,
-                                stem.as_deref(),
-                                &ext,
-                                &bytes,
-                                x - 130.0 + offset,
-                                y - 100.0 + offset,
-                            )
-                        },
-                        |view, _, _, cx| {
-                            view.set_notice("Asset added to board", cx);
-                        },
-                    );
+                    ) {
+                        Ok(()) => view.set_notice("Asset added to board", cx),
+                        Err(err) => view.set_status(err, cx),
+                    }
                 }
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, ev: &MouseDownEvent, window, cx| {
-                    let _ = view.flush_moodboard_edit(slot, cx);
+                    if !view.flush_moodboard_edit(slot, cx) {
+                        return;
+                    }
                     let pt = view.moodboard_panes[slot].screen_to_canvas(ev.position);
                     let tol = 12.0 / view.moodboard_panes[slot].viewport.zoom.max(0.2);
                     let hit_stroke = view
@@ -2880,12 +2899,12 @@ impl Workspace {
                             v.moodboard_fit_content(slot, &bp4, cx);
                         }),
                     ]);
-                    if view.moodboard_panes[slot].history.can_undo() {
+                    if view.moodboard_panes[slot].history.borrow().can_undo() {
                         actions.push(Action::new("Undo", IconName::Undo2, move |v, w, cx| {
                             v.moodboard_undo(slot, w, cx);
                         }));
                     }
-                    if view.moodboard_panes[slot].history.can_redo() {
+                    if view.moodboard_panes[slot].history.borrow().can_redo() {
                         actions.push(Action::new("Redo", IconName::Redo2, move |v, w, cx| {
                             v.moodboard_redo(slot, w, cx);
                         }));
@@ -2906,7 +2925,9 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, ev: &MouseDownEvent, window, cx| {
-                    let _ = view.flush_moodboard_edit(slot, cx);
+                    if !view.flush_moodboard_edit(slot, cx) {
+                        return;
+                    }
                     view.focus_moodboard(slot, window, cx);
                     let canvas_pt = view.moodboard_panes[slot].screen_to_canvas(ev.position);
                     let tool = view.moodboard_panes[slot].tool;
@@ -3308,7 +3329,9 @@ impl Workspace {
                         return;
                     }
                     cx.stop_propagation();
-                    let _ = view.flush_moodboard_edit(slot, cx);
+                    if !view.flush_moodboard_edit(slot, cx) {
+                        return;
+                    }
                     if view.try_select_stroke_at(slot, &bp_drag, ev.position, 8.0, window, cx) {
                         return;
                     }
@@ -3399,13 +3422,13 @@ impl Workspace {
                                         next.attach_item_to_column(&item_id, &col_id_add, None);
                                         view.moodboard_panes[slot].working_board =
                                             Some(next.clone());
-                                        view.moodboard_panes[slot].history.push(before);
                                         let bp = bp_add.clone();
                                         view.mutate_board(
                                             window,
                                             cx,
                                             move |vault| vault.save_moodboard(&bp, next),
                                             move |view, (), window, cx| {
+                                                view.record_moodboard_change(slot, before);
                                                 view.moodboard_panes[slot].working_board = None;
                                                 view.begin_moodboard_inline_edit(
                                                     slot,
@@ -3474,7 +3497,9 @@ impl Workspace {
                         MouseButton::Left,
                         cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            let _ = view.flush_moodboard_edit(slot, cx);
+                            if !view.flush_moodboard_edit(slot, cx) {
+                                return;
+                            }
                             view.moodboard_panes[slot].selected =
                                 Some(BoardSelection::Column(col_id_resize.clone()));
                             if let Some(saved) = view.current_moodboard(slot, &bp_resize)
@@ -4110,7 +4135,9 @@ impl Workspace {
                                 move |view, ev: &KeyDownEvent, window, cx| {
                                     if ev.keystroke.key == "escape" {
                                         cx.stop_propagation();
-                                        let _ = view.flush_moodboard_edit(slot, cx);
+                                        if !view.flush_moodboard_edit(slot, cx) {
+                                            return;
+                                        }
                                         window.focus(&view.focus, cx);
                                         cx.notify();
                                     }
@@ -4392,7 +4419,9 @@ impl Workspace {
                         return;
                     }
                     if !is_editing_this {
-                        let _ = view.flush_moodboard_edit(slot, cx);
+                        if !view.flush_moodboard_edit(slot, cx) {
+                            return;
+                        }
                         if view.try_select_stroke_at(slot, &bp_down, ev.position, 7.0, window, cx)
                         {
                             return;
@@ -4510,5 +4539,60 @@ impl Workspace {
                         ),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod board_regressions {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn undo_in_split_panes_uses_one_board_history(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(dir.path()).unwrap();
+        let board = vault
+            .create_moodboard(Path::new("Boards"), "Alpha")
+            .unwrap();
+        cx.update(contwr::init_for_tests);
+        let handle = cx.open_window(size(px(1680.), px(820.)), |window, cx| {
+            Workspace::with_config_dir(
+                Some(dir.path().to_owned()),
+                config.path().to_owned(),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        handle
+            .update(cx, |view, window, cx| {
+                view.split = true;
+                for slot in 0..2 {
+                    view.navigate(slot, Page::Moodboard(board.clone()), window, cx);
+                    assert_eq!(
+                        view.moodboard_panes[slot].board_path.as_deref(),
+                        Some(board.as_path())
+                    );
+                    let before = view.vault.as_ref().unwrap().moodboards[&board].0.clone();
+                    let mut next = before.clone();
+                    next.add_item(crate::moodboard::BoardItem {
+                        x: 200. * slot as f32,
+                        ..Default::default()
+                    });
+                    view.commit_moodboard_change(slot, board.clone(), before, next, window, cx);
+                }
+                assert_eq!(
+                    view.vault.as_ref().unwrap().moodboards[&board]
+                        .0
+                        .items
+                        .len(),
+                    2
+                );
+                view.moodboard_undo(0, window, cx);
+            })
+            .unwrap();
+        let reopened = Vault::open(dir.path()).unwrap();
+        assert_eq!(reopened.moodboards[&board].0.items.len(), 1);
     }
 }

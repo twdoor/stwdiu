@@ -338,14 +338,7 @@ impl Workspace {
         input: &gpui::Entity<contwr::controls::TextInput>,
         cx: &mut Context<Self>,
     ) {
-        let Some(phone) = self.mobile.as_ref() else {
-            return;
-        };
-        if phone.indexed
-            || phone.loading
-            || phone.completion_scan.is_some()
-            || phone.sync_error.is_some()
-        {
+        if self.mobile.as_ref().is_none_or(|phone| phone.indexed) {
             return;
         }
         let text = input.read(cx).text();
@@ -357,6 +350,20 @@ impl Workspace {
                 return;
             }
         } else if !text.contains("[[") && !text.contains("](") {
+            return;
+        }
+        self.scan_mobile_links(cx);
+    }
+
+    pub(super) fn scan_mobile_links(&mut self, cx: &mut Context<Self>) {
+        let Some(phone) = self.mobile.as_ref() else {
+            return;
+        };
+        if phone.indexed
+            || phone.loading
+            || phone.completion_scan.is_some()
+            || phone.sync_error.is_some()
+        {
             return;
         }
         let Some(work) = phone.working.clone() else {

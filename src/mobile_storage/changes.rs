@@ -142,7 +142,19 @@ impl VaultStore for SafStore {
                 validate(&asset.path)?;
                 let mut temp = tempfile::NamedTempFile::new_in(&cache)?;
                 temp.write_all(&asset.bytes)?;
-                provider.create_image(tree, &asset.path, temp.path())?;
+                if let Err(error) = provider.create_image(tree, &asset.path, temp.path()) {
+                    // A previous attempt may have created the asset before its manifest
+                    // failed. Only accept an existing file after comparing the actual bytes.
+                    let existing = tempfile::NamedTempFile::new_in(&cache)?;
+                    if provider
+                        .read_image(tree, &asset.path, existing.path())
+                        .is_err()
+                        || fs::read(existing.path())? != asset.bytes
+                    {
+                        return Err(error)
+                            .with_context(|| format!("Save {}", asset.path.display()));
+                    }
+                }
             }
         }
 

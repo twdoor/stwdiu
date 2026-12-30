@@ -464,6 +464,17 @@ impl Workspace {
         if moves.is_empty() {
             return;
         }
+        // The move was flushed before committing. A card moved out of its
+        // managed directory no longer has a drawer on the original board.
+        for pane in &mut self.native_kanban {
+            if pane
+                .drawer
+                .as_ref()
+                .is_some_and(|d| moves.contains_key(&d.card_path))
+            {
+                pane.drawer = None;
+            }
+        }
         let remap = |path: &mut PathBuf| {
             if let Some(destination) = moves.get(path) {
                 path.clone_from(destination);

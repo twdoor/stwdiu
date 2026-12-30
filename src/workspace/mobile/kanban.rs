@@ -16,7 +16,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::{Workspace, view::mobile_sheet};
+use super::{Workspace, board_picker::BoardTarget, view::mobile_sheet};
 use crate::{
     kanban::{CardKind, CardPriority, CardSort, KanbanBoard, KanbanCard, sort_cards},
     vault::Vault,
@@ -46,6 +46,9 @@ impl Workspace {
                 ));
         };
 
+        if let Some(picker) = &self.phone().board_picker {
+            return self.board_picker_view(picker, vault, board_path, cx);
+        }
         let state = &self.native_kanban[0];
         let title = board_title(board_path, board);
 
@@ -344,6 +347,8 @@ impl Workspace {
                                 ),
                             )
                         } else {
+                            let file_lane = lane.clone();
+                            let heading = format!("Add card to {title}");
                             let placeholder = if is_list {
                                 format!("New card in {title}")
                             } else {
@@ -378,13 +383,30 @@ impl Workspace {
                                         ),
                                 )
                                 .child(
+                                    div().debug_selector(|| "mobile-kanban-from-file".into()).child(
+                                        Button::new("m-kb-from-file", "From file")
+                                            .size(ControlSize::Lg)
+                                            .variant(ButtonVariant::Subtle)
+                                            .on_click(cx.listener(move |v, _, w, cx| {
+                                                v.open_board_picker(
+                                                    BoardTarget::Lane(file_lane.clone()),
+                                                    heading.clone(),
+                                                    w,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                                )
+                                .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .debug_selector(|| "mobile-kanban-add-card".into())
                                         .child(
                                             Button::new("m-kb-add-card", "Add card")
-                                                .icon(IconName::Plus)
+                                                .when(self.phone().viewport.width >= px(360.), |b| {
+                                                    b.icon(IconName::Plus)
+                                                })
                                                 .size(ControlSize::Lg)
                                                 .full_width()
                                                 .primary()
@@ -616,6 +638,36 @@ impl Workspace {
             .child(cards_list)
     }
 
+    fn mobile_card_link(
+        &self,
+        board: &Path,
+        card: &KanbanCard,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let [link] = card.meta.links.as_slice() else {
+            return None;
+        };
+        let vault = self.vault.as_ref()?;
+        let path = Vault::kanban_card_path(board, &card.meta.id);
+        let target = vault.resolve_any(&path, link, false)?;
+        let page = Self::page_for_path(vault, &target)?;
+        let id = card.meta.id.clone();
+        Some(
+            div()
+                .debug_selector(move || format!("mobile-kanban-open-link/{id}"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    IconButton::new("open-linked-file", IconName::ArrowUpRight)
+                        .size(ControlSize::Lg)
+                        .tooltip("Open linked file")
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            cx.stop_propagation();
+                            view.open_project_page(0, page.clone(), false, window, cx);
+                        })),
+                ),
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn mobile_kanban_card(
         &self,
@@ -719,6 +771,7 @@ impl Workspace {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(card.meta.title.clone()),
                             )
+                            .children(self.mobile_card_link(board_path, card, cx))
                             .when(can_move, |header| header.child(
                                 div()
                                     .debug_selector({
@@ -972,6 +1025,7 @@ impl Workspace {
                             ),
                     )
                     .child(badge(card.meta.kind.label(), Tone::Neutral, cx))
+                    .children(self.mobile_card_link(board_path, card, cx))
             }))
     }
 

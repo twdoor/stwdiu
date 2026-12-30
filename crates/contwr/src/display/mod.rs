@@ -1,3 +1,6 @@
+mod gallery;
+pub use gallery::{gallery, gallery_tile, labeled_swatch};
+
 use std::rc::Rc;
 
 use gpui::{

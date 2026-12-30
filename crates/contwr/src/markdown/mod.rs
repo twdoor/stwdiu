@@ -8,6 +8,7 @@ mod build;
 pub(crate) mod diagram;
 mod flow;
 mod front;
+pub mod list_edit;
 pub mod math;
 pub mod mdast;
 mod parser;

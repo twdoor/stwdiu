@@ -490,6 +490,25 @@ impl Workspace {
                     })),
             )
         })
+        // Keep the template canvas mounted behind the picker so its zoom,
+        // selection and undo history survive while the keyboard is open.
+        .when_some(phone.board_picker.as_ref(), |page, picker| {
+            if let (Some(vault), Some(path)) = (&self.vault, self.panes[0].document()) {
+                page.child(
+                    self.board_picker_view(picker, vault, path, cx)
+                        .absolute()
+                        .inset_0()
+                        .pt(insets.top)
+                        .pb(insets.bottom)
+                        .pl(insets.left)
+                        .pr(insets.right)
+                        .bg(colors.bg)
+                        .occlude(),
+                )
+            } else {
+                page
+            }
+        })
         .children(self.link_completion_view(window, cx))
         .children(self.hover_preview(window, cx))
         .children(self.context_menu_view(window, cx))
@@ -692,6 +711,8 @@ impl Workspace {
         }
         let input = if let Some(picker) = &self.panes[1].picker {
             Some(&picker.input)
+        } else if let Some(picker) = &self.phone().board_picker {
+            Some(&picker.list.input)
         } else if let Some(picker) = &self.creation_fields.picker {
             Some(&picker.query)
         } else if let Some(initial) = self
@@ -718,7 +739,7 @@ impl Workspace {
             .filter(|field| field.read(cx).focus().is_focused(window))
             .cloned();
         if key.key == "escape" {
-            if self.form.is_some() {
+            if self.form.is_some() || self.phone().board_picker.is_some() {
                 self.mobile_back(window, cx);
             } else if self.close_find_bar(window, cx) {
                 // Closed in-document find bar and returned focus to editor.

@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::activity::writing_words;
-use super::list_edit::{self, ListAction};
+use contwr::markdown::list_edit::{self, ListAction};
 use super::markdown_view::CaretReveal;
 use super::pairs::Pairs;
 use super::{AUTOSAVE, Page, Workspace, prose_start};

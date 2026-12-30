@@ -9,7 +9,7 @@ use contwr::{
 };
 use gpui::{Context, Div, MouseButton, div, prelude::*, px};
 
-use super::{Workspace, view::mobile_sheet};
+use super::{Workspace, board_picker::BoardTarget, view::mobile_sheet};
 use crate::{
     moodboard::{BoardItemKind, Moodboard},
     vault::normalized_join,
@@ -47,6 +47,9 @@ impl Workspace {
                 ));
         };
 
+        if let Some(picker) = &self.phone().board_picker {
+            return self.board_picker_view(picker, vault, board_path, cx);
+        }
         let state = &self.moodboard_panes[0];
         let board = state.working_board.as_ref().unwrap_or(saved_board);
         let vp = state.viewport;
@@ -137,8 +140,8 @@ impl Workspace {
                 .child(header)
                 .child(mobile_sheet(content, cx));
         }
-        let can_undo = state.history.can_undo();
-        let can_redo = state.history.can_redo();
+        let can_undo = state.history.borrow().can_undo();
+        let can_redo = state.history.borrow().can_redo();
 
         let header = self
             .mobile_header(title, subtitle, cx)
@@ -467,26 +470,16 @@ impl Workspace {
                         v.moodboard_panes[0].adding = false;
                         let bp = bp.clone();
                         let (x, y) = center;
-                        v.pick_image("Add photo", w, cx, move |v, image, w, cx| {
-                            v.mutate_board(
-                                w,
+                        v.pick_image("Add photo", w, cx, move |v, image, _, cx| {
+                            v.insert_moodboard_asset(
+                                0,
+                                &bp,
+                                Some("Photo"),
+                                image.format.extension(),
+                                &image.bytes,
+                                (x, y),
                                 cx,
-                                |vault| {
-                                    vault.add_moodboard_asset_item(
-                                        &bp,
-                                        Some("Photo"),
-                                        image.format.extension(),
-                                        &image.bytes,
-                                        x - 130.,
-                                        y - 100.,
-                                    )
-                                },
-                                |v, id, _, cx| {
-                                    v.moodboard_panes[0].selected = Some(BoardSelection::Item(id));
-                                    cx.notify();
-                                },
-                            );
-                            Ok(())
+                            )
                         });
                     })),
             );
@@ -495,6 +488,25 @@ impl Workspace {
                 .px_2()
                 .pt_2()
                 .gap_2()
+                .child(
+                    div()
+                        .debug_selector(|| "mobile-moodboard-from-file".into())
+                        .child(
+                            Button::new("mb-from-file", "From file")
+                                .icon(IconName::FilePlus)
+                                .size(ControlSize::Lg)
+                                .full_width()
+                                .variant(ButtonVariant::Subtle)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.open_board_picker(
+                                        BoardTarget::Canvas(center),
+                                        "Add to moodboard".into(),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                )
                 .child(
                     row()
                         .gap_2()
